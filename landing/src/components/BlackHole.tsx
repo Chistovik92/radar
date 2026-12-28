@@ -1,4 +1,5 @@
 import { useMemo, useRef } from 'react';
+import { Html } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -162,6 +163,12 @@ export default function BlackHole({ hydra, reducedMotion }: BlackHoleProps) {
         </mesh>
       </group>
       <pointLight color={hydra ? '#dc2626' : '#ff9e00'} intensity={32} distance={18} decay={2} />
+      <Html position={[0, -2.35, 0]} center distanceFactor={20} zIndexRange={[4, 0]}>
+        <div className={`singularity-tag ${hydra ? 'singularity-tag-hydra' : ''}`}>
+          {hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'TVA / АРХИВ ВЕТОК'}
+          <small>{hydra ? 'ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17' : 'ВАРИАНТ РАДАРА #6.0.4'}</small>
+        </div>
+      </Html>
     </group>
   );
 }

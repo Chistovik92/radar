@@ -602,9 +602,17 @@ def cmd_vpn(args) -> int:
 def cmd_doctor(args) -> int:
     from . import doctor
 
+    # doctor.main() берёт аргументы из sys.argv: подменяем его на время
+    # вызова и обязательно восстанавливаем, иначе последующий вызов
+    # cli.main() в том же процессе (adminsock, тесты) получит чужой argv
+    # и начнёт накапливать doctor.report.
+    saved = sys.argv
     sys.argv = ["radar.doctor"] + (["--quick"] if args.quick else []) \
         + (["--json"] if args.json else [])
-    return doctor.main()
+    try:
+        return doctor.main()
+    finally:
+        sys.argv = saved
 
 
 def cmd_version(args) -> int:
@@ -807,6 +815,7 @@ def _via_bot(args) -> bool:
 def main(argv: list[str] | None = None) -> int:
     from . import clitext
 
+    saved_argv = sys.argv
     raw = list(sys.argv[1:] if argv is None else argv)
     clitext.set_lang(clitext.detect(raw))
     parser = build_parser()
@@ -827,7 +836,14 @@ def main(argv: list[str] | None = None) -> int:
                    "The bot is not running — the change goes straight to the "
                    "database and is picked up at its start."))
     try:
-        return int(args.func(args))
+        # Некоторые обработчики (doctor) читают sys.argv напрямую. Без
+        # восстановления после вызова последующие команды в этом же процессе
+        # (adminsock, тесты) получают чужой argv.
+        sys.argv = [saved_argv[0], *raw] if saved_argv else ["radar", *raw]
+        try:
+            return int(args.func(args))
+        finally:
+            sys.argv = saved_argv
     except KeyboardInterrupt:
         return FAILED
     except Exception as exc:  # noqa: BLE001

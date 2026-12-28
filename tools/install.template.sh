@@ -249,6 +249,7 @@ t() {                  # t <ключ> [подстановка]
             versions_title)      value="Available versions" ;;
             versions_main)       value="latest code, may be unreleased" ;;
             versions_failed)     value="Could not fetch the list of releases from GitHub" ;;
+            versions_empty)      value="GitHub returned an empty list of releases — check your connection" ;;
             versions_howto)      value="To install a specific one:" ;;
             step_fetch_version)  value="Fetching the requested version" ;;
             version_unknown)     value="No such release:" ;;
@@ -356,6 +357,8 @@ t() {                  # t <ключ> [подстановка]
             integrity_ok)        value="Data is in place" ;;
             integrity_failed)    value="Integrity check failed — data may not have transferred" ;;
             integrity_hint)      value="The copy is intact: restore it again or go back to the old machine" ;;
+            pg_wait_timeout)     value="PostgreSQL did not answer pg_isready within %s s — check the radar_db container" ;;
+            pg_name_bad)         value="Invalid PostgreSQL user or database name in .env: use letters, digits and _ (up to 63 characters)" ;;
             *) value="" ;;
         esac
     fi
@@ -425,6 +428,7 @@ t() {                  # t <ключ> [подстановка]
             versions_title)      value="Доступные версии" ;;
             versions_main)       value="последний код, возможно без релиза" ;;
             versions_failed)     value="Не удалось получить список релизов с GitHub" ;;
+            versions_empty)      value="GitHub вернул пустой список релизов — проверьте соединение" ;;
             versions_howto)      value="Поставить конкретную:" ;;
             step_fetch_version)  value="Загрузка выбранной версии" ;;
             version_unknown)     value="Такого релиза нет:" ;;
@@ -532,6 +536,8 @@ t() {                  # t <ключ> [подстановка]
             integrity_ok)        value="Данные на месте" ;;
             integrity_failed)    value="Проверка целостности не пройдена — данные могли не перенестись" ;;
             integrity_hint)      value="Копия цела: разверните её заново или вернитесь на старую машину" ;;
+            pg_wait_timeout)     value="PostgreSQL не принял команду pg_isready за %s с — проверьте контейнер radar_db" ;;
+            pg_name_bad)         value="Недопустимое имя базы или пользователя PostgreSQL в .env: используйте латинские буквы, цифры и _ (до 63 знаков)" ;;
             *) value="$key" ;;
         esac
     fi
@@ -668,9 +674,17 @@ offer_newer_release() {
     [ -z "$latest" ] && return 0
     version_newer "$latest" "$VERSION" || return 0
     printf "  %s v%s, %s v%s.\n" "$(t newer_found)" "$VERSION" "$(t newer_latest)" "$latest"
+    # Выбор версии происходит только при живом терминале: в cron/conveyer
+    # отвечать некому, поэтому reply остаётся пустым (что означает «да»).
+    local tty_ok=false
+    ( : < /dev/tty ) 2>/dev/null && tty_ok=true
     printf "  %s " "$(t newer_ask)"
     local reply=""
-    read -r -t 120 reply < /dev/tty || reply=""
+    if [ "$tty_ok" = true ]; then
+        read -r -t 120 reply < /dev/tty || reply=""
+    else
+        reply=""
+    fi
     printf "\n"
     case "$reply" in
         n|N|н|Н|no|NO|нет|Нет) return 0 ;;
@@ -751,7 +765,7 @@ ask_bot_api_server() {
     printf "  %s%s%s\n" "$C_DIM" "$(t botapi_why)" "$C_RESET"
     printf "  %s%s%s\n" "$C_DIM" "$(t botapi_cost)" "$C_RESET"
     printf "  %s " "$(t botapi_ask)"
-    read -r answer < /dev/tty || answer="n"
+    read -r -t 120 answer < /dev/tty || answer="n"
 
     if ! answer_is_yes "$answer"; then
         info "$(t botapi_skip)"
@@ -761,13 +775,13 @@ ask_bot_api_server() {
     printf "  %s%s%s\n" "$C_DIM" "$(t botapi_where)" "$C_RESET"
 
     printf "  %s " "$(t botapi_id_ask)"
-    read -r api_id < /dev/tty || api_id=""
+    read -r -t 120 api_id < /dev/tty || api_id=""
     case "$api_id" in
         ''|*[!0-9]*) warn "$(t botapi_id_bad)"; return 0 ;;
     esac
 
     printf "  %s " "$(t botapi_hash_ask)"
-    read -r api_hash < /dev/tty || api_hash=""
+    read -r -t 120 api_hash < /dev/tty || api_hash=""
     # Хэш всегда 32 знака шестнадцатеричных. Проверяем длину и состав:
     # опечатка здесь выяснилась бы только при первой крупной отправке.
     if [ "${#api_hash}" -ne 32 ]; then
@@ -832,7 +846,7 @@ ask_rustdesk() {
     printf "  %s%s%s\n" "$C_DIM" "$(t rustdesk_why)" "$C_RESET"
     printf "  %s%s%s\n" "$C_DIM" "$(t rustdesk_ports)" "$C_RESET"
     printf "  %s " "$(t rustdesk_ask)"
-    read -r answer < /dev/tty || answer="n"
+    read -r -t 120 answer < /dev/tty || answer="n"
 
     if ! answer_is_yes "$answer"; then
         info "$(t rustdesk_skip)"
@@ -853,7 +867,7 @@ ask_rustdesk() {
     else
         printf "  %s " "$(t rustdesk_host_ask)"
     fi
-    read -r host_now < /dev/tty || host_now=""
+    read -r -t 120 host_now < /dev/tty || host_now=""
     # Тот же хвост от терминала, что и у ответа «да»: адрес с «\r» на конце
     # уехал бы в .env и клиенты RustDesk искали бы несуществующий хост.
     host_now="${host_now//$'\r'/}"
@@ -904,6 +918,7 @@ choose_release() {
     versions="$(fetch_versions)"
     if [ -z "$versions" ]; then
         warn "$(t versions_failed)"
+        printf "  %s\n" "$(t versions_empty)"
         printf "  %s\n\n" "$(t versions_fallback_main)"
         return 0
     fi
@@ -1125,8 +1140,48 @@ RELEASES_API="https://api.github.com/repos/Chistovik92/radar/releases"
 RAW_BASE="https://raw.githubusercontent.com/Chistovik92/radar"
 
 fetch_versions() {
+    # Разбор tag_name через sed, а не PCRE: в Alpine/busybox grep
+    # не поддерживает -P (тот же рецепт что в radar/updater.py).
     curl -fsSL --max-time 20 "$RELEASES_API" 2>/dev/null \
-        | grep -oP '"tag_name"\s*:\s*"\K[^"]+' || true
+        | sed -n 's/.*"tag_name"[^"]*"\([^"]*\)".*/\1/p' || true
+}
+
+# Имя пользователя и базы PostgreSQL вставляется в команды docker exec
+# и в строку подключения. Проверяем по правилам PostgreSQL: до 63 байт,
+# латиница/цифры/подчёркивание, первый символ — буква или подчёркивание.
+# Всё остальное (кавычки, пробелы, $, ;, --, слеши) отсекается до вызова
+# psql/pg_dump, чтобы .env не мог превратиться в инъекцию.
+validate_pg_identifier() {    # validate_pg_identifier <имя> [<имя>...]
+    local name
+    for name in "$@"; do
+        if [ "${#name}" -gt 63 ] \
+            || ! printf '%s' "$name" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$'; then
+            die "$(t pg_name_bad)"
+        fi
+    done
+}
+
+# Ожидание готовности PostgreSQL: не фиксированный sleep, а явный
+# pg_isready с таймаутом (attempts × 2 с) и понятным сообщением при провале.
+pg_wait_ready() {             # pg_wait_ready <пользователь> <база> [секунд]
+    local user="$1" db="$2" seconds="${3:-90}"
+    validate_pg_identifier "$user" "$db"
+    local attempts=$(( (seconds + 1) / 2 ))
+    [ "$attempts" -lt 1 ] && attempts=1
+    local ready=false
+    for _ in $(seq 1 "$attempts"); do
+        if docker exec radar_db pg_isready -U "$user" -d "$db" -t 2 -W 2 \
+                >/dev/null 2>&1; then
+            ready=true
+            break
+        fi
+        sleep 2
+    done
+    if [ "$ready" != true ]; then
+        warn "$(t pg_wait_timeout "$seconds")"
+        return 1
+    fi
+    return 0
 }
 
 run_questions() {
@@ -1275,6 +1330,32 @@ spinner_stop() {      # spinner_stop [подпись завершения]
 }
 
 # --- резервное копирование ------------------------------------------------
+# Консистентный снимок SQLite: один connection,pragma wal_checkpoint и
+# копирование всей тройки radar.db / -wal / -shm в staging.
+# Просто `cp` «на горячую» собирает несовместимые кадры WAL (между
+# копиями идут коммиты), а копирование только radar.db теряет записи
+# из невыгруженного WAL. См. тот же приём в radar/backup.py:_snapshot_sqlite.
+sqlite_snapshot() {           # sqlite_snapshot <путь к radar.db> <каталог назначения>
+    local src="$1" dest_dir="$2"
+    local base name companion
+    [ -f "$src" ] || return 1
+    mkdir -p "$dest_dir"
+    base="$(basename "$src")"
+    if command -v sqlite3 >/dev/null 2>&1; then
+        # TRUNCATE переносит WAL в основной файл; после этого все
+        # подтверждённые данные уже в radar.db, а -wal пуст.
+        sqlite3 "$src" 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null 2>&1 || true
+    fi
+    cp "$src" "$dest_dir/$base" || return 1
+    for name in "-wal" "-shm"; do
+        companion="$src$name"
+        if [ -f "$companion" ] && [ -s "$companion" ]; then
+            cp "$companion" "$dest_dir/$base$name" || return 1
+        fi
+    done
+    return 0
+}
+
 make_backup() {       # make_backup <причина>
     local reason="${1:-ручная}"
     local stamp archive dir
@@ -1291,11 +1372,12 @@ make_backup() {       # make_backup <причина>
     # 1. дамп базы, если она поднята
     if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^radar_db$'; then
         local db_user db_name
-        db_user="$(grep -E '^DB_USER=' .env 2>/dev/null | cut -d= -f2- || echo radar)"
-        db_name="$(grep -E '^DB_NAME=' .env 2>/dev/null | cut -d= -f2- || echo radar)"
-        : "${db_user:=radar}"; : "${db_name:=radar}"
+        db_user="$(get_env_value DB_USER)"; : "${db_user:=radar}"
+        db_name="$(get_env_value DB_NAME)"; : "${db_name:=radar}"
+        validate_pg_identifier "$db_user" "$db_name"
         progress 1 4 "дамп базы данных"
-        if docker exec radar_db pg_dump -U "$db_user" "$db_name" > "$staging/database.sql" 2>>"$LOG_FILE"; then
+        if docker exec radar_db pg_dump --no-owner --no-privileges \
+                -U "$db_user" "$db_name" > "$staging/database.sql" 2>>"$LOG_FILE"; then
             log_raw "Дамп базы: $(wc -c < "$staging/database.sql") байт"
         else
             warn "Дамп базы не удался — копия будет без него"
@@ -1313,7 +1395,15 @@ make_backup() {       # make_backup <причина>
     progress 3 4 "файлы данных"
     if [ -d "$APP_DIR/data" ]; then
         mkdir -p "$staging/data"
-        find "$APP_DIR/data" -maxdepth 1 -type f -exec cp {} "$staging/data/" \; 2>/dev/null || true
+        # SQLite копируем консистентным снимком, а не россыпью файлов
+        # find -exec cp: между копиями radar.db и -wal идут коммиты.
+        if [ -f "$APP_DIR/data/radar.db" ]; then
+            sqlite_snapshot "$APP_DIR/data/radar.db" "$staging/data" \
+                || warn "Снимок SQLite не удался — база в копии может быть неполной"
+        fi
+        find "$APP_DIR/data" -maxdepth 1 -type f \
+            ! -name 'radar.db' ! -name 'radar.db-wal' ! -name 'radar.db-shm' \
+            -exec cp {} "$staging/data/" \; 2>/dev/null || true
     fi
 
     printf 'Система «Радар»\nВерсия: %s\nДата: %s\nПричина: %s\n' \
@@ -1364,7 +1454,7 @@ ensure_tls_running() {
     fi
     info "$(t tls_restoring)"
     if (cd "$APP_DIR" && run $COMPOSE -f docker-compose.yml \
-            -f tls/docker-compose.tls.yml up -d caddy); then
+            -f tls/docker-compose.tls.yml up -d --remove-orphans caddy); then
         ok "$(t tls_restored)"
     else
         warn "$(t tls_restore_failed)"
@@ -1384,16 +1474,28 @@ env_fix_perms() {     # права на .env: владелец — пользо�
 # и контейнер продолжает читать прежний файл, которого на хосте уже нет.
 # Поэтому правим через временный файл, но возвращаем содержимое НА МЕСТО.
 set_env_value() {     # set_env_value <ключ> <значение>
-    local key="$1" value="$2" file="$APP_DIR/.env" tmp
+    local key="$1" value="$2" file="$APP_DIR/.env" tmp line found=false
     touch "$file"
     tmp="$(mktemp)" || { log_raw "ENV   временный файл не создан"; return 1; }
-    if grep -qE "^${key}=" "$file"; then
-        # Разделитель | — в значениях встречаются слэши (пути, URL)
-        sed "s|^${key}=.*|${key}=${value}|" "$file" > "$tmp"
-    else
-        { cat "$file"; printf '%s=%s\n' "$key" "$value"; } > "$tmp"
+    # Побайтовый обход строками: sed с разделителем | и подстановкой &
+    # ломался на паролях/URL с |, & и \, а cat "$tmp" > "$file" не проверял
+    # статус записи и мог молча оставить .env пустым.
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$found" = false ] && [ "${line#"$key"=}" != "$line" ]; then
+            printf '%s=%s\n' "$key" "$value"
+            found=true
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$file" > "$tmp"
+    if [ "$found" = false ]; then
+        printf '%s=%s\n' "$key" "$value" >> "$tmp"
     fi
-    cat "$tmp" > "$file"
+    if ! cat "$tmp" > "$file"; then
+        rm -f "$tmp"
+        log_raw "ENV   ${key} не записан"
+        return 1
+    fi
     rm -f "$tmp"
     env_fix_perms
     # Значение в журнал не пишем: через set_env_value проходят пароль базы,
@@ -1434,7 +1536,7 @@ choose_database() {
 
     printf "\n  %s %s%s%s\n" "$(t db_current)" "$C_BOLD" "$current" "$C_RESET"
     printf "  %s [%d]: " "$(t action_choice)" "$default_choice"
-    read -r db_choice < /dev/tty || db_choice="$default_choice"
+    read -r -t 120 db_choice < /dev/tty || db_choice="$default_choice"
     : "${db_choice:=$default_choice}"
 
     case "$db_choice" in
@@ -1454,12 +1556,12 @@ choose_database() {
             # таблицы после сборки образа, до старта бота. Прежняя база
             # остаётся на диске нетронутой — вернуть выбор можно тем же меню.
             printf "  %s%s%s [Y/n]: " "$C_BOLD" "$(t db_transfer_ask)" "$C_RESET"
-            read -r confirm_db < /dev/tty || confirm_db="y"
+            read -r -t 120 confirm_db < /dev/tty || confirm_db="y"
             case "${confirm_db:-y}" in
                 [Nn]*|[Нн]*)
                     warn "$(t db_transfer_skip)"
                     printf "  %s%s%s (y/N): " "$C_BOLD" "$(t db_switch_confirm)" "$C_RESET"
-                    read -r confirm_db < /dev/tty || confirm_db="n"
+                    read -r -t 120 confirm_db < /dev/tty || confirm_db="n"
                     case "${confirm_db:-n}" in
                         [Yy]*) : ;;
                         *) wanted="$current"; info "Оставляю прежнюю базу: $current" ;;
@@ -1527,14 +1629,27 @@ make_snapshot() {
     done
 
     # База входит в снимок целиком: восстановление без данных бесполезно.
-    # SQLite копируется вместе с журналами WAL, иначе часть записей теряется.
-    for entry in data/radar.db data/radar.db-wal data/radar.db-shm data/db.json; do
-        [ -e "$APP_DIR/$entry" ] && items="$items $entry"
-    done
+    # SQLite берём консистентным снимком (checkpoint + тройка файлов),
+    # чтобы не сохранить рассинхронизированную пару radar.db / -wal.
+    if [ -f "$APP_DIR/data/radar.db" ]; then
+        sqlite_snapshot "$APP_DIR/data/radar.db" "$APP_DIR/data/.snapshot-sqlite" \
+            || warn "Снимок SQLite не удался"
+        for entry in .snapshot-sqlite/radar.db .snapshot-sqlite/radar.db-wal \
+                     .snapshot-sqlite/radar.db-shm data/db.json; do
+            [ -e "$APP_DIR/$entry" ] && items="$items $entry"
+        done
+    elif [ -f "$APP_DIR/data/db.json" ]; then
+        items="$items data/db.json"
+    fi
     if [ -d "$APP_DIR/data/postgres" ]; then
+        local dump db_user db_name
+        db_user="$(get_env_value DB_USER)"; : "${db_user:=radar}"
+        db_name="$(get_env_value DB_NAME)"; : "${db_name:=radar}"
+        validate_pg_identifier "$db_user" "$db_name"
         if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^radar_db$'; then
-            local dump="$APP_DIR/data/postgres-dump.sql"
-            if docker exec radar_db pg_dump -U radar radar > "$dump" 2>>"$LOG_FILE"; then
+            dump="$APP_DIR/data/postgres-dump.sql"
+            if docker exec radar_db pg_dump --no-owner --no-privileges \
+                    -U "$db_user" "$db_name" > "$dump" 2>>"$LOG_FILE"; then
                 items="$items data/postgres-dump.sql"
             fi
         else
@@ -1551,7 +1666,13 @@ make_snapshot() {
         SNAPSHOT_READY=true
         printf '%s\n' "$PREVIOUS_VERSION" > "$dir/.last-version"
         ok "Снимок: $(basename "$archive") ($(du -h "$archive" | cut -f1))"
-        rm -f "$APP_DIR/data/postgres-dump.sql" 2>/dev/null || true
+        # Копии -wal/-shm из снимка ложатся в data/, а не в архив под
+        # именем radar.db — распаковка снимка должна вернуть их на место.
+        for entry in radar.db radar.db-wal radar.db-shm; do
+            [ -f "$APP_DIR/data/.snapshot-sqlite/$entry" ] \
+                && mv -f "$APP_DIR/data/.snapshot-sqlite/$entry" "$APP_DIR/data/$entry"
+        done
+        rm -rf "$APP_DIR/data/.snapshot-sqlite" "$APP_DIR/data/postgres-dump.sql" 2>/dev/null || true
         # Оставляем последние 5 снимков
         ls -1t "$dir"/rollback-*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f || true
     else
@@ -1577,17 +1698,12 @@ load_pg_dump() {      # load_pg_dump <файл дампа>
 
     db_user="$(get_env_value DB_USER)"; : "${db_user:=radar}"
     db_name="$(get_env_value DB_NAME)"; : "${db_name:=radar}"
+    validate_pg_identifier "$db_user" "$db_name"
 
-    # Ждём готовности: psql в ещё не поднявшийся контейнер уйдёт впустую,
-    # а дамп будет считаться залитым.
-    for _ in $(seq 1 45); do
-        if docker exec radar_db pg_isready -U "$db_user" >/dev/null 2>&1; then
-            ready=true
-            break
-        fi
-        sleep 2
-    done
-    if [ "$ready" != true ]; then
+    # Ждём готовности явной проверкой pg_isready с таймаутом вместо
+    # фиксированного sleep: psql в ещё не поднявшийся контейнер уйдёт
+    # впустую, а дамп будет считаться залитым.
+    if ! pg_wait_ready "$db_user" "$db_name" 90; then
         warn "PostgreSQL не поднялся — дамп не залит"
         return 1
     fi
@@ -1642,7 +1758,7 @@ do_rollback() {       # do_rollback [путь к снимку]
     # и дамп ляжет поверх наполовину — часть таблиц из копии, часть новых.
     # Поэтому сперва поднимаем одну базу.
     if [ -f "$snapshot_dump" ] && [ "$backend" = "postgres" ]; then
-        if (cd "$APP_DIR" && run $COMPOSE $compose_args up -d postgres); then
+        if (cd "$APP_DIR" && run $COMPOSE $compose_args up -d --remove-orphans postgres); then
             load_pg_dump "$snapshot_dump" \
                 || warn "Откат продолжается, но данные остались прежними"
         else
@@ -1657,7 +1773,7 @@ do_rollback() {       # do_rollback [путь к снимку]
 
     # Профиль postgres нужен и здесь: без него откат на установке
     # с PostgreSQL поднимал бота без базы.
-    if ! (cd "$APP_DIR" && run $COMPOSE $compose_args up -d); then
+    if ! (cd "$APP_DIR" && run $COMPOSE $compose_args up -d --remove-orphans); then
         fail "Запуск прежней версии не удался"
         return 1
     fi
@@ -1687,12 +1803,14 @@ offer_rollback() {    # offer_rollback <причина>
     if [ -n "$archive" ]; then
         printf "    %s1) Восстановить из резервной копии%s\n" "$C_BOLD" "$C_RESET"
         printf "       %s%s%s\n" "$C_DIM" "$(basename "$archive")" "$C_RESET"
-        printf "       %sвернутся файлы и настройки, база не трогается%s\n" \
+        printf "       %sвернутся файлы и настройки вместе с базой из снимка%s\n" \
             "$C_DIM" "$C_RESET"
     else
         printf "    %s1) (копии нет — восстановление недоступно)%s\n" "$C_DIM" "$C_RESET"
     fi
-    printf "    %s2) Восстановить и файлы, и базу данных%s\n" "$C_BOLD" "$C_RESET"
+    printf "    %s2) Восстановить только базу из последней копии%s\n" "$C_BOLD" "$C_RESET"
+    printf "       %sфайлы останутся от текущей установки%s\n" \
+        "$C_DIM" "$C_RESET"
     printf "       %sполный откат к состоянию до запуска установщика%s\n" \
         "$C_DIM" "$C_RESET"
     printf "    %s3) %s%s\n" "$C_BOLD" "$(t rollback_offer)" "$C_RESET"
@@ -1702,7 +1820,9 @@ offer_rollback() {    # offer_rollback <причина>
     printf "  Выбор [1]: "
 
     local answer=""
-    read -r answer < /dev/tty || answer="3"
+    # При закрытом /dev/tty read падает сразу: раньше answer="3" выбирал
+    # «скачать прошлый релиз», а в документации обещан выбор [1].
+    read -r -t 120 answer < /dev/tty || answer=""
     : "${answer:=1}"
     log_raw "Действие после сбоя ($reason): $answer"
 
@@ -1794,6 +1914,7 @@ if [ "$LIST_VERSIONS" = true ]; then
     versions="$(fetch_versions)"
     if [ -z "$versions" ]; then
         warn "$(t versions_failed)"
+        printf "  %s\n" "$(t versions_empty)"
         exit 1
     fi
     printf "    %smain%s — %s\n" "$C_CYAN" "$C_RESET" "$(t versions_main)"
@@ -1985,6 +2106,11 @@ unpack_migration() {   # unpack_migration <архив>
     fi
 
     if [ -d "$staging/data" ]; then
+        # Сначала убираем устаревшие journal-файлы, иначе при распаковке
+        # снимка без WAL/SHM SQLite приложит старый журнал к новой базе.
+        if [ -f "$staging/data/radar.db" ]; then
+            rm -f "$APP_DIR/data/radar.db-wal" "$APP_DIR/data/radar.db-shm"
+        fi
         cp -r "$staging/data/." "$APP_DIR/data/" 2>/dev/null || true
         ok "$(t restore_data)"
     fi
@@ -1995,9 +2121,13 @@ unpack_migration() {   # unpack_migration <архив>
     # установщик молча выбрасывал эти файлы: .env переносился, бот
     # поднимался с теми же токенами, но с пустой базой — без
     # пользователей, локаций и источников. Нашлось на живом переезде.
+    # Старые -wal/-shm в целевой папке обязательно убираем: если в архиве
+    # консистентный снимок без WAL, SQLite приложит чужой журнал к новой базе.
+    rm -f "$APP_DIR/data/radar.db-wal" "$APP_DIR/data/radar.db-shm"
     flat=""
     for dbfile in radar.db radar.db-wal radar.db-shm db.json; do
         if [ -f "$staging/$dbfile" ]; then
+            rm -f "$APP_DIR/data/$dbfile"
             cp "$staging/$dbfile" "$APP_DIR/data/$dbfile"
             flat="$flat $dbfile"
         fi
@@ -2353,7 +2483,7 @@ ask_migration_mode() {   # печатает manual | link
     printf "     %s\n\n" "$(t migrate_mode_link_note)"
     printf "  %s" "$(t migrate_mode_choice)"
     local answer="1"
-    read -r answer < /dev/tty || answer="1"
+    read -r -t 120 answer < /dev/tty || answer="1"
     printf "\n"
     case "$answer" in
         2|link|ссылка) printf '%s' "link" ;;
@@ -2759,7 +2889,7 @@ else
     fi
 
     printf "  %s [%d]: " "$(t action_choice)" "$RECOMMENDED"
-    read -r CHOICE < /dev/tty || CHOICE="$RECOMMENDED"
+    read -r -t 120 CHOICE < /dev/tty || CHOICE="$RECOMMENDED"
     : "${CHOICE:=$RECOMMENDED}"
     log_raw "Выбран способ установки: $CHOICE (рекомендовался $RECOMMENDED)"
 
@@ -2788,7 +2918,7 @@ if [ "$FULL_RESET" = true ]; then
     warn "Будут удалены база данных и настройки бота"
     info "Перед удалением снимается резервная копия"
     printf "  %sПродолжить?%s (введите СБРОС): " "$C_BOLD" "$C_RESET"
-    read -r confirm_reset < /dev/tty || confirm_reset=""
+    read -r -t 120 confirm_reset < /dev/tty || confirm_reset=""
     case "$confirm_reset" in
         СБРОС|сброс|RESET|reset) : ;;
         *) die "Сброс отменён" ;;
@@ -2917,131 +3047,7 @@ RADAR_COLLECT_EOF
 # тогда, когда установщик может не работать, — значит должен лежать
 # на машине заранее, а не скачиваться в момент аварии.
 cat > "$APP_DIR/restore.sh" <<'RADAR_RESTORE_EOF'
-#!/usr/bin/env bash
-#
-# Отдельный скрипт, а не флаг установщика. Причина в том, ради чего он
-# существует: восстановление нужно тогда, когда установка сломана —
-# а установщик в этот момент может не запускаться вовсе. Скрипт нарочно
-# простой, без сборки образов и обращений к сети: распаковать, положить
-# на место, поднять.
-#
-# Использование:
-#   bash tools/restore.sh                     последняя копия
-#   bash tools/restore.sh ФАЙЛ.tar.gz         конкретная
-#   bash tools/restore.sh --list              что вообще есть
-#
-set -Eeuo pipefail
-
-APP_DIR="${RADAR_HOME:-$HOME/radar_bot}"
-BACKUPS="$APP_DIR/backups"
-
-C_RESET=""; C_BOLD=""; C_DIM=""; C_GREEN=""; C_RED=""; C_YELLOW=""
-if [ -t 1 ]; then
-    C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
-    C_GREEN=$'\033[1;32m'; C_RED=$'\033[1;31m'; C_YELLOW=$'\033[1;33m'
-fi
-
-ok()   { printf "  %s✓%s %s\n" "$C_GREEN" "$C_RESET" "$*"; }
-warn() { printf "  %s!%s %s\n" "$C_YELLOW" "$C_RESET" "$*"; }
-die()  { printf "\n  %s✗ %s%s\n\n" "$C_RED" "$*" "$C_RESET" >&2; exit 1; }
-
-listing() {
-    find "$BACKUPS" -maxdepth 1 -name 'radar-backup-*.tar.gz' 2>/dev/null \
-        | sort -r || true
-}
-
-if [ "${1:-}" = "--list" ]; then
-    printf "\n  %sДоступные копии%s\n\n" "$C_BOLD" "$C_RESET"
-    found=false
-    while read -r item; do
-        [ -n "$item" ] || continue
-        found=true
-        printf "    %s  %s%s%s\n" "$(basename "$item")" \
-            "$C_DIM" "$(du -h "$item" | cut -f1)" "$C_RESET"
-    done <<< "$(listing)"
-    [ "$found" = true ] || printf "    копий нет\n"
-    printf "\n"
-    exit 0
-fi
-
-ARCHIVE="${1:-}"
-if [ -z "$ARCHIVE" ]; then
-    ARCHIVE="$(listing | head -1)"
-    [ -n "$ARCHIVE" ] || die "Копий не найдено в $BACKUPS"
-    printf "  Беру последнюю: %s\n" "$(basename "$ARCHIVE")"
-fi
-case "$ARCHIVE" in
-    /*) : ;;
-    *) [ -f "$ARCHIVE" ] || ARCHIVE="$BACKUPS/$ARCHIVE" ;;
-esac
-[ -f "$ARCHIVE" ] || die "Файл не найден: $ARCHIVE"
-
-printf "\n  %sВосстановление «Радара»%s\n" "$C_BOLD" "$C_RESET"
-printf "  Копия:    %s\n" "$(basename "$ARCHIVE")"
-printf "  Каталог:  %s\n\n" "$APP_DIR"
-
-# Подтверждение обязательно: восстановление затирает текущие данные,
-# и человек, запустивший скрипт наугад, должен успеть остановиться.
-if [ -t 0 ] || ( : < /dev/tty ) 2>/dev/null; then
-    printf "  %sТекущие данные будут заменены. Продолжить? [д/Н]:%s " \
-        "$C_YELLOW" "$C_RESET"
-    answer=""
-    read -r answer < /dev/tty || answer="n"
-    case "$answer" in
-        y|Y|д|Д|yes|да) : ;;
-        *) die "Отменено" ;;
-    esac
-fi
-
-STAGING="$(mktemp -d)"
-trap 'rm -rf "$STAGING"' EXIT
-
-tar -xzf "$ARCHIVE" -C "$STAGING" || die "Не удалось распаковать копию"
-ok "Копия распакована"
-
-if [ -f "$STAGING/manifest.txt" ]; then
-    printf "\n  %sСодержимое копии%s\n" "$C_BOLD" "$C_RESET"
-    sed 's/^/    /' "$STAGING/manifest.txt"
-    printf "\n"
-else
-    warn "Манифеста нет — возможно, это не копия «Радара»"
-fi
-
-mkdir -p "$APP_DIR/data"
-
-if [ -d "$APP_DIR" ] && command -v docker >/dev/null 2>&1; then
-    (cd "$APP_DIR" && docker compose down 2>/dev/null) || true
-    ok "Контейнеры остановлены"
-fi
-
-if [ -f "$STAGING/env.backup" ]; then
-    cp "$STAGING/env.backup" "$APP_DIR/.env"
-    chmod 600 "$APP_DIR/.env" 2>/dev/null || true
-    # Владелец — пользователь контейнера: .env смонтирован внутрь,
-    # и файл, оставшийся за root, бот перезаписать не сможет.
-    chown 1000:1000 "$APP_DIR/.env" 2>/dev/null || true
-    ok "Настройки восстановлены"
-else
-    warn "В копии нет .env — параметры придётся ввести заново"
-fi
-
-if [ -d "$STAGING/data" ]; then
-    cp -r "$STAGING/data/." "$APP_DIR/data/" 2>/dev/null || true
-    ok "Файлы данных восстановлены"
-fi
-
-if [ -f "$STAGING/database.sql" ]; then
-    cp "$STAGING/database.sql" "$APP_DIR/data/restore-database.sql"
-    warn "В копии дамп PostgreSQL — залейте его после запуска:"
-    printf "    docker exec -i radar_db psql -U radar radar < %s\n" \
-        "$APP_DIR/data/restore-database.sql"
-fi
-
-printf "\n"
-ok "Восстановление завершено"
-printf "\n  Дальше:\n"
-printf "    cd %s && docker compose up -d\n" "$APP_DIR"
-printf "    затем проверьте целостность в боте: Управление → Копии\n\n"
+__RESTORE_SCRIPT__
 RADAR_RESTORE_EOF
 chmod +x "$APP_DIR/restore.sh" 2>/dev/null || true
 
@@ -3209,10 +3215,18 @@ ok "Сертификат для панели: $APP_DIR/tls.sh домен"
 step "$(t step_settings)"
 
 ask() { # ask <подсказка> <переменная> <regexp> <обязательно yes|no>
-    local prompt="$1" varname="$2" pattern="$3" required="$4" value=""
+    local prompt="$1" varname="$2" pattern="$3" required="$4" value="" status=0
     while true; do
-        read -r -p "$prompt" value < /dev/tty || true
+        status=0
+        read -r -t 120 -p "$prompt" value < /dev/tty || status=$?
         value="$(printf '%s' "$value" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        # EOF/закрытый tty: раньше бесконечный цикл «Значение не может быть пустым»
+        if [ "$status" -ne 0 ] && [ "$status" -ne 142 ]; then
+            if [ "$required" = "yes" ]; then
+                die_or_rollback "Нет ввода с терминала (EOF)"
+            fi
+            break
+        fi
         if [ -z "$value" ] && [ "$required" = "no" ]; then break; fi
         if [ -z "$value" ]; then warn "Значение не может быть пустым."; continue; fi
         if [ -n "$pattern" ] && ! printf '%s' "$value" | grep -Eq "$pattern"; then
@@ -3225,7 +3239,8 @@ ask() { # ask <подсказка> <переменная> <regexp> <обязат
 
 if [ -f .env ] && [ "$RECREATE_ENV" = false ]; then
     info "Файл .env уже существует"
-    read -r -p "  $(t env_reuse_ask) " reply < /dev/tty || true
+    printf "  %s " "$(t env_reuse_ask)"
+    read -r -t 120 reply < /dev/tty || true
     case "${reply:-y}" in
         [Nn]*) RECREATE_ENV=true ;;
         *) ok "Использую существующий .env" ;;
@@ -3270,7 +3285,7 @@ GEMINI_API_KEY=${IN_GEMINI:-}
 SUPPORT_BOT_TOKEN=${IN_SUPPORT_TOKEN:-}
 SUPPORT_ADMIN_ID=${IN_ADMIN}
 SUPPORT_GROUP_ID=${IN_SUPPORT_GROUP:-}
-SUPPORT_DB_FILE=data/support.db
+SUPPORT_DB_FILE=data/support/support.db
 SUPPORT_EXPORT_DIR=data/exports
 DB_PASSWORD=${IN_DBPASS}
 DB_HOST=postgres
@@ -3393,7 +3408,7 @@ database_menu() {
     printf "  %s [1]: " "$(t action_choice)"
 
     local answer=""
-    read -r answer < /dev/tty || answer="1"
+    read -r -t 120 answer < /dev/tty || answer="1"
     : "${answer:=1}"
     log_raw "Обслуживание базы: вариант $answer"
 
@@ -3424,9 +3439,14 @@ backup_database() {
     spinner_start "копирую базу данных…"
     local ok_flag=false
     if [ "$backend" = "postgres" ]; then
+        local db_user db_name dump
+        db_user="$(get_env_value DB_USER)"; : "${db_user:=radar}"
+        db_name="$(get_env_value DB_NAME)"; : "${db_name:=radar}"
+        validate_pg_identifier "$db_user" "$db_name"
         if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^radar_db$'; then
-            local dump="$APP_DIR/backups/.dump-$stamp.sql"
-            if docker exec radar_db pg_dump -U radar radar > "$dump" 2>>"$LOG_FILE"; then
+            dump="$APP_DIR/backups/.dump-$stamp.sql"
+            if docker exec radar_db pg_dump --no-owner --no-privileges \
+                    -U "$db_user" "$db_name" > "$dump" 2>>"$LOG_FILE"; then
                 tar -czf "$archive" -C "$APP_DIR/backups" "$(basename "$dump")" 2>>"$LOG_FILE"
                 rm -f "$dump"
                 ok_flag=true
@@ -3437,7 +3457,12 @@ backup_database() {
         fi
     else
         if [ -f "$APP_DIR/data/radar.db" ]; then
-            tar -czf "$archive" -C "$APP_DIR/data" radar.db 2>>"$LOG_FILE" && ok_flag=true
+            # Консистентный снимок SQLite: checkpoint + тройка файлов
+            if sqlite_snapshot "$APP_DIR/data/radar.db" "$APP_DIR/backups/.sqlite-$stamp"; then
+                tar -czf "$archive" -C "$APP_DIR/backups" ".sqlite-$stamp" \
+                    --transform "s|^\.sqlite-$stamp|data|" 2>>"$LOG_FILE" && ok_flag=true
+                rm -rf "$APP_DIR/backups/.sqlite-$stamp"
+            fi
         fi
     fi
     spinner_stop
@@ -3470,7 +3495,7 @@ restore_database() {
         index=$((index + 1))
     done
     printf "  Выбор [1]: "
-    read -r choice < /dev/tty || choice="1"
+    read -r -t 120 choice < /dev/tty || choice="1"
     : "${choice:=1}"
 
     if ! printf '%s' "$choice" | grep -qE '^[0-9]+$' || [ "$choice" -lt 1 ] ||
@@ -3483,7 +3508,7 @@ restore_database() {
     warn "Текущая база будет заменена содержимым копии"
     printf "  Продолжить? (y/N): "
     local confirm=""
-    read -r confirm < /dev/tty || confirm="n"
+    read -r -t 120 confirm < /dev/tty || confirm="n"
     case "${confirm:-n}" in [Yy]*) : ;; *) info "Восстановление отменено"; return 1 ;; esac
 
     (cd "$APP_DIR" && run $COMPOSE down) || true
@@ -3495,9 +3520,12 @@ restore_database() {
         spinner_stop
         ok "Дамп распакован в $APP_DIR/backups"
         info "Залейте его после запуска:"
-        info "  docker exec -i radar_db psql -U radar radar < <файл>.sql"
+        info "  docker exec -i radar_db psql -U <DB_USER> -d <DB_NAME> < <файл>.sql"
         return 0
     fi
+    # Старые -wal/-shm в data/ нельзя оставлять: восстановленная база
+    # без журнала не должна получить чужой WAL от прошлой установки.
+    rm -f "$APP_DIR/data/radar.db-wal" "$APP_DIR/data/radar.db-shm"
     tar -xzf "$archive" -C "$APP_DIR/data" 2>>"$LOG_FILE" && restored=true
     spinner_stop
 
@@ -3553,8 +3581,15 @@ pg_tune() {
     fi
     mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)"
     [ -n "$mem_kb" ] || return 0
+    case "$mem_kb" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
     mem_mb=$((mem_kb / 1024))
+    [ "$mem_mb" -lt 1 ] && return 0
 
+    # Лимит контейнера postgres в docker-compose.yml — 512 МБ.
+    # shared_buffers не должен превышать четверть лимита (128 МБ):
+    # иначе база упрётся в свой же cgroup и её убьёт ядро.
     shared=$((mem_mb / 8))
     [ "$shared" -lt 64 ] && shared=64
     [ "$shared" -gt 128 ] && shared=128
@@ -3570,13 +3605,24 @@ pg_tune() {
     [ "$maint" -lt 32 ] && maint=32
     [ "$maint" -gt 256 ] && maint=256
 
+    # Проверяем расчёт до записи в .env: некорректное значение
+    # ломает запуск postgres и всю установку.
+    for value in "$shared" "$cache" "$work" "$maint"; do
+        case "$value" in
+            ''|*[!0-9]*) warn "Расчёт параметров PostgreSQL дал нечисловое значение — подбор пропущен"; return 1 ;;
+        esac
+        [ "$value" -gt 0 ] || { warn "Расчёт параметров PostgreSQL дал нулевое значение — подбор пропущен"; return 1; }
+    done
+    [ "$shared" -le 128 ] || { warn "shared_buffers превышает четверть лимита контейнера — подбор пропущен"; return 1; }
+
     set_env_value PG_SHARED_BUFFERS "${shared}MB"
     set_env_value PG_EFFECTIVE_CACHE "${cache}MB"
     set_env_value PG_WORK_MEM "${work}MB"
     set_env_value PG_MAINTENANCE_MEM "${maint}MB"
-    info "PostgreSQL под память ${mem_mb} МБ: shared_buffers ${shared}MB, кэш ${cache}MB"
+    info "PostgreSQL под память ${mem_mb} МБ: shared_buffers ${shared}MB, кэш ${cache}MB, work_mem ${work}MB, maintenance_work_mem ${maint}MB"
+    return 0
 }
-pg_tune
+pg_tune || true
 
 
 TZ_VALUE="$(grep -E '^TZ=' .env | cut -d= -f2- || true)"
@@ -3622,19 +3668,17 @@ if [ "$(get_env_value DB_BACKEND)" = "postgres" ] &&
    [ -d "$APP_DIR/data/postgres" ] &&
    [ -n "$(ls -A "$APP_DIR/data/postgres" 2>/dev/null)" ]; then
     info "Проверяю пароль существующей базы"
-    run_slow "Запуск PostgreSQL" $COMPOSE up -d postgres \
+    run_slow "Запуск PostgreSQL" $COMPOSE up -d --remove-orphans postgres \
         || die_or_rollback "Не удалось запустить PostgreSQL"
 
-    for _ in $(seq 1 45); do
-        docker exec radar_db pg_isready -U radar >/dev/null 2>&1 && break
-        sleep 2
-    done
-
     ENV_DB_PASS="$(grep -E '^DB_PASSWORD=' .env | cut -d= -f2- || true)"
-    ENV_DB_USER="$(grep -E '^DB_USER=' .env | cut -d= -f2- || echo radar)"
-    ENV_DB_NAME="$(grep -E '^DB_NAME=' .env | cut -d= -f2- || echo radar)"
-    : "${ENV_DB_USER:=radar}"
-    : "${ENV_DB_NAME:=radar}"
+    ENV_DB_USER="$(get_env_value DB_USER)"; : "${ENV_DB_USER:=radar}"
+    ENV_DB_NAME="$(get_env_value DB_NAME)"; : "${ENV_DB_NAME:=radar}"
+    validate_pg_identifier "$ENV_DB_USER" "$ENV_DB_NAME"
+
+    if ! pg_wait_ready "$ENV_DB_USER" "$ENV_DB_NAME" 90; then
+        die_or_rollback "PostgreSQL не принял команду pg_isready — проверьте контейнер radar_db"
+    fi
 
     if docker exec -e PGPASSWORD="$ENV_DB_PASS" radar_db \
         psql -U "$ENV_DB_USER" -d "$ENV_DB_NAME" -c 'SELECT 1' >/dev/null 2>&1; then
@@ -3661,7 +3705,7 @@ if [ "$(get_env_value DB_BACKEND)" = "postgres" ] &&
         fi
 
         printf "  %sПересоздать базу с новым паролем?%s (y/N): " "$C_BOLD" "$C_RESET"
-        read -r recreate_db < /dev/tty || recreate_db="n"
+        read -r -t 120 recreate_db < /dev/tty || recreate_db="n"
 
         case "${recreate_db:-n}" in
             [Yy]*)
@@ -3689,12 +3733,13 @@ if [ "$DB_BACKEND_VALUE" = "postgres" ]; then
     info "База данных: PostgreSQL (отдельный контейнер)"
     mkdir -p "$APP_DIR/data/postgres"
     chown -R 999:999 "$APP_DIR/data/postgres" 2>/dev/null || true
-    run_slow "Запуск PostgreSQL" $COMPOSE $COMPOSE_ARGS up -d postgres \
+    run_slow "Запуск PostgreSQL" $COMPOSE $COMPOSE_ARGS up -d --remove-orphans postgres \
         || die_or_rollback "Не удалось запустить PostgreSQL"
-    for _ in $(seq 1 45); do
-        docker exec radar_db pg_isready -U radar >/dev/null 2>&1 && break
-        sleep 2
-    done
+    ENV_DB_USER="$(get_env_value DB_USER)"; : "${ENV_DB_USER:=radar}"
+    ENV_DB_NAME="$(get_env_value DB_NAME)"; : "${ENV_DB_NAME:=radar}"
+    validate_pg_identifier "$ENV_DB_USER" "$ENV_DB_NAME"
+    pg_wait_ready "$ENV_DB_USER" "$ENV_DB_NAME" 90 \
+        || die_or_rollback "PostgreSQL не принял команду pg_isready — проверьте контейнер radar_db"
 
     # Заливка дампа при переезде. Делается до старта бота: иначе он создаст
     # пустую схему, и дамп ляжет поверх наполовину — часть таблиц из копии,
@@ -3728,12 +3773,13 @@ if [ -n "${DB_TRANSFER_FROM:-}" ] && [ "$DB_TRANSFER_FROM" != "$DB_BACKEND_VALUE
     TRANSFER_ARGS="$COMPOSE_ARGS"
     if [ "$DB_BACKEND_VALUE" = "sqlite" ]; then
         TRANSFER_ARGS="$COMPOSE_ARGS --profile postgres"
-        run_slow "Запуск PostgreSQL для переноса" $COMPOSE $TRANSFER_ARGS up -d postgres \
+        run_slow "Запуск PostgreSQL для переноса" $COMPOSE $TRANSFER_ARGS up -d --remove-orphans postgres \
             || warn "PostgreSQL не поднялся — перенос не выйдет"
-        for _ in $(seq 1 45); do
-            docker exec radar_db pg_isready -U radar >/dev/null 2>&1 && break
-            sleep 2
-        done
+        ENV_DB_USER="$(get_env_value DB_USER)"; : "${ENV_DB_USER:=radar}"
+        ENV_DB_NAME="$(get_env_value DB_NAME)"; : "${ENV_DB_NAME:=radar}"
+        validate_pg_identifier "$ENV_DB_USER" "$ENV_DB_NAME"
+        pg_wait_ready "$ENV_DB_USER" "$ENV_DB_NAME" 90 \
+            || warn "PostgreSQL не принял команду pg_isready — перенос может не выйти"
         if [ -f "$APP_DIR/data/radar.db" ]; then
             SQLITE_KEEP="$APP_DIR/data/radar.db.bak-$(date +%Y%m%d-%H%M%S)"
             mv "$APP_DIR/data/radar.db" "$SQLITE_KEEP"
@@ -3855,6 +3901,15 @@ if [ "$DOCTOR_CODE" -eq 1 ]; then
     exit 1
 elif [ "$DOCTOR_CODE" -eq 2 ]; then
     warn "Есть предупреждения, но запуск возможен"
+elif [ "$DOCTOR_CODE" -ne 0 ]; then
+    # 127 — нет команды/образа, 125/126 — ошибка Docker, 137 — OOM/kill.
+    # Раньше любой код, кроме 1 и 2, падал в else и печатал «без замечаний».
+    echo
+    fail "Диагностика не завершилась (код $DOCTOR_CODE) — бот не запущен"
+    trap - ERR
+    offer_rollback "диагностика не завершилась (код $DOCTOR_CODE)" || true
+    printf "  Полный отчёт с трассировками: %s\n\n" "$LOG_FILE"
+    exit 1
 else
     ok "Диагностика пройдена без замечаний"
 fi
@@ -3865,7 +3920,7 @@ fi
 
 step "$(t step_start)"
 
-run_slow "Запуск контейнеров" $COMPOSE $COMPOSE_ARGS up -d \
+run_slow "Запуск контейнеров" $COMPOSE $COMPOSE_ARGS up -d --remove-orphans \
     || die_or_rollback "Не удалось запустить контейнеры"
 
 # Сразу за запуском: Caddy удалён предыдущим `down --remove-orphans`,
@@ -3931,10 +3986,26 @@ progress_done
 log_raw "--- лог бота после запуска ---"
 docker logs --tail 120 "$CONTAINER_NAME" >> "$LOG_FILE" 2>&1 || true
 
+# Цикл ожидания мог закончиться по таймауту (BOT_OK=false) или из-за
+# падения/неверного токена (BOT_DEAD=true). Раньше оба флага игнорировались,
+# и установка до самого конца уверяла, что «бот вышел в рабочий режим».
+if [ "$BOT_OK" != true ]; then
+    echo
+    if [ "$BOT_DEAD" = true ]; then
+        fail "Бот не запустился — контейнер остановился или отклонил подключение"
+    else
+        fail "Бот не вышел в рабочий режим за отведённое время"
+    fi
+    trap - ERR
+    offer_rollback "запуск бота" || true
+    printf "  Последние строки лога: docker logs --tail 80 %s\n\n" "$CONTAINER_NAME"
+    exit 1
+fi
+
 ok "Бот вышел в рабочий режим"
 
 if [ "$SUPPORT_INSTALL" = true ]; then
-    run_slow "Запуск поддержки" $COMPOSE --profile support up -d support \
+    run_slow "Запуск поддержки" $COMPOSE --profile support up -d support --remove-orphans \
         || warn "Поддержка не запущена; основной бот продолжает работать"
     SUPPORT_STATE="$(docker inspect -f '{{.State.Status}}' support_container 2>/dev/null || echo нет)"
     if [ "$SUPPORT_STATE" = "running" ]; then
@@ -3945,7 +4016,7 @@ if [ "$SUPPORT_INSTALL" = true ]; then
 fi
 
 # Что удалось разобрать из лога — полезно видеть сразу
-MIGRATED=$(docker logs "$CONTAINER_NAME" 2>&1 | grep -oP 'пользователей \K\d+' | head -1 || true)
+MIGRATED=$(docker logs "$CONTAINER_NAME" 2>&1 | sed -n 's/.*пользователей \([0-9][0-9]*\).*/\1/p' | head -1 || true)
 [ -n "$MIGRATED" ] && ok "Перенесено пользователей: $MIGRATED"
 docker logs "$CONTAINER_NAME" 2>&1 | grep -q "Схема базы актуальна" && ok "Схема базы актуальна"
 
@@ -3984,8 +4055,13 @@ RADAR_CHECK_EOF
     then
         ok "$(t integrity_ok)"
     else
-        warn "$(t integrity_failed)"
+        echo
+        fail "$(t integrity_failed)"
         warn "$(t integrity_hint)"
+        trap - ERR
+        offer_rollback "проверка целостности не пройдена" || true
+        printf "  Полный журнал: %s\n\n" "$LOG_FILE"
+        exit 1
     fi
 fi
 
@@ -4087,7 +4163,9 @@ offer_tls() {
 
     printf "\n  %s%s%s " "${C_DIM:-}" "$(t tls_ask)" "${C_RESET:-}"
     local answer=""
-    if ! read -r answer < /dev/tty; then
+    # Без /dev/tty не задаём вопрос: при обновлении из панели или в cron
+    # проекта нет терминала, и read без таймаута повесил бы установку.
+    if ! read -r -t 120 answer < /dev/tty; then
         printf "\n"
         return 0
     fi
@@ -4099,7 +4177,7 @@ offer_tls() {
 
     printf "  %s " "$(t tls_domain_ask)"
     local domain=""
-    read -r domain < /dev/tty || domain=""
+    read -r -t 120 domain < /dev/tty || domain=""
     domain="$(printf '%s' "$domain" | tr -d ' \t\r')"
     printf "\n"
 
@@ -4162,11 +4240,9 @@ offer_migration() {
 
     printf "  %s%s%s " "${C_DIM:-}" "$(t migrate_ask)" "${C_RESET:-}"
     local answer=""
-    # Без таймаута: на экране вопрос уже напечатан, и оборвать его через
-    # минуту — значит показать вопрос и не дать ответить. Ровно это
-    # и происходило: строка появлялась, тут же возвращалось приглашение.
-    # Если терминала нет, сюда мы не дойдём — проверка выше.
-    if ! read -r answer < /dev/tty; then
+    # Таймаут ограничен, но вопрос напечатан заранее; при закрытом
+    # /dev/tty возвращаемся молча — вызывающий проверяет терминал выше.
+    if ! read -r -t 120 answer < /dev/tty; then
         printf "\n"
         return 0
     fi

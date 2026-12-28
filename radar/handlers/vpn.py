@@ -29,7 +29,8 @@ import logging
 from typing import Any
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram import Command
 
 from .. import features, i18n, payments, storage, vpn, vpnsales
 from ..textutils import esc
@@ -236,6 +237,15 @@ async def app_revoke(call: CallbackQuery, user: dict) -> None:
     count = await appapi.revoke(str(call.from_user.id))
     await call.answer(i18n.t("vpn.app_revoked", i18n.language_of(user),
                              "Отключено устройств: {n}").format(n=count), show_alert=True)
+
+
+@router.message(Command("vpn"))
+async def cmd_vpn(message: Message, user: dict, role: str) -> None:
+    if not features.enabled("vpn"):
+        await message.answer(DISABLED_TEXT)
+        return
+    text, markup = await _menu_view(str(message.from_user.id), user, role)
+    await message.answer(text, reply_markup=markup)
 
 
 @router.callback_query(F.data == "vpn:menu")

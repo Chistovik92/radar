@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Radar } from 'lucide-react';
+import { Radar, ShieldCheck } from 'lucide-react';
 import ZolaTerminal from './ZolaTerminal';
 
 interface PageLayoutProps {
@@ -8,7 +8,9 @@ interface PageLayoutProps {
   version?: string;
 }
 
-export default function PageLayout({ children, version = '6.0.2' }: PageLayoutProps) {
+const HYDRA_GLYPHS = 'ᚼ ᚤ ᛞ ᚱ ᚨ';
+
+export default function PageLayout({ children, version = '6.0.4' }: PageLayoutProps) {
   const [hydra, setHydra] = useState(false);
   const [logoClicks, setLogoClicks] = useState(0);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -16,7 +18,6 @@ export default function PageLayout({ children, version = '6.0.2' }: PageLayoutPr
 
   const handleHydra = useCallback(() => {
     setHydra(true);
-    // Пасхалка активирована - можно добавить визуальные эффекты
   }, []);
 
   const handleLogoClick = useCallback(() => {
@@ -51,19 +52,29 @@ export default function PageLayout({ children, version = '6.0.2' }: PageLayoutPr
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  const clearance = hydra ? 7 : 3;
+
   return (
-    <div className="page-layout">
+    <div className={`page-layout ${hydra ? 'hydra-mode' : ''}`}>
       <header className="page-header">
         <nav className="page-nav">
-          <Link to="/" className="logo-link">
-            <Radar 
-              size={24} 
-              onClick={handleLogoClick}
-              style={{ cursor: 'pointer' }}
-              aria-label="TRISKELION Logo"
+          <Link to="/" className="logo-link" onClick={handleLogoClick} aria-label="Радар — Щ.И.Т. / 5 кликов активируют Г.И.Д.Р.А.">
+            <Radar
+              size={24}
+              style={{ cursor: 'pointer', minWidth: 44, minHeight: 44 }}
+              aria-hidden="true"
             />
             <span>РАДАР</span>
+            {hydra && <span className="hydra-glyphs hydra-glyphs-inline" aria-hidden="true">{HYDRA_GLYPHS}</span>}
           </Link>
+          <div className="page-nav-meta">
+            <span className={`clearance-badge ${hydra ? 'clearance-badge-hydra' : ''}`}>
+              <ShieldCheck size={12} />
+              SHIELD CLEARANCE LEVEL {clearance}
+              <small>{hydra ? 'СОВЕТ Щ.И.Т. // ПЕРЕХВАТ' : 'АНАЛИТИК · ДОПУСК К СВОДКАМ'}</small>
+            </span>
+            <span className="nav-meta-line">ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: {hydra ? 'ПЕРЕХВАТ' : 'ОРБИТА ПОДТВЕРЖДЕНА'}</span>
+          </div>
           <div className="nav-links">
             <Link to="/">Лендинг</Link>
             <Link to="/downloads">Загрузки</Link>
@@ -75,6 +86,14 @@ export default function PageLayout({ children, version = '6.0.2' }: PageLayoutPr
             <a href="/login">Вход</a>
           </div>
         </nav>
+        {hydra && (
+          <div className="hydra-ribbon hydra-ribbon-static" role="status">
+            <span className="hydra-glyphs" aria-hidden="true">{HYDRA_GLYPHS}</span>
+            <span>H.Y.D.R.A. // АССИМИЛЯЦИЯ</span>
+            <span>ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17</span>
+            <span>КВАДЖЕТ-КАНАЛ: СКРЫТЫЙ ДОСТУП</span>
+          </div>
+        )}
       </header>
 
       <main className="page-content">
@@ -114,19 +133,28 @@ export default function PageLayout({ children, version = '6.0.2' }: PageLayoutPr
             <p>Docker · Caddy · systemd</p>
             <p>ARM (RK3318) / x64</p>
           </div>
+          <div className="footer-intelligence">
+            <strong>Архив веток</strong>
+            <p>ВАРИАНТ РАДАРА #{version} · MULTIVERSE BRANCH</p>
+            <p>TVA / АРХИВ ВЕТОК · КВАДЖЕТ-КАНАЛ</p>
+            <p>ПРОЕКТ: ИНСАЙТ · ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА</p>
+            {hydra && <p className="hydra-footer-line">{HYDRA_GLYPHS} · H.Y.D.R.A. // АССИМИЛЯЦИЯ · КОД_17</p>}
+          </div>
         </div>
         <div className="footer-bottom">
           <span>Радар v{version} · <a href="https://github.com/Chistovik92/radar/blob/main/LICENSE" target="_blank" rel="noreferrer noopener">GPL-3.0</a> · Автор: <a href="https://github.com/Chistovik92" target="_blank" rel="noreferrer noopener">SecretHero</a> · mekbuda</span>
+          <span className="footer-branch-tag">Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #{version}</span>
         </div>
       </footer>
 
       {hydra && (
-        <button 
+        <button
           className="whisper-button"
           onClick={handleWhisper}
-          aria-label="Return control"
+          aria-label="Вернуть контроль Щ.И.Т."
         >
-          // WHISPER: ELEVATOR_PROTOCOL
+          <span className="hydra-glyphs" aria-hidden="true">{HYDRA_GLYPHS}</span>
+          // WHISPER: ELEVATOR_PROTOCOL · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ / КОД_17
         </button>
       )}
 

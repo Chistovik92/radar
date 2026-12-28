@@ -68,9 +68,9 @@ def render_landing_page(bot_username: str = "", public_url: str = "",
 """
 
 
-def _landing_page(bot_username: str = "", public_url: str = "") -> str:
-    """Совместимость со старым внутренним именем."""
-    return render_landing_page(bot_username, public_url)
+async def _landing_page(bot_username: str = "", public_url: str = "") -> str:
+    """Совместимость со старым внутренним именем: отдаёт актуальный контент CMS."""
+    return render_landing_page(bot_username, public_url, await load_content())
 
 
 async def landing_asset(request: web.Request) -> web.StreamResponse:

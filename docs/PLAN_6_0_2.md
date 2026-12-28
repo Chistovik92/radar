@@ -63,7 +63,7 @@
 
 ## Часть 3 — тикеты поддержки в панели
 
-Панель подключается к `support.db` (SQLite по умолчанию `data/support.db`,
+Панель подключается к `support.db` (SQLite по умолчанию `data/support/support.db`,
 или `SUPPORT_DATABASE_URL`) напрямую через async SQLAlchemy. Роль панели
 (radar) совпадает с ролью поддержки; сопоставление по Telegram ID
 (`session.user_key` → `User.external_id`).
@@ -77,7 +77,7 @@
 - `close_ticket(reference, actor_external_id)`.
 - `set_priority(...)`.
 - Возможность выключена, если поддержка не настроена (нет `SUPPORT_DATABASE_URL`
-  и нет `data/support.db`) — пункт меню скрыт.
+  и нет `data/support/support.db`) — пункт меню скрыт.
 
 Доступ в панели: `moderator` и выше (как в поддержке `roles.is_moderator`).
 

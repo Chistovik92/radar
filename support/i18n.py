@@ -20,6 +20,18 @@ TEXTS = {
     "not_found": {"ru": "Тикет не найден.", "en": "Ticket not found."},
     "closed": {"ru": "Обращение {number} закрыто. Оцените ответ:", "en": "Ticket {number} closed. Rate the answer:"},
     "denied": {"ru": "Недостаточно прав.", "en": "Permission denied."},
+    "blocked": {
+        "ru": "Ваш доступ к поддержке заблокирован.",
+        "en": "Your support access is blocked.",
+    },
+    "limit": {
+        "ru": "У вас уже {limit} активных обращений. Закройте одно перед новым.",
+        "en": "You already have {limit} open tickets. Close one before creating a new one.",
+    },
+    "spam": {
+        "ru": "Слишком много сообщений подряд. Подождите немного.",
+        "en": "Too many messages in a row. Please wait a moment.",
+    },
     "error": {"ru": "Не удалось выполнить действие. Попробуйте позже.", "en": "The action failed. Please try later."},
 }
 

@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { Html } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -139,6 +140,12 @@ export default function Helicarrier({ hydra }: HelicarrierProps) {
           opacity={0.4}
         />
       </mesh>
+      <Html position={[0, 0.8, 0]} center distanceFactor={22} zIndexRange={[4, 0]}>
+        <div className={`carrier-tag ${hydra ? 'carrier-tag-hydra' : ''}`}>
+          ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА
+          <small>{hydra ? 'ПЕРЕХВАТ · H.Y.D.R.A.' : 'БОРТ Щ.И.Т. · ПРОЕКТ: ИНСАЙТ'}</small>
+        </div>
+      </Html>
     </mesh>
   );
 }

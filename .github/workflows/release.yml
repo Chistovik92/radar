@@ -71,5 +71,14 @@ jobs:
               --title "$title" \
               --notes-file "$RUNNER_TEMP/notes.md" \
               "$latest"
-            echo "Выпущен v$version на $sha"
+            # Контрольные суммы для обновления/удаления из панели:
+            # radar/updater.py и radar/wipe.py проверяют SHA256 по отдельному
+            # .sha256 файлу того же выпуска и отказываются исполнять скрипт,
+            # если суммы нет или она не совпала (Fail Closed).
+            for asset in install.sh tools/uninstall.sh; do
+              sha256sum "$asset" > "$asset.sha256"
+            done
+            gh release upload "v$version" \
+              install.sh.sha256 tools/uninstall.sh.sha256 --clobber
+            echo "Выпущен v$version на $sha (с контрольными суммами)"
           done < "$RUNNER_TEMP/pending"

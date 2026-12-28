@@ -60,12 +60,12 @@ def main_menu(role: str | None, user: dict | None = None) -> InlineKeyboardMarku
 
     if chatlink.published():
         rows.append([InlineKeyboardButton(
-            text=label("menu.groups", "💬 Наши чаты"),
+            text=label("menu.groups", "💬 Каналы Щ.И.Т."),
             callback_data="grp:list")])
 
     if features.enabled("digest"):
         rows.append([InlineKeyboardButton(
-            text=label("menu.digest", "📰 Новостные подборки"),
+            text=label("menu.digest", "📰 Архив веток"),
             callback_data="dig:menu")])
     if features.enabled("sos"):
         rows.append([InlineKeyboardButton(text=label("menu.sos", "🆘 SOS"),
@@ -80,7 +80,7 @@ def main_menu(role: str | None, user: dict | None = None) -> InlineKeyboardMarku
         extra.append(InlineKeyboardButton(text=label("menu.history", "📖 Журнал"),
                                           callback_data="menu:history"))
     if features.enabled("linkcheck"):
-        extra.append(InlineKeyboardButton(text=label("menu.linkcheck", "🔍 Проверить ссылку"),
+        extra.append(InlineKeyboardButton(text=label("menu.linkcheck", "🔍 Гидра-сканер ссылок"),
                                           callback_data="lchk:menu"))
     if features.enabled("media_download"):
         extra.append(InlineKeyboardButton(text=label("menu.media", "🎬 Скачать видео"),
@@ -110,7 +110,7 @@ def main_menu(role: str | None, user: dict | None = None) -> InlineKeyboardMarku
                                           callback_data="menu:manage")])
 
     rows.append([
-        InlineKeyboardButton(text=label("menu.about", "ℹ️ О системе"),
+        InlineKeyboardButton(text=label("menu.about", "🛡 Досье/Профиль Щ.И.Т."),
                              callback_data="menu:about"),
         InlineKeyboardButton(text=label("lang.button", "🌍 Язык"),
                              callback_data="menu:lang"),
@@ -133,7 +133,7 @@ def manage_menu(role: str | None, user: dict | None = None) -> InlineKeyboardMar
 
     if roles.is_moderator(role):
         rows.append([
-            InlineKeyboardButton(text=label("manage.sources", "📡 Источники"),
+            InlineKeyboardButton(text=label("manage.sources", "📡 Источники / Каналы Щ.И.Т."),
                                  callback_data="menu:mod"),
             InlineKeyboardButton(text=label("manage.users", "👥 Пользователи"),
                                  callback_data="usr:list:0"),
@@ -212,9 +212,10 @@ def promo_row() -> list[InlineKeyboardButton]:
     в раздел со списком проектов: одна кнопка вмещала только один проект.
     """
     if features.enabled("partners"):
-        return [InlineKeyboardButton(
-            text="🤝 Партнёрские проекты", callback_data="menu:partners",
-        )]
+        if features.enabled("promo_button"):
+            return [InlineKeyboardButton(
+                text="🤝 Партнёрские проекты", callback_data="menu:partners",
+            )]
     # Флаг «Кнопка партнёра» и переменная PROMO_ENABLED существовали
     # параллельно: флаг значился в списке возможностей и ничего не делал,
     # выключалась кнопка только правкой .env. Теперь достаточно любого
@@ -254,7 +255,11 @@ BTN_PROMO = "🐙 HydraSite"
 def persistent_keyboard() -> ReplyKeyboardMarkup | None:
     """Две кнопки, закреплённые под полем ввода после запуска бота."""
     row = [KeyboardButton(text=BTN_MENU)]
-    if config.PROMO_ENABLED and config.PROMO_URL:
+    if config.PROMO_ENABLED and config.PROMO_URL and (
+        features.enabled("partners") or (
+            features.enabled("promo_button") and not features.enabled("partners")
+        )
+    ):
         row.append(KeyboardButton(text=BTN_PROMO))
     return ReplyKeyboardMarkup(
         keyboard=[row],

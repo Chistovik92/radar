@@ -24,10 +24,14 @@ router = Router(name="common")
 
 def greeting(role: str, user: dict | None = None) -> str:
     lang = i18n.language_of(user)
-    role_line = i18n.t("manage.role_line", lang, "Ваша роль")
     lines = [
+        f"🛡 <b>{i18n.t('shield.header', lang, 'Щ.И.Т. // РАДАР ГОРОДСКОЙ РАЗВЕДКИ')}</b>",
+        f"{i18n.t('shield.codename', lang, 'ХЕЛИКЕРЬЕР НА СВЯЗИ')} · "
+        f"{i18n.t('shield.branch', lang, 'ВЕТКА МУЛЬТИВСЕЛЕННОЙ')} "
+        f"#{config.VERSION}",
+        "",
         f"🎛 <b>{i18n.t('app.title', lang, 'Система «Радар»')} v{config.VERSION}</b>",
-        f"{role_line}: {roles.title(role, lang)}",
+        f"{i18n.t('shield.access', lang, 'ДОПУСК')}: {roles.title(role, lang)}",
     ]
     if roles.can_use_assistant(role):
         lines.append("")
@@ -97,7 +101,12 @@ async def button_menu(message: Message, state: FSMContext, role: str, user: dict
 
 
 @router.message(F.text == keyboards.BTN_PROMO)
-async def button_promo(message: Message) -> None:
+async def button_promo(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    if features.enabled("partners"):
+        from . import partners
+        await partners.cmd_partners(message, {})
+        return
     if not config.PROMO_ENABLED or not config.PROMO_URL:
         return
     await message.answer(
@@ -107,7 +116,7 @@ async def button_promo(message: Message) -> None:
     )
 
 
-@router.message(Command("partner", "vpn"))
+@router.message(Command("partner"))
 async def cmd_partner(message: Message) -> None:
     await button_promo(message)
 
@@ -139,6 +148,12 @@ async def cmd_help(message: Message, role: str, user: dict) -> None:
         return i18n.t(key, lang, russian)
 
     lines = [
+        f"<b>{_('help.protocols_title', 'ПРОТОКОЛЫ Щ.И.Т.')}</b>",
+        _(
+            "help.protocols_note",
+            "Г.И.Д.Р.А. не спит: проверяйте источники и ссылки по протоколам ниже.",
+        ),
+        "",
         f"<b>{_('help.title', 'Как это работает')}</b>",
         _(
             "help.step1",
@@ -160,19 +175,28 @@ async def cmd_help(message: Message, role: str, user: dict) -> None:
     if features.enabled("linkcheck"):
         lines.append(_(
             "help.cmd_linkcheck",
-            "/check &lt;ссылка&gt; — проверить ссылку на признаки мошенничества",
+            "/check &lt;ссылка&gt; — ГИДРА-СКАНЕР: проверить ссылку на признаки мошенничества",
+        ))
+    if features.enabled("music_search"):
+        lines.append(_(
+            "help.cmd_findmusic",
+            "/findmusic &lt;запрос&gt; — поиск в музыкальном каталоге\n"
+            "/catalog — музыкальный каталог",
         ))
     if features.enabled("music"):
-        lines.append(_("help.cmd_music", "/music — музыка и плейлисты"))
+        lines.append(_("help.cmd_music", "/mymusic — моя музыка и плейлисты"))
     if roles.can_use_assistant(role):
         lines.append(_(
             "help.cmd_assistant",
-            "/ai &lt;вопрос&gt; — ИИ-ассистент - /aireset — очистить контекст",
+            "/ai &lt;вопрос&gt; — ЗОЛА-АНАЛИТИКА: ИИ-ассистент - /aireset — очистить контекст",
         ))
         lines.append(_("help.cmd_quota", "/quota — расход квоты Gemini"))
     if roles.is_admin(role):
         lines.append(_("help.cmd_admin1", "/stats — статистика системы - /models — модели Gemini"))
-        lines.append(_("help.cmd_admin2", "/digest — новостные подборки - /sos — тревожная кнопка"))
+        lines.append(_(
+            "help.cmd_admin2",
+            "/digest — АРХИВ ВЕТОК: новостные подборки - /sos — тревожная кнопка",
+        ))
         lines.append(_(
             "help.cmd_admin3", "/media — скачать видео по ссылке - /panel — веб-панель"
         ))
@@ -274,8 +298,11 @@ async def menu_mod(call: CallbackQuery, state: FSMContext, role: str, user: dict
 @router.callback_query(F.data == "menu:about")
 async def menu_about(call: CallbackQuery) -> None:
     await call.answer()
+    lang = i18n.language_of({})
     parts = [
-        f"ℹ️ <b>Система «Радар» v{config.VERSION}</b>",
+        f"ℹ️ <b>Щ.И.Т. // Система «Радар» v{config.VERSION}</b>",
+        f"🛸 {i18n.t('shield.branch', lang, 'ВЕТКА МУЛЬТИВСЕЛЕННОЙ')} #{config.VERSION} · "
+        f"{i18n.t('shield.codename', lang, 'ХЕЛИКЕРЬЕР НА СВЯЗИ')}",
         "",
         "Мониторит публичные Telegram-каналы служб ЖКХ, МЧС, администраций города, "
         "района и области, а также ленты СМИ. Сообщения разбирает ИИ Google Gemini, "

@@ -22,4 +22,4 @@ Docker по умолчанию собирается без Gemini. Чтобы в
 docker build --build-arg SUPPORT_AI=1 -f support/Dockerfile .
 ```
 
-Это build arg только для установки пакета; в runtime всё равно нужны `SUPPORT_AI=1` и `GEMINI_API_KEY`.
+Это build arg только для установки пакета; в runtime всё равно нужны `SUPPORT_AI=1` и `GEMINI_API_KEY`. Модель по умолчанию — `gemini-3.6-flash`; переопределяется через `SUPPORT_GEMINI_MODEL` (`gemini-2.5-flash` закрыт для новых ключей). При `SUPPORT_AI=1` старт проверяет наличие ключа и пакета `google-genai` и падает с понятной ошибкой, а не молча отключает ИИ.

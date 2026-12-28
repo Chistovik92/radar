@@ -48,14 +48,19 @@ function Scene({ hydra, reducedMotion, assimilation, nodes }: SceneProps) {
 
 export default function RadarScene(props: SceneProps) {
   return (
-    <Canvas
-      className="radar-canvas"
-      camera={{ position: [0, 3.4, 14.5], fov: 46, near: 0.1, far: 100 }}
-      dpr={[1, 1.55]}
-      frameloop={props.reducedMotion ? 'demand' : 'always'}
-      gl={{ antialias: false, alpha: false, powerPreference: 'high-performance' }}
-    >
-      <Scene {...props} />
-    </Canvas>
+    <>
+      <Canvas
+        className="radar-canvas"
+        camera={{ position: [0, 3.4, 14.5], fov: 46, near: 0.1, far: 100 }}
+        dpr={[1, 1.55]}
+        frameloop={props.reducedMotion ? 'demand' : 'always'}
+        gl={{ antialias: false, alpha: false, powerPreference: 'high-performance' }}
+      >
+        <Scene {...props} />
+      </Canvas>
+      <div className="scene-branch-stamp" aria-hidden="true">
+        ВАРИАНТ РАДАРА #6.0.4 · MULTIVERSE BRANCH · {props.hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'Щ.И.Т. // КВАДЖЕТ-КАНАЛ'}
+      </div>
+    </>
   );
 }

@@ -334,6 +334,13 @@ class PaidPlans(unittest.TestCase):
         user = self._pay(f"digest:{self.days}", self.stars)
         self.assertGreater(subscription.days_left(user), 0)
 
+    def test_paid_digest_sets_common_slot(self) -> None:
+        """Оплата подборок должна быть видна общему paid()/days_left()."""
+        user = self._pay(f"digest:{self.days}", self.stars)
+        self.assertTrue(subscription.paid(user))
+        self.assertGreater(subscription.days_left(user), 0)
+        self.assertIn("until", (user.get("sub") or {}))
+
     def test_underpaid_not_credited(self) -> None:
         user = self._pay(f"digest:{self.days}", 1)
         self.assertEqual(subscription.days_left(user), 0)

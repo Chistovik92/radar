@@ -37,6 +37,18 @@ def _note(kind: str, text: str) -> str:
     return f'<div class="card {css}">{esc(text)}</div>'
 
 
+def _banner(heading: str, note: str) -> str:
+    """Атмосферная шапка директората Щ.И.Т. в карточках админ-страниц."""
+    return (
+        '<div class="card">'
+        f'<h2>{esc(heading)}</h2>'
+        '<p><span class="badge ok">АНАЛИТИК / ДИРЕКТОРАТ Щ.И.Т.</span> '
+        '<span class="muted">УРОВЕНЬ ДОПУСКА 4–6 · ДИРЕКТОРАТ Щ.И.Т.</span></p>'
+        f'<p class="muted">{esc(note)}</p>'
+        "</div>"
+    )
+
+
 def _stamp(value: Any) -> str:
     try:
         return time.strftime("%d.%m.%Y %H:%M", time.localtime(int(value)))
@@ -68,6 +80,10 @@ def _host(url: str) -> str:
 async def panels_body(token: str, message: str = "", failed: str = "",
                       edit: int | None = None) -> str:
     parts = [_note("ok", message), _note("bad", failed)]
+    parts.append(_banner(
+        "КАНАЛЫ Щ.И.Т. / VPN-ПАНЕЛИ",
+        "ХЕЛИКЕРЬЕР: УЗЛЫ И РЕСУРСЫ — слоты защищённых каналов под контролем директората.",
+    ))
 
     records = await vpn.records()
     per_slot: dict[str, int] = {}
@@ -192,6 +208,10 @@ def _slot_boxes(checked: bool = True) -> str:
 async def access_body(token: str, message: str = "", failed: str = "",
                       uid: str = "") -> str:
     parts = [_note("ok", message), _note("bad", failed)]
+    parts.append(_banner(
+        "КАНАЛЫ Щ.И.Т. / VPN-ПАНЕЛИ",
+        "ПРОЕКТ: ИНСАЙТ — заявки, выдача и отзыв доступов по уровню допуска 4–6.",
+    ))
     titles = {item.key: item.title for item in vpn.slots()}
 
     # --- заявки ---
@@ -392,14 +412,19 @@ async def subscriptions_body(token: str, message: str = "", failed: str = "",
     from .panel import _setting_row
 
     parts = [_note("ok", message), _note("bad", failed)]
+    parts.append(_banner(
+        "ДИРЕКТОРАТ Щ.И.Т.",
+        "АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ: тарифы, промокоды и допуски агентов этой ветки.",
+    ))
 
     # --- тарифы ---
     parts.append(
         '<div class="card"><h3>Тарифы</h3>'
         + _setting_row(secrets.BY_KEY["DIGEST_PLANS"], token, "/subscriptions")
         + f'<p class="muted">Пробный период: {subscription.TRIAL_DAYS} дней, один раз на человека; '
-        "администрации подписка не нужна — у неё всё открыто. Подписка одна: оплата открывает "
-        "и подборки, и загрузку видео без дневного предела. Подписка на VPN — отдельная: "
+        "администрации подписка не нужна — у неё всё открыто. Подписка одна: открывает "
+        "все тематики подборок и полную версию крупного видео ссылкой; загрузка видео "
+        "без дневного предела доступна всем. Подписка на VPN — отдельная: "
         "раздел «VPN».</p></div>"
     )
 

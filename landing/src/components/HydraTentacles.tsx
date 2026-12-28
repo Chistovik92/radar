@@ -1,4 +1,5 @@
 import { useMemo, useRef } from 'react';
+import { Html } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Assimilation } from '../types';
@@ -105,6 +106,11 @@ export default function HydraTentacles({ assimilation, hydra, reducedMotion }: {
             side={THREE.DoubleSide}
             transparent
           />
+          {index === 0 && (
+            <Html position={[0, 6.2, 0]} center distanceFactor={18} zIndexRange={[6, 0]}>
+              <div className="assimilation-tag">ᚼ ᚤ ᛞ ᚱ ᚨ · КОД_17</div>
+            </Html>
+          )}
         </mesh>
       ))}
     </group>

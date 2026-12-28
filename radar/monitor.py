@@ -45,7 +45,7 @@ from . import (
     timezones,
     weather,
 )
-from .matching import Analysis, build_recap, cluster_title, geo_matches, plan_alerts
+from .matching import Analysis, build_recap, cluster_title, geo_matches, plan_alerts_detailed
 from .textutils import cluster_center, cluster_locations, esc
 from .tg import send_html
 
@@ -238,7 +238,7 @@ async def dispatch_user(
     if not locations:
         return False
 
-    messages = plan_alerts(
+    messages, categories_by_text, message_events = plan_alerts_detailed(
         locations,
         user.get("settings") or {},
         analyses,
@@ -254,21 +254,24 @@ async def dispatch_user(
     # в 8:00» должны означать восемь утра там, где он живёт. now приходит
     # в UTC — общий для цикла якорь, от него считается каждый пояс.
     moment = timezones.local_now(user, now)
-    categories = {name for item in analyses for name in item.categories}
 
     sent = 0
     # Рассылаемые сообщения идут без кнопок вовсе (с 4.8.4.4). Раньше под
     # последним висело «🏠 В главное меню»: тревога уводила в меню, хотя
     # человек читал её, а не собирался настраивать бота. Меню и так всегда
     # рядом — закреплённой кнопкой «☰ Меню» под полем ввода.
-    outgoing: list[str] = []
+    outgoing: list[tuple[str, str]] = []
     for _kind, text in messages:
         # Повтор того же события по той же локации не отправляем
         if features.enabled("antispam") and quiet.deliveries.already(uid, "all", text):
             continue
 
-        # Тихие часы придерживают несрочное; военные и МЧС проходят всегда
-        if features.enabled("quiet_hours") and quiet.should_hold(categories, user, moment):
+        # Тихие часы придерживают несрочное; военные и МЧС проходят всегда.
+        # Срочность берём из категорий конкретного сообщения, а не батча.
+        message_categories = categories_by_text.get(text, set())
+        if features.enabled("quiet_hours") and quiet.should_hold(
+            message_categories, user, moment
+        ):
             quiet.hold(uid, text)
             # Придержанное считается доставленным сразу: оно уже в очереди,
             # и второй экземпляр той же тревоги следующим циклом лёг бы
@@ -277,9 +280,10 @@ async def dispatch_user(
                 quiet.deliveries.remember(uid, "all", text)
             continue
 
-        outgoing.append(text)
+        outgoing.append((text, message_categories))
 
-    for text in outgoing:
+    delivered_texts: list[str] = []
+    for text, message_categories in outgoing:
         if await send_html(uid, text):
             sent += 1
             # Копия на привязанные ВК и MAX (5.6). Фоновой задачей: зеркало
@@ -288,6 +292,7 @@ async def dispatch_user(
             # Отдельно от общего счётчика: в «alerts» попадает и погода,
             # а метрике задержки нужны только оповещения о событиях.
             _stats["delivered"] += 1
+            delivered_texts.append(text)
             # Отметка о доставке ставится ПОСЛЕ отправки. До 4.9.8.14 она
             # шла раньше, и одной сетевой икоты хватало, чтобы тревога
             # пропала: отправка не удалась, а повтор был уже запрещён
@@ -300,34 +305,61 @@ async def dispatch_user(
             )
         await asyncio.sleep(0.3)
 
-    # Доставку отмечаем только когда что-то действительно ушло: журнал
-    # обязан отражать полученное, а не запланированное. Иначе человек
-    # увидит в нём тревогу, которой не приходило.
-    if sent and features.enabled("history"):
-        from .db import repo as history_repo
+    # Доставку отмечаем только по тем событиям, чьи сообщения реально
+    # ушли человеку: журнал обязан отражать полученное, а не запланированное.
+    delivered_ids: set[int] = set()
+    held_ids: set[int] = set()
+    if features.enabled("history"):
+        delivered_ids = {
+            getattr(analysis, "event_id", None)
+            for text in delivered_texts
+            for analysis in message_events.get(text, ())
+            if getattr(analysis, "event_id", None)
+        }
+        # Придержанное сообщение не ушло сейчас, но уже в очереди и будет
+        # отдано после тихих часов: отмечаем его доставку здесь, чтобы
+        # release_held не пыталась записать её повторно (event_id там нет).
+        held_ids = {
+            getattr(analysis, "event_id", None)
+            for _kind, text in messages
+            if quiet.deliveries.already(uid, "all", text)
+            and text not in delivered_texts
+            for analysis in message_events.get(text, ())
+            if getattr(analysis, "event_id", None)
+        }
+        if delivered_ids or held_ids:
+            from .db import repo as history_repo
 
-        for analysis in analyses:
-            event_id = getattr(analysis, "event_id", None)
-            if not event_id:
-                continue
-            try:
-                await history_repo.record_delivery(event_id, uid, None)
-            except Exception:  # noqa: BLE001
-                log.debug("Доставка не записана в журнал")
+            for event_id in delivered_ids | held_ids:
+                try:
+                    await history_repo.record_delivery(event_id, uid, None)
+                except Exception:  # noqa: BLE001
+                    log.debug("Доставка не записана в журнал")
 
     changed = False
+    sent_before = sent
     if features.enabled("weather") and weather_due(user, now_ts, moment):
         clusters = cluster_locations(locations, config.CLUSTER_RADIUS_M)
         for cluster in clusters:
             lat, lon = cluster_center(cluster)
-            data = await weather.fetch(session, lat, lon, lang=i18n.language_of(user))
-            await weather.deliver(uid, data, cluster_title(cluster), None, user)
-            sent += 1
+            try:
+                data = await weather.fetch(session, lat, lon, lang=i18n.language_of(user))
+                if not data.ok:
+                    log.warning(
+                        "Погода для %s не получена: %s", uid, data.error or "нет данных"
+                    )
+                    continue
+                await weather.deliver(uid, data, cluster_title(cluster), None, user)
+                sent += 1
+            except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as exc:
+                log.warning("Погода для %s не доставлена: %s", uid, exc)
+                continue
             await asyncio.sleep(0.2)
-        user["last_weather"] = now_ts
-        if user.get("weather_mode") == "time":
-            user["last_fixed_date"] = now.strftime("%Y-%m-%d")
-        changed = True
+        if sent > sent_before:
+            user["last_weather"] = now_ts
+            if user.get("weather_mode") == "time":
+                user["last_fixed_date"] = now.strftime("%Y-%m-%d")
+            changed = True
 
     _stats["alerts"] += sent
     return changed
@@ -569,6 +601,10 @@ async def release_held(now: datetime) -> None:
     if not features.enabled("quiet_hours") or not quiet.held_count():
         return
     for uid, user in list(storage.users().items()):
+        # Просроченные записи убираем до попытки доставки: сообщение,
+        # пролежавшее дольше HOLD_TTL_HOURS, уже не актуально, и отдавать
+        # его после выхода из тихих часов бессмысленно.
+        quiet.expire(uid, time.time())
         for item in quiet.release_items(uid, user, timezones.local_now(user, now)):
             if not await send_html(uid, item.text):
                 # Не ушло — возвращаем в очередь: у придержанного нет
@@ -675,7 +711,7 @@ async def cycle(session: aiohttp.ClientSession, *, warmup: bool = False) -> None
                         session, group, vk_token, config.MSG_PER_SOURCE
                     )
                     for entry in fetched:
-                        if seen.add(entry.text):
+                        if seen.add(entry.key) and not warmup:
                             items.append(entry)
                     await asyncio.sleep(0.4)
         elif groups and not vk_token:
@@ -810,7 +846,11 @@ async def run() -> None:
 async def _run_once() -> None:
     """Один заход: своя HTTP-сессия и цикл поверх неё."""
     _touch_heartbeat()
-    timeout = aiohttp.ClientTimeout(total=30)
+    # Общий потолок сессии обязан быть не меньше AI_TIMEOUT: иначе
+    # transport обрывает запрос к модели на 30 с раньше, чем сработает
+    # wait_for(config.AI_TIMEOUT) и ретраи в radar/ai.py, и разбор
+    # молча уходит на эвристику. Запас 10 с — на заголовки и сеть.
+    timeout = aiohttp.ClientTimeout(total=max(30, config.AI_TIMEOUT + 10))
     headers = {"User-Agent": config.USER_AGENT, "Accept-Language": "ru,en;q=0.8"}
     async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
         try:

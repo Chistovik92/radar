@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import copy
 import html
 from typing import Any, Mapping
 
@@ -57,11 +58,13 @@ def _render_scalar(item: Field, name: str, value: Any,
         limit = rows * limit + max(0, rows - 1)
         hint = f'<div class="hint">{esc(item.hint)} Максимум {item.limit} символов в строке.</div>'
     if item.kind in ("longtext", "textlist"):
-        control = (f'<textarea name="{esc(name)}" maxlength="{limit}" rows="'
+        control = (f'<textarea id="{esc(name)}" name="{esc(name)}" '
+                   f'maxlength="{limit}" rows="'
                    f'{max(3, len(text.splitlines()) + 1)}">{esc(text)}</textarea>')
     else:
         input_type = "url" if item.kind == "url" else "text"
-        control = (f'<input type="{input_type}" name="{esc(name)}" maxlength="{limit}" '
+        control = (f'<input id="{esc(name)}" type="{input_type}" name="{esc(name)}" '
+                   f'maxlength="{limit}" '
                    f'value="{esc(text)}" style="width:100%">')
     return f'<div class="keyrow"><label for="{esc(name)}"><b>{label}</b></label>{control}{hint}</div>'
 
@@ -90,6 +93,37 @@ def _render_fields(fields: tuple[Field, ...], values: Mapping[str, Any], prefix:
     return "".join(rendered)
 
 
+def _reset_fields(fields: tuple[Field, ...], prefix: str = "") -> list[str]:
+    """Кнопки сброса отдельных полей/блоков к значению по умолчанию."""
+    buttons = []
+    for item in fields:
+        name = _input_name(prefix, item.key)
+        if item.kind == "list":
+            buttons.append(
+                f'<button type="submit" class="ghost danger" name="reset_field" '
+                f'value="{esc(name)}" formaction="?reset_field={esc(name)}" '
+                f'onclick="return confirm(\'Сбросить блок «{esc(item.label)}»?\')">'
+                f'Сбросить список: {esc(item.label)}</button>')
+        else:
+            buttons.append(
+                f'<button type="submit" class="ghost" name="reset_field" '
+                f'value="{esc(name)}" formaction="?reset_field={esc(name)}">'
+                f'Сбросить: {esc(item.label)}</button>')
+    return buttons
+
+
+def _reset_target(page_key: str, path: str) -> tuple[str, int | None] | None:
+    """Разобрать имя поля/блока из reset_field; вернуть (ключ, индекс блока)."""
+    fields = {item.key: item for item in PAGES[page_key].fields}
+    if path in fields:
+        return path, None
+    key, sep, index = path.partition(".")
+    item = fields.get(key)
+    if sep and item is not None and item.kind == "list" and index.isdigit():
+        return key, int(index)
+    return None
+
+
 def edit_body(page_key: str, token: str, values: Mapping[str, Any],
               message: str = "", failed: str = "") -> str:
     schema = PAGES[page_key]
@@ -99,7 +133,9 @@ def edit_body(page_key: str, token: str, values: Mapping[str, Any],
             + '<p><button type="submit">Сохранить</button> '
               '<button type="submit" class="ghost danger" name="reset" value="1" '
               'formaction="?reset=1" onclick="return confirm(\'Сбросить все тексты страницы?\')">'
-              'Сбросить страницу</button></p></form>')
+              'Сбросить страницу</button></p>'
+            + '<details class="card"><summary>Сбросить отдельное поле</summary><div class="grid">'
+            + "".join(_reset_fields(schema.fields)) + '</div></details></form>')
     return (_note("ok", message) + _note("bad", failed)
             + f'<p class="muted">{esc(schema.description)}</p>'
               '<p class="hint">HTML и Markdown не исполняются: содержимое выводится как обычный текст. '

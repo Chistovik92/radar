@@ -117,8 +117,8 @@ def connected() -> bool:
     value = (secrets.get("MEDIA_COOKIES") or config.MEDIA_COOKIES).strip()
     if not value:
         return False
-    # Путь, заданный вручную, может быть любым — чей он, не проверяем.
-    return os.path.isfile(value) or value == PATH
+    # Даже стандартный путь мог быть удалён с диска — судим по факту файла.
+    return os.path.isfile(value)
 
 
 def describe() -> str:
@@ -126,7 +126,8 @@ def describe() -> str:
     if not connected():
         return "Cookies не подключены."
     try:
-        stamp = time.strftime("%d.%m.%Y %H:%M", time.localtime(os.path.getmtime(PATH)))
+        target = (secrets.get("MEDIA_COOKIES") or config.MEDIA_COOKIES).strip()
+        stamp = time.strftime("%d.%m.%Y %H:%M", time.localtime(os.path.getmtime(target)))
     except OSError:
         return "Cookies подключены."
     return f"Cookies подключены, обновлены {stamp}."

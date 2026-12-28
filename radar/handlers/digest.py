@@ -225,8 +225,9 @@ async def show_plans(call: CallbackQuery) -> None:
     await safe_edit(
         call,
         "💳 <b>Подписка одна на бота</b>\n\nОна открывает все тематики "
-        f"подборок — сейчас их {len(digest.TOPICS)} — и загрузку видео "
-        "без дневного предела. Раздельно эти части не продаются.",
+        f"подборок — сейчас их {len(digest.TOPICS)} — и полную версию "
+        "крупного видео ссылкой. Загрузка видео без дневного предела "
+        "доступна всем бесплатно.",
         InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="⭐️ К подписке", callback_data="sub:menu"),
         ]]),
@@ -325,6 +326,9 @@ async def payment_done(message: Message, user: dict, role: str) -> None:
         return
 
     subscription = digest.subscription_of(user)
+    # Единый источник правды: продлеваем общий слот и слот подборок
+    # от одного и того же прежнего срока, чтобы дни не сложились дважды.
+    common_subscription.grant(user, days)
     subscription.extend(days)
     digest.store_subscription(user, subscription)
     common_subscription.remember_payment(user, charge_id)

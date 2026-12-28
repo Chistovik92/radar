@@ -25,7 +25,7 @@ STRINGS: dict[str, str] = {
     "menu.alerts": "⚙️ Сповіщення",
     "menu.suggest": "📢 Запропонувати джерело",
     "menu.invite": "🔗 Запросити",
-    "menu.digest": "📰 Новинні добірки",
+    "menu.digest": "📰 Архів гілок",
     "menu.sos": "🆘 SOS",
     "menu.assistant": "🧠 ШІ-асистент",
     "menu.manage": "🛠 Керування",
@@ -33,13 +33,14 @@ STRINGS: dict[str, str] = {
     "menu.history": "📖 Журнал",
     "menu.media": "🎬 Завантажити відео",
     "menu.partners": "🤝 Партнерські проєкти",
-    "menu.groups": "💬 Наші чати",
-    "groups.title": "💬 <b>Наші чати</b>",
-    "groups.hint": "Натисніть чат, щоб відкрити його. До деяких приймають за "
-                   "заявкою — її схвалюють адміністратори чату.",
-    "groups.empty": "Чатів для вступу поки немає.",
+    "menu.groups": "💬 Канали Щ.И.Т.",
+    "groups.title": "💬 <b>Наші канали</b>",
+    "groups.hint": "Натисніть канал, щоб відкрити його. До деяких приймають за "
+                   "заявкою — її схвалюють адміністратори каналу.",
+    "groups.empty": "Ще немає каналів для вступу.",
     "menu.home": "🏠 Головне меню",
     "menu.back": "◀️ Назад",
+    "menu.about": "🛡 Досье/Профіль Щ.И.Т.",
 
     # --- перевірка посилань ---
     "linkcheck.off": "Перевірку посилань вимкнено.",
@@ -57,11 +58,17 @@ STRINGS: dict[str, str] = {
                          "Аналізує адресу на ознаки шахрайства: символи, що "
                          "імітують бренд, чужий домен, "
                          "переспрямування, вік домену, списки Safe Browsing.",
-    "menu.linkcheck": "🔍 Перевірити посилання",
+    "menu.linkcheck": "🔍 Гідра-сканер посилань",
     "menu.music": "🎵 Музика",
     "menu.sub_button": "💳 Підписка — перевірки без обмежень",
-    "help.cmd_linkcheck": "/check &lt;посилання&gt; — перевірити посилання на ознаки шахрайства",
+    "help.cmd_linkcheck": "/check &lt;посилання&gt; — ГІДРА-СКАНЕР: перевірити посилання на ознаки шахрайства",
     "help.cmd_music": "/music — музика та плейлисти",
+    "help.cmd_music": "/music — музика та плейлисти",
+    "help.cmd_findmusic": "/findmusic &lt;запит&gt; — пошук у музичному каталозі\n"
+                         "/catalog — музичний каталог",
+    "manage.subscription": "💳 Підписка",
+    "settings.tz.label": "🕓 Часовий пояс",
+    "help.cmd_music": "/mymusic — моя музика та плейлисти",
 
     # --- VPN (5.0) ---
     "menu.vpn": "🔐 VPN",
@@ -254,7 +261,7 @@ STRINGS: dict[str, str] = {
     "media.quota.buy": "⭐️ Без обмежень на місяць",
     "media.too_big": "Файл більший за межу.",
     "media.looking": "🔎 <b>Дивлюся посилання…</b>",
-    "media.slow_probe": "❌ Сайт не відповів за 90 секунд.",
+    "media.slow_probe": "❌ Сайт не відповів за 120 секунд.",
     "media.pick_quality": "🎯 <b>Оберіть якість:</b>",
     "media.pick_note": "<i>Межа відправлення — {limit} МБ. Варіанти з позначкою ⚠️ не вмістяться.</i>",
     "media.btn_text": "📝 Текст опису",
@@ -490,10 +497,10 @@ STRINGS: dict[str, str] = {
     "help.commands_title": "Команди",
     "help.cmd_basic": "/menu — меню - /id — ваш ID і роль - /cancel — скинути введення",
     "help.cmd_partner": "/partner — партнерський проєкт",
-    "help.cmd_assistant": "/ai &lt;запитання&gt; — ШІ-асистент - /aireset — очистити контекст",
+    "help.cmd_assistant": "/ai &lt;запитання&gt; — ЗОЛА-АНАЛІТИКА: ШІ-асистент - /aireset — очистити контекст",
     "help.cmd_quota": "/quota — витрата квоти Gemini",
     "help.cmd_admin1": "/stats — статистика системи - /models — моделі Gemini",
-    "help.cmd_admin2": "/digest — новинні добірки - /sos — кнопка SOS",
+    "help.cmd_admin2": "/digest — АРХІВ ГІЛОК: новинні добірки - /sos — кнопка SOS",
     "help.cmd_admin3": "/media — завантажити відео за посиланням - /panel — вебпанель",
     "help.cmd_super1": (
         "/features — можливості системи\n"
@@ -507,6 +514,12 @@ STRINGS: dict[str, str] = {
 
     # --- привітання та загальні підписи ---
     "app.title": "Радар",
+    "shield.header": "Щ.И.Т. // РАДАР МІСЬКОЇ РОЗВІДКИ",
+    "shield.access": "ДОПУСК",
+    "shield.codename": "ХЕЛІКЕР'ЄР НА ЗВ'ЯЗКУ",
+    "shield.branch": "ГІЛКА МУЛЬТИВСЕСВІТУ",
+    "help.protocols_title": "ПРОТОКОЛИ Щ.И.Т.",
+    "help.protocols_note": "Г.І.Д.Р.А. не спить: перевіряйте джерела й посилання за протоколами нижче.",
     "greeting.assistant": (
         "🧠 <i>ШІ-асистент активний: напишіть запитання в чат "
         "або скористайтеся /ai.</i>"
@@ -775,7 +788,7 @@ STRINGS: dict[str, str] = {
                    "Залишилось: каналів {channels}, стрічок {feeds}.",
 
     # --- розділ «Керування» ---
-    "manage.sources": "📡 Джерела",
+    "manage.sources": "📡 Джерела / Канали Щ.И.Т.",
     "manage.users": "👥 Користувачі",
     "manage.stats": "📊 Статистика",
     "manage.metrics": "🩺 Метрики та стан",

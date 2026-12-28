@@ -374,6 +374,17 @@ class Parity(unittest.TestCase):
             code = lint_cli_parity.main()
         self.assertEqual(code, 0, out.getvalue())
 
+    def test_aliases_and_web_submodules_are_scanned(self):
+        """Псевдонимы Command("a", "b") и маршруты не из panel.py
+        обязаны попадать в проверку — иначе паритет формальный."""
+        import lint_cli_parity
+
+        found = lint_cli_parity.found_bot()
+        self.assertTrue({"catalog", "ban", "mute", "unban", "lang"} <= found)
+        panel_routes = lint_cli_parity.found_panel()
+        self.assertIn("/api/v1/app/me", panel_routes)
+        self.assertIn("/site", panel_routes)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

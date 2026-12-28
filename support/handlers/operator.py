@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import html
+from typing import Any
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -45,6 +46,31 @@ async def queue(message: Message, repo: SupportRepository, config: Settings) -> 
     if user:
         rows = await repo.list_tickets(user.external_id)
         await message.answer("\n".join(ticket_line(row) for row in rows) if rows else "Очередь пуста.")
+
+
+async def open_ticket_history(message: Message, repo: SupportRepository,
+                              config: Settings, actor=None) -> bool:
+    """Показывает оператору любой тикет по номеру с полной историей.
+
+    Вызывается из клиентского `/open`, чтобы не перехватывать `/open` без
+    аргумента: у пользователя он показывает активный тикет, у модератора с
+    номером — всю переписку тикета без усечения до 20 сообщений.
+    """
+    if actor is None:
+        actor = await repo.get_or_create_user(
+            message.from_user.id, message.from_user.username or "",
+            superadmin_id=config.admin_id,
+        )
+    if actor.blocked or not roles.is_moderator(actor.role):
+        return False
+    reference = _argument(message)
+    ticket = await repo.get_ticket(reference, actor.external_id) if reference else None
+    if ticket is None:
+        return False
+    history = await repo.history(ticket.id, actor.external_id)
+    header = ticket_line(ticket)
+    await message.answer(header + (("\n\n" + history) if history else ""))
+    return True
 
 
 @router.message(F.chat.type == "private", Command("reply"))
@@ -113,6 +139,30 @@ async def export(message: Message, repo: SupportRepository, config: Settings) ->
         await message.answer("Не удалось сформировать экспорт.")
 
 
+def _format_sla_report(report: dict[str, Any]) -> str:
+    lines = ["Отчёт по SLA первого ответа:"]
+    overdue = report.get("overdue", [])
+    if overdue:
+        lines.append(f"Просрочено ({len(overdue)}):")
+        for row in overdue[:20]:
+            lines.append(
+                f"  {row['number']} · {row['category']} · {row['operator']} "
+                f"· +{row['minutes_late']} мин · {row['priority']}"
+            )
+        if len(overdue) > 20:
+            lines.append(f"  … и ещё {len(overdue) - 20}")
+    else:
+        lines.append("Просроченных нет.")
+    for title, key in (("По операторам", "by_operator"), ("По категориям", "by_category")):
+        lines.append(f"{title}:")
+        for name, counts in sorted(report.get(key, {}).items()):
+            lines.append(
+                f"  {html.escape(str(name))}: всего {counts['total']}, "
+                f"вовремя {counts['on_time']}, просрочено {counts['overdue']}"
+            )
+    return "\n".join(lines)
+
+
 @router.message(F.chat.type == "private", Command("stats"))
 async def stats(message: Message, repo: SupportRepository, config: Settings) -> None:
     user = await _moderator(message, repo, config)
@@ -127,8 +177,50 @@ async def stats(message: Message, repo: SupportRepository, config: Settings) -> 
         f"SLA: вовремя {report['sla_on_time']}/{report['sla_responded']}, просрочено открытых {report['sla_overdue_open']}",
         f"По операторам: {html.escape(str(report['by_operator']))}",
         f"По категориям: {html.escape(str(report['by_category']))}",
+        "",
+        _format_sla_report(report.get("sla_report") or {}),
     ]
     await message.answer("\n".join(lines))
+
+
+@router.message(F.chat.type == "private", Command("sla"))
+async def sla_report_command(message: Message, repo: SupportRepository, config: Settings) -> None:
+    user = await _moderator(message, repo, config)
+    if not user:
+        return
+    report = await repo.sla_report(user.external_id)
+    if report is None:
+        await message.answer("Недостаточно прав.")
+        return
+    await message.answer(_format_sla_report(report))
+
+
+@router.message(F.chat.type == "private", Command("block"))
+async def block_user(message: Message, repo: SupportRepository, config: Settings) -> None:
+    user = await _moderator(message, repo, config)
+    if not user:
+        return
+    try:
+        target = int(_argument(message))
+    except ValueError:
+        await message.answer("Формат: /block TELEGRAM_ID")
+        return
+    changed = await repo.set_blocked(user.external_id, target, True)
+    await message.answer("Пользователь заблокирован." if changed else "Нельзя заблокировать этого пользователя.")
+
+
+@router.message(F.chat.type == "private", Command("unblock"))
+async def unblock_user(message: Message, repo: SupportRepository, config: Settings) -> None:
+    user = await _moderator(message, repo, config)
+    if not user:
+        return
+    try:
+        target = int(_argument(message))
+    except ValueError:
+        await message.answer("Формат: /unblock TELEGRAM_ID")
+        return
+    changed = await repo.set_blocked(user.external_id, target, False)
+    await message.answer("Пользователь разблокирован." if changed else "Пользователь не найден.")
 
 
 @router.message(F.chat.type == "private", Command("role"))

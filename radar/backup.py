@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
 import tarfile
 import time
@@ -83,12 +84,24 @@ def listing() -> list[Archive]:
     return sorted(items, key=lambda item: item.created, reverse=True)
 
 
+_BACKUP_NAME_RE = re.compile(r"^radar-backup-[A-Za-z0-9._-]+-\d{8}-\d{6}(?:-\d+)?\.tar\.gz$")
+
+
 def find(name: str) -> Path | None:
-    """Ищет копию по имени. Имя проверяется — иначе можно уйти из каталога."""
-    if not name or "/" in name or "\\" in name or name.startswith("."):
+    """Ищет копию по имени. Выдаём только собственные архивы, не симлинки.
+
+    Старая проверка запрещала только «/», «\\\\» и ведущую точку, поэтому
+    через /backup/download можно было выкачать любой не точечный файл
+    из каталога копий или пройти по симлинку.
+    """
+    if not name or not _BACKUP_NAME_RE.fullmatch(name):
         return None
     target = directory() / name
-    return target if target.exists() and target.is_file() else None
+    if target.is_symlink() or not target.is_file():
+        return None
+    if target.resolve().parent != directory().resolve():
+        return None
+    return target
 
 
 def _dump_postgres(destination: Path) -> bool:
@@ -98,8 +111,8 @@ def _dump_postgres(destination: Path) -> bool:
     try:
         with destination.open("wb") as handle:
             result = subprocess.run(
-                ["docker", "exec", "radar_db", "pg_dump", "-U", config.DB_USER,
-                 config.DB_NAME],
+                ["docker", "exec", "radar_db", "pg_dump", "--no-owner",
+                 "--no-privileges", "-U", config.DB_USER, config.DB_NAME],
                 stdout=handle, stderr=subprocess.PIPE, timeout=300, check=False,
             )
         if result.returncode == 0:
@@ -112,18 +125,34 @@ def _dump_postgres(destination: Path) -> bool:
     return False
 
 
+def _snapshot_sqlite(source: Path, staging: Path) -> None:
+    """Консистентный снимок SQLite: один connection, без рассинхрона WAL.
+
+    По очереди копировать radar.db, -wal и -shm на живом файле нельзя:
+    между копиями идут коммиты, и архив может собрать несовместимую пару.
+    sqlite3.Connection.backup делает транзакционный снимок через один
+    открытый connection; WAL/SHM в архив не нужны.
+    """
+    import sqlite3
+
+    target = staging / source.name
+    with sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=30) as src:
+        with sqlite3.connect(target) as dst:
+            src.backup(dst)
+    # Читаемый connection держит src открытым до выхода из with.
+
+
 def _collect(staging: Path, reason: str) -> None:
     """Складывает во временный каталог всё, что должно попасть в копию."""
     staging.mkdir(parents=True, exist_ok=True)
 
     if config.is_sqlite():
         source = Path(config.DB_FILE)
-        for suffix in ("", "-wal", "-shm"):
-            candidate = Path(f"{source}{suffix}")
-            if candidate.exists():
-                shutil.copy2(candidate, staging / candidate.name)
+        if source.exists():
+            _snapshot_sqlite(source, staging)
     else:
-        _dump_postgres(staging / "database.sql")
+        if not _dump_postgres(staging / "database.sql"):
+            raise RuntimeError("Не удалось снять дамп PostgreSQL — копия не создана")
 
     env_path = Path(".env")
     if env_path.exists():

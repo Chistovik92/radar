@@ -122,8 +122,18 @@ class Format:
         chain: list[str] = []
         if limit_mb > 0:
             budget = max(1, limit_mb - audio_reserve_mb(limit_mb))
-            chain.append(f"bestvideo{height}[filesize<?{budget}M]+bestaudio")
-            chain.append(f"best{height}[filesize<?{limit_mb}M]")
+            # yt-dlp.parse_filesize("45M") возвращает None: единица «M»
+            # без «B» не распознаётся. YouTube отдаёт filesize только для
+            # части форматов, остальные имеют filesize_approx. «<?» на
+            # одном из двух полей пропускает формат, у которого поле есть
+            # и превышает бюджет, а при отсутствии обоих полей формат
+            # не отбрасывается (конец цепочки всё равно без ограничения).
+            chain.append(f"bestvideo{height}[filesize<?{budget}MiB]+bestaudio")
+            chain.append(f"best{height}[filesize<?{limit_mb}MiB]")
+            # На YouTube часть форматов отдаёт только filesize_approx:
+            # отдельная ветка не ломает первый фильтр и отсекает явный перебор.
+            chain.append(f"bestvideo{height}[filesize_approx<?{budget}MiB]+bestaudio")
+            chain.append(f"best{height}[filesize_approx<?{limit_mb}MiB]")
 
         chain.append(f"bestvideo{height}+bestaudio")
         if height:
@@ -611,8 +621,8 @@ def friendly_error(error: BaseException | str) -> str:
         return (
             "Запись закрыта настройками приватности или требует входа. "
             "С 4.9.4.6 бот сам пробует обход: клиенты YouTube без cookies "
-            "и публичные зеркала записей (Instagram, X). Если и зеркало "
-            "молчит — последний рубеж: файл cookies, команда /cookies."
+            "и публичное зеркало X (fxtwitter). Если и оно молчит — "
+            "последний рубеж: файл cookies, команда /cookies."
         )
     # Незнакомая площадка — отдельный случай от записи с картинками:
     # картинки оттуда попробовать стоит, но объяснение нужно другое,

@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -57,6 +58,101 @@ MARKER = Path("data/update.started")
 RELEASES_LATEST = "https://api.github.com/repos/Chistovik92/radar/releases/latest"
 RAW_BASE = "https://raw.githubusercontent.com/Chistovik92/radar"
 
+# Тег выпуска попадает в URL скачивания ($RADAR_RAW_BASE/<tag>/...), поэтому
+# проверяем его до интерполяции: косая черта, «..» и лишние символы не пройдут.
+# Допустимы ровно v?(цифры)(.цифры)* — например 6.0.4 или v6.0.4.
+TAG_RE = re.compile(r"^v?[0-9]+(\.[0-9]+)*$")
+
+
+def valid_tag(tag: str) -> bool:
+    """Безопасен ли тег для подстановки в путь URL."""
+    return bool(TAG_RE.fullmatch(tag or ""))
+
+
+def fetch_latest_tag(releases_latest: str = RELEASES_LATEST,
+                     timeout: int = 20) -> str:
+    """Последний тег выпуска с GitHub API. Пусто — узнать не удалось.
+
+    Разбор через sed, а не grep -P: в Alpine grep из busybox, -P там нет.
+    Таймаут обязателен: без него исполнитель может висеть бесконечно.
+    Тег проверяется перед возвратом, даже если API вернул мусор.
+    """
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["curl", "-fsSL", "--max-time", str(timeout), releases_latest],
+            capture_output=True, text=True, timeout=timeout + 5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        log.debug("Не удалось запросить последний выпуск", exc_info=True)
+        return ""
+    if result.returncode != 0:
+        return ""
+    tag = ""
+    for line in result.stdout.splitlines():
+        # sed -n 's/.*"tag_name"[^"]*"\([^"]*\)".*/\1/p'
+        match = re.search(r'"tag_name"[^"]*"([^"]*)"', line)
+        if match:
+            tag = match.group(1)
+            break
+    return tag if valid_tag(tag) else ""
+
+
+# Общие куски сценариев-executor: получение/валидация тега и проверка
+# SHA256 скачанного скрипта по отдельному .sha256 файлу выпуска.
+# Ошибки до старта установщика пишутся в data/logs/installer_log_*: панель
+# показывает самый свежий такой журнал, и без этого человек видел бы
+# «обновление запущено» над журналом ПРОШЛОЙ установки.
+# bash -n проверяет только синтаксис, а не целостность. Чексуммы нет —
+# Fail Closed: непроверенный скрипт не исполняется ни при каких условиях.
+FETCH_TAG = r"""
+tag="$(curl -fsSL --max-time 20 "$RADAR_RELEASES_LATEST" \
+      | sed -n 's/.*"tag_name"[^"]*"\([^"]*\)".*/\1/p' | head -n 1)" || tag=""
+"""
+
+# Допустимы ровно v?(цифры)(.цифры)*: без пустых сегментов, без «..» и без
+# посторонних символов. busybox grep поддерживает -E (POSIX ERE), -P — нет.
+VALIDATE_TAG = r"""
+case "$tag" in
+    v*) num="${tag#v}" ;;
+    *)  num="$tag" ;;
+esac
+if ! printf '%s\n' "$num" | grep -Eq '^[0-9]+(\.[0-9]+)*$'; then
+    say "ОШИБКА: не удалось узнать последний выпуск или тег не прошёл проверку: $tag"
+    exit 1
+fi
+"""
+
+# $1 — путь к файлу, $2 — URL чексуммы. Возвращает 0 только если
+# чексумма прочитана (64 hex) и совпала; иначе Fail Closed.
+CHECK_SHA256 = r"""
+verify_sha256() {
+    file="$1"
+    sum_url="$2"
+    sums="$(curl -fsSL --max-time 60 "$sum_url")" || {
+        say "ОШИБКА: нет файла чексуммы $sum_url — непроверенный скрипт не запускаю"
+        return 1
+    }
+    expected="$(printf '%s\n' "$sums" \
+        | sed -n 's/^\([0-9a-fA-F]\{64\}\)[[:space:]].*/\1/p' | head -n 1 \
+        | tr 'A-F' 'a-f')"
+    if ! printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then
+        say "ОШИБКА: чексумма выпуска не прочитана (нужен <файл>.sha256 в формате sha256sum)"
+        return 1
+    fi
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        say "ОШИБКА: в исполнителе нет sha256sum — проверить целостность нечем"
+        return 1
+    fi
+    actual="$(sha256sum "$file" | sed -n 's/^\([0-9a-f]\{64\}\).*/\1/p')"
+    if [ "$actual" != "$expected" ]; then
+        say "ОШИБКА: SHA256 не совпал: ожидалось $expected, получено $actual"
+        return 1
+    fi
+}
+"""
+
 # Сценарий исполнителя. bash нужен самому установщику (он не на sh),
 # compose — его основной инструмент, curl — скачать установщик; в образе
 # docker:cli их может не быть.
@@ -65,18 +161,14 @@ RAW_BASE = "https://raw.githubusercontent.com/Chistovik92/radar"
 # несёт код бота ВНУТРИ себя и свою копию в каталог не обновляет — кнопка
 # «Обновить» честно проходила все девять шагов и ставила ту же версию, что
 # стояла. Теперь исполнитель берёт установщик последнего выпуска с GitHub,
-# проверяет его синтаксис и только потом подменяет серверную копию.
-#
-# Ошибки до старта установщика пишутся в data/logs/installer_log_*: панель
-# показывает самый свежий такой журнал, и без этого человек видел бы
-# «обновление запущено» над журналом ПРОШЛОЙ установки.
-# Разбор tag_name — sed, а не grep -P: в Alpine grep из busybox, -P там нет.
+# сверяет его SHA256 и только потом подменяет серверную копию.
 SCRIPT = r"""
 set -e
 cd "$RADAR_HOST_DIR"
 mkdir -p data/logs
 note="data/logs/installer_log_$(date +%Y%m%d-%H%M%S)-fetch.txt"
 say() { printf '%s\n' "$*" | tee -a "$note"; }
+""" + CHECK_SHA256 + r"""
 apk add --no-cache bash curl >/dev/null 2>&1 || true
 docker compose version >/dev/null 2>&1 || apk add --no-cache docker-cli-compose >/dev/null 2>&1 || true
 for tool in bash curl; do
@@ -86,16 +178,15 @@ for tool in bash curl; do
     fi
 done
 say "Узнаю последний выпуск на GitHub"
-tag="$(curl -fsSL --max-time 20 "$RADAR_RELEASES_LATEST" \
-      | sed -n 's/.*"tag_name"[^"]*"\([^"]*\)".*/\1/p' | head -n 1)" || tag=""
-if [ -z "$tag" ]; then
-    say "ОШИБКА: не удалось узнать последний выпуск (нет связи с api.github.com?)"
-    exit 1
-fi
+""" + FETCH_TAG + VALIDATE_TAG + r"""
 say "Последний выпуск: $tag"
 if ! curl -fsSL --max-time 120 -o install.sh.new "$RADAR_RAW_BASE/$tag/install.sh"; then
     rm -f install.sh.new
     say "ОШИБКА: не удалось скачать установщик $tag"
+    exit 1
+fi
+if ! verify_sha256 install.sh.new "$RADAR_RAW_BASE/$tag/install.sh.sha256"; then
+    rm -f install.sh.new
     exit 1
 fi
 if ! bash -n install.sh.new; then

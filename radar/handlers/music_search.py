@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import secrets as secrets_module
 from typing import Any
 
@@ -31,7 +32,7 @@ from aiogram.types import (
     Message,
 )
 
-from .. import features, music, music_social as social, musicsearch, storage, subscription
+from .. import features, music, music_social as social, musicsearch, shortener, storage, subscription
 from ..states import Form
 from ..textutils import esc
 from ..tg import safe_edit
@@ -40,6 +41,20 @@ log = logging.getLogger("radar.handlers.music_search")
 router = Router(name="music_search")
 _downloads = asyncio.Semaphore(2)
 DOWNLOAD_TIMEOUT = 360
+# Сколько секунд ждать завершения синхронного потока yt-dlp после отмены
+# asyncio.wait_for: сам yt-dlp не умеет прерываться через CancelledError,
+# поэтому сверху ограничиваем время жизни потока, а не только корутины.
+YTDLP_THREAD_GRACE = 15
+_PAGE_SIZE = 50
+
+
+def _callback_safe(text: str, limit: int = 58) -> str:
+    """Обрезать строку так, чтобы UTF-8 байт в callback_data не превышали limit."""
+    raw = str(text or "")
+    encoded = raw.encode("utf-8")
+    if len(encoded) <= limit:
+        return raw
+    return encoded[:limit].decode("utf-8", "ignore")
 
 
 def menu_kb() -> InlineKeyboardMarkup:
@@ -170,8 +185,23 @@ def _tracks_kb(tracks: list[dict[str, Any]], *, page: int = 1,
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _queue_page_key(prefix: str, page: int) -> str:
+    """Ключ очереди в FSM: страницы не перемешивают чужие списки."""
+    return f"music_queue:{prefix}:{page}"
+
+
+async def _set_queue(state, key: str, queue: list[str], index: int = 0) -> None:
+    if state is None:
+        return
+    await state.update_data(**{
+        "music_queue": queue,
+        "music_queue_index": index,
+        "music_queue_key": key,
+    })
+
+
 async def _show_search(target: Message | Any, query: str, page: int = 1,
-                       *, edit: bool = False) -> None:
+                       *, edit: bool = False, state=None) -> None:
     client = musicsearch.MusicSearchClient(metadata=musicsearch.catalog_get)
     try:
         result = await client.search_track(query, page=page)
@@ -191,6 +221,13 @@ async def _show_search(target: Message | Any, query: str, page: int = 1,
         text = f"🔍 <b>{esc(query)}</b>\n\n{_tracks_text(tracks)}"
     last_page = int((result.get("paginationInfo") or {}).get("lastPage") or page)
     markup = _tracks_kb(tracks, page=page, has_next=last_page > page)
+    if state is not None:
+        await state.update_data(music_query=query)
+        await _set_queue(
+            state,
+            _queue_page_key("search", page),
+            [str(item.get("id") or "") for item in tracks if item.get("id")],
+        )
     if edit:
         await safe_edit(target, text, markup)
     else:
@@ -207,7 +244,7 @@ async def cmd_catalog(message: Message, user: dict, state) -> None:
         social.remember_query(user, query[1])
         await state.update_data(music_query=query[1].strip())
         await storage.save(message.from_user.id)
-        await _show_search(message, query[1].strip())
+        await _show_search(message, query[1].strip(), state=state)
         return
     await message.answer(menu_text(), reply_markup=menu_kb())
 
@@ -234,10 +271,10 @@ async def ask_query(call, user: dict) -> None:
         return
     queries = social.recent_queries(user)
     rows: list[list[InlineKeyboardButton]] = []
-    for item in queries:
+    for index, item in enumerate(queries):
         rows.append([InlineKeyboardButton(
             text=f"🔁 {item[:35]}",
-            callback_data=f"msc:q:{item[:80]}")])
+            callback_data=f"msc:q:{index}")])
     rows.append([InlineKeyboardButton(text="✏️ Новый запрос", callback_data="msc:typed")])
     rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:cancel")])
     await call.answer()
@@ -250,15 +287,23 @@ async def quick_query(call, user: dict, state) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
-    query = call.data.split(":", 2)[2].strip()
+    # Индекс в списке недавних запросов, а не обрезанный текст: иначе
+    # длинный запрос (до MAX_QUERY=200) сохранялся в истории усечённым.
+    raw = call.data.split(":", 2)[2].strip()
+    if raw.isdigit():
+        queries = social.recent_queries(user)
+        index = int(raw)
+        query = queries[index] if 0 <= index < len(queries) else ""
+    else:
+        query = raw
     if not query:
-        await call.answer("Запрос пуст.", show_alert=True)
+        await call.answer("Запрос устарел — введите новый.", show_alert=True)
         return
     social.remember_query(user, query)
     await state.update_data(music_query=query)
     await storage.save(call.from_user.id)
     await call.answer()
-    await _show_search(call, query, edit=True)
+    await _show_search(call, query, edit=True, state=state)
 
 
 @router.callback_query(F.data == "msc:typed")
@@ -281,20 +326,22 @@ async def cancel(call, state) -> None:
     await safe_edit(call, menu_text(), await menu_kb_full(call.from_user.id))
 
 
-@router.message(Form.music_query, F.text)
+@router.message(Form.music_query)
 async def take_query(message: Message, user: dict, state) -> None:
     if not _enabled():
         await state.clear()
+        return
+    if (message.text or "").strip().lower() == "/cancel":
+        await state.clear()
+        await message.answer("Поиск отменён.", reply_markup=menu_kb())
         return
     query = (message.text or "").strip()[:musicsearch.MusicSearchClient.MAX_QUERY]
     if not query:
         await message.answer("Введите текст запроса.")
         return
     social.remember_query(user, query)
-    await state.clear()
     await state.update_data(music_query=query)
-    await storage.save(message.from_user.id)
-    await _show_search(message, query)
+    await _show_search(message, query, state=state)
 
 
 @router.callback_query(F.data.startswith("msc:page:"))
@@ -302,17 +349,46 @@ async def search_page(call, state) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
-    page = max(1, int(call.data.rsplit(":", 1)[1]))
+    raw_page = call.data.rsplit(":", 1)[1]
+    if not raw_page.isdigit():
+        await call.answer("Запрос устарел.", show_alert=True)
+        return
+    page = max(1, int(raw_page))
     query = str((await state.get_data()).get("music_query") or "")
     await call.answer()
     if not query:
         await safe_edit(call, "Запрос устарел. Найдите трек ещё раз.", menu_kb())
         return
-    await _show_search(call, query, page, edit=True)
+    await _show_search(call, query, page, edit=True, state=state)
+
+
+@router.callback_query(F.data == "msc:next")
+async def play_next(call, user: dict, state) -> None:
+    if not _enabled():
+        await call.answer("Поиск музыки отключён.", show_alert=True)
+        return
+    data = await state.get_data()
+    queue = list(data.get("music_queue") or [])
+    index = int(data.get("music_queue_index") or 0) + 1
+    if index >= len(queue):
+        await call.answer("Это последний трек в выдаче.", show_alert=True)
+        return
+    await state.update_data(music_queue_index=index)
+    track_id = str(queue[index])
+    await call.answer()
+    await send_track(call, user, track_id)
+    track = await musicsearch.catalog_get(track_id)
+    if track:
+        next_cb = "msc:next" if index < len(queue) - 1 else None
+        await call.bot.send_message(
+            call.from_user.id, track_card_text(track),
+            reply_markup=await track_kb(track_id, user, role=None,
+                                       uid=call.from_user.id, next_cb=next_cb),
+        )
 
 
 @router.callback_query(F.data.startswith("msc:track:"))
-async def track_card(call, user: dict, role: str) -> None:
+async def track_card(call, user: dict, role: str, state) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
@@ -321,9 +397,16 @@ async def track_card(call, user: dict, role: str) -> None:
     if not track:
         await call.answer("Метаданные устарели, повторите поиск.", show_alert=True)
         return
+    data = await state.get_data()
+    queue = [str(item) for item in (data.get("music_queue") or []) if item]
+    index = queue.index(track_id) if track_id in queue else -1
+    next_cb = "msc:next" if 0 <= index < len(queue) - 1 else None
+    if index >= 0:
+        await state.update_data(music_queue_index=index)
     await call.answer()
     await safe_edit(call, track_card_text(track),
-                    await track_kb(track_id, user, role=role, uid=call.from_user.id))
+                    await track_kb(track_id, user, role=role,
+                                   uid=call.from_user.id, next_cb=next_cb))
 
 
 async def send_track(call, user: dict, track_id: str) -> None:
@@ -362,8 +445,8 @@ async def send_track(call, user: dict, track_id: str) -> None:
     try:
         async with _downloads:
             client = musicsearch.MusicSearchClient(metadata=musicsearch.catalog_get)
-            buffer = await asyncio.wait_for(
-                client.download_track(track_id, reporter.update), timeout=DOWNLOAD_TIMEOUT
+            buffer = await _bounded_download(
+                client, track_id, reporter.update
             )
         try:
             payload = buffer.getvalue()
@@ -398,7 +481,8 @@ async def send_track(call, user: dict, track_id: str) -> None:
             "Возможны DRM, премиум-превью или ограничение источника."
         )
         return
-    file_id = getattr(getattr(sent, "audio", None), "file_id", "")
+    file_id = (getattr(getattr(sent, "audio", None), "file_id", "")
+               or getattr(getattr(sent, "document", None), "file_id", ""))
     if file_id:
         await musicsearch.file_id_set(track_id, file_id)
     social.record_history(user, track_id)
@@ -415,14 +499,33 @@ async def play(call, user: dict) -> None:
     await send_track(call, user, call.data.split(":", 2)[2])
 
 
+async def _bounded_download(client, track_id: str, *args, **kwargs):
+    """Ограничить время загрузки, включая синхронный поток yt-dlp.
+
+    ``asyncio.wait_for`` отменяет только корутину, а ``run_in_executor``
+    внутри ``musicsearch`` продолжает блокировать поток пула. Дополнительно
+    ограничиваем ожидание завершения задачи и убираем её из активных, чтобы
+    не копить зависшие задачи и не держать семафор `_downloads`.
+    """
+    task = asyncio.ensure_future(client.download_track(track_id, *args, **kwargs))
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=DOWNLOAD_TIMEOUT)
+    except (TimeoutError, asyncio.TimeoutError):
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=YTDLP_THREAD_GRACE)
+        except (TimeoutError, asyncio.TimeoutError, asyncio.CancelledError):
+            pass
+        raise
+
+
 async def _download_track_payload(call, track_id: str):
     """Скачать трек каталога в буфер; None — недоступен."""
     client = musicsearch.MusicSearchClient(metadata=musicsearch.catalog_get)
+    buffer = None
     try:
         async with _downloads:
-            buffer = await asyncio.wait_for(
-                client.download_track(track_id), timeout=DOWNLOAD_TIMEOUT
-            )
+            buffer = await _bounded_download(client, track_id)
         payload = buffer.getvalue()
         if not payload or len(payload) > musicsearch.MAX_DOWNLOAD_BYTES:
             return None, "недопустимый размер аудио"
@@ -434,10 +537,16 @@ async def _download_track_payload(call, track_id: str):
     except Exception as exc:  # noqa: BLE001
         log.info("Трек %s не скачан для сохранения: %s", track_id, exc)
         return None, "источник недоступен"
+    finally:
+        if buffer is not None:
+            try:
+                buffer.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 @router.callback_query(F.data.startswith("mss:tolocal:"))
-async def save_to_local(call, user: dict, role: str) -> None:
+async def save_to_local(call, user: dict, role: str, state=None) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
@@ -469,11 +578,27 @@ async def save_to_local(call, user: dict, role: str) -> None:
             except Exception:  # noqa: BLE001
                 pass
         return
+    # Повторная проверка квоты после скачивания: пока шёл поиск аудио,
+    # пользователь мог добавить треки из другого чата или потерять подписку.
+    if len(music.tracks_of(user)) >= music.track_limit(user, role):
+        if call.message:
+            try:
+                await call.message.edit_text("❌ Хранилище заполнено — трек не сохранён.")
+            except Exception:  # noqa: BLE001
+                pass
+        return
     new_id = secrets_module.token_hex(8)
+    if not music.add_track(user, new_id, name=str(track.get("title") or "Трек"), ext=ext,
+                           size=len(payload), artist=str(track.get("artist") or ""),
+                           title=str(track.get("title") or ""), source=track_id):
+        if call.message:
+            try:
+                await call.message.edit_text("❌ Хранилище заполнено — трек не сохранён.")
+            except Exception:  # noqa: BLE001
+                pass
+        return
+    await _set_queue(state, _queue_page_key("local", 0), [new_id])
     await music.store(new_id, ext, payload)
-    music.add_track(user, new_id, name=str(track.get("title") or "Трек"), ext=ext,
-                    size=len(payload), artist=str(track.get("artist") or ""),
-                    title=str(track.get("title") or ""), source=track_id)
     await storage.save(call.from_user.id)
     text = (f"✅ Сохранено в «Мои треки»: <b>{esc(track_label(track))[:80]}</b>\n"
             + music.describe(user, role))
@@ -525,31 +650,75 @@ async def toggle_local_playlist(call, user: dict, role: str) -> None:
     await track_card(call, user, role)
 
 
-@router.callback_query(F.data == "msc:saved")
-async def saved(call, user: dict) -> None:
-    if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
-        return
+def _list_nav(prefix: str, page: int, total: int,
+              *, clear: str | None = None) -> list[InlineKeyboardButton]:
+    """Навигация по спискам избранного и истории."""
+    nav = []
+    if page > 1:
+        nav.append(InlineKeyboardButton(
+            text="◀️", callback_data=f"msc:{prefix}:{page - 1}"))
+    nav.append(InlineKeyboardButton(text=f"Стр. {page}", callback_data="msc:noop"))
+    if page * _PAGE_SIZE < total:
+        nav.append(InlineKeyboardButton(
+            text="▶️", callback_data=f"msc:{prefix}:{page + 1}"))
+    return nav
+
+
+async def _show_saved(call, user: dict, state, page: int = 1) -> None:
+    all_ids = music.saved_tracks(user)
+    start = (page - 1) * _PAGE_SIZE
+    chunk = all_ids[start:start + _PAGE_SIZE]
     tracks = []
-    for track_id in music.saved_tracks(user)[:50]:
+    for track_id in chunk:
         track = await musicsearch.catalog_get(track_id)
         if track:
             tracks.append({**track, "id": track_id})
+    queue = [item["id"] for item in tracks]
     rows = []
     for track in tracks:
         label = track_label(track)[:40]
         rows.append([
-            InlineKeyboardButton(text=f"▶️ {label}", callback_data=f"msc:play:{track['id']}"),
+            InlineKeyboardButton(text=f"▶️ {label}", callback_data=f"msc:track:{track['id']}"),
             InlineKeyboardButton(text="❌", callback_data=f"mss:frem:{track['id']}"),
         ])
+    if len(all_ids) > _PAGE_SIZE:
+        rows.append(_list_nav("savedpage", page, len(all_ids)))
     rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:menu")])
-    await call.answer()
-    await safe_edit(call, "⭐ <b>Избранное</b>\n\n" + (_tracks_text(tracks) or "Пока пусто."),
+    if len(queue) > 1:
+        rows.append([InlineKeyboardButton(text="▶️ Слушать всё",
+                                          callback_data="msc:queue:saved")])
+    await _set_queue(state, _queue_page_key("saved", page), queue)
+    if state is not None:
+        await state.update_data(music_saved_page=page)
+    await safe_edit(call, f"⭐ <b>Избранное</b> ({len(all_ids)})\n\n"
+                    + (_tracks_text(tracks) or "Пока пусто."),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
+@router.callback_query(F.data == "msc:saved")
+async def saved(call, user: dict, state) -> None:
+    if not _enabled():
+        await call.answer("Поиск музыки отключён.", show_alert=True)
+        return
+    await call.answer()
+    await _show_saved(call, user, state, 1)
+
+
+@router.callback_query(F.data.startswith("msc:savedpage:"))
+async def saved_page(call, user: dict, state) -> None:
+    if not _enabled():
+        await call.answer("Поиск музыки отключён.", show_alert=True)
+        return
+    raw = call.data.rsplit(":", 1)[1]
+    if not raw.isdigit():
+        await call.answer("Запрос устарел.", show_alert=True)
+        return
+    await call.answer()
+    await _show_saved(call, user, state, max(1, int(raw)))
+
+
 @router.callback_query(F.data.startswith("mss:frem:"))
-async def fav_remove(call, user: dict) -> None:
+async def fav_remove(call, user: dict, state) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
@@ -557,37 +726,68 @@ async def fav_remove(call, user: dict) -> None:
     music.toggle_saved(user, track_id)
     await storage.save(call.from_user.id)
     await call.answer("Убрано из избранного")
-    await saved(call, user)
+    data = await state.get_data() if state is not None else {}
+    page = max(1, int(data.get("music_saved_page") or 1))
+    await _show_saved(call, user, state, page)
 
 
-@router.callback_query(F.data == "msc:history")
-async def history(call, user: dict) -> None:
-    if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
-        return
-    items = social.history_of(user)[:50]
+async def _show_history(call, user: dict, state, page: int = 1) -> None:
+    all_items = social.history_of(user)
+    start = (page - 1) * _PAGE_SIZE
+    items = all_items[start:start + _PAGE_SIZE]
     tracks = []
     for item in items:
         track = await musicsearch.catalog_get(item["track_id"])
         if track:
             tracks.append({**track, "id": item["track_id"]})
+    queue = [item["id"] for item in tracks]
     rows = []
     for track in tracks:
         label = track_label(track)[:40]
         rows.append([
-            InlineKeyboardButton(text=f"▶️ {label}", callback_data=f"msc:play:{track['id']}"),
+            InlineKeyboardButton(text=f"▶️ {label}", callback_data=f"msc:track:{track['id']}"),
             InlineKeyboardButton(text="❌", callback_data=f"mss:hrem:{track['id']}"),
         ])
+    if len(all_items) > _PAGE_SIZE:
+        rows.append(_list_nav("histpage", page, len(all_items)))
     if items:
         rows.append([InlineKeyboardButton(text="🗑 Очистить историю", callback_data="mss:hclr")])
     rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:menu")])
-    await call.answer()
-    await safe_edit(call, "🕘 <b>История за 30 дней</b>\n\n" + (_tracks_text(tracks) or "Пока пусто."),
+    if len(queue) > 1:
+        rows.append([InlineKeyboardButton(text="▶️ Слушать всё",
+                                          callback_data="msc:queue:history")])
+    await _set_queue(state, _queue_page_key("history", page), queue)
+    if state is not None:
+        await state.update_data(music_history_page=page)
+    await safe_edit(call, f"🕘 <b>История за 30 дней</b> ({len(all_items)})\n\n"
+                    + (_tracks_text(tracks) or "Пока пусто."),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
+@router.callback_query(F.data == "msc:history")
+async def history(call, user: dict, state) -> None:
+    if not _enabled():
+        await call.answer("Поиск музыки отключён.", show_alert=True)
+        return
+    await call.answer()
+    await _show_history(call, user, state, 1)
+
+
+@router.callback_query(F.data.startswith("msc:histpage:"))
+async def history_page(call, user: dict, state) -> None:
+    if not _enabled():
+        await call.answer("Поиск музыки отключён.", show_alert=True)
+        return
+    raw = call.data.rsplit(":", 1)[1]
+    if not raw.isdigit():
+        await call.answer("Запрос устарел.", show_alert=True)
+        return
+    await call.answer()
+    await _show_history(call, user, state, max(1, int(raw)))
+
+
 @router.callback_query(F.data.startswith("mss:hrem:"))
-async def hist_remove(call, user: dict) -> None:
+async def hist_remove(call, user: dict, state) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
@@ -595,22 +795,59 @@ async def hist_remove(call, user: dict) -> None:
     social.remove_history(user, track_id)
     await storage.save(call.from_user.id)
     await call.answer("Убрано из истории")
-    await history(call, user)
+    data = await state.get_data() if state is not None else {}
+    page = max(1, int(data.get("music_history_page") or 1))
+    await _show_history(call, user, state, page)
 
 
 @router.callback_query(F.data == "mss:hclr")
-async def hist_clear(call, user: dict) -> None:
+async def hist_clear(call, user: dict, state) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
     social.clear_history(user)
     await storage.save(call.from_user.id)
     await call.answer("История очищена")
-    await history(call, user)
+    await _show_history(call, user, state, 1)
+
+
+@router.callback_query(F.data == "msc:queue:saved")
+async def play_saved_queue(call, user: dict, state) -> None:
+    """Последовательное прослушивание текущей страницы избранного."""
+    await _play_list_queue(call, user, state, "saved")
+
+
+@router.callback_query(F.data == "msc:queue:history")
+async def play_history_queue(call, user: dict, state) -> None:
+    """Последовательное прослушивание текущей страницы истории."""
+    await _play_list_queue(call, user, state, "history")
+
+
+async def _play_list_queue(call, user: dict, state, prefix: str) -> None:
+    if not _enabled():
+        await call.answer("Поиск музыки отключён.", show_alert=True)
+        return
+    data = await state.get_data() if state is not None else {}
+    queue = [str(item) for item in (data.get("music_queue") or []) if item]
+    key = str(data.get("music_queue_key") or "")
+    if not queue or not key.startswith(f"music_queue:{prefix}:"):
+        await call.answer("Список устарел — откройте его заново.", show_alert=True)
+        return
+    await call.answer()
+    await send_track(call, user, queue[0])
+    track = await musicsearch.catalog_get(queue[0])
+    if track:
+        await call.bot.send_message(
+            call.from_user.id, track_card_text(track),
+            reply_markup=await track_kb(
+                queue[0], user, role=None, uid=call.from_user.id,
+                next_cb="msc:next" if len(queue) > 1 else None,
+            ),
+        )
 
 
 @router.callback_query(F.data == "msc:random")
-async def random_track(call, user: dict, role: str) -> None:
+async def random_track(call, user: dict, role: str, state) -> None:
     if not _enabled():
         await call.answer("Поиск музыки отключён.", show_alert=True)
         return
@@ -619,6 +856,7 @@ async def random_track(call, user: dict, role: str) -> None:
     if not track:
         await safe_edit(call, "Каталог пока пуст — сначала выполните поиск.", menu_kb())
         return
+    await _set_queue(state, _queue_page_key("random", 1), [str(track["id"])])
     await safe_edit(call, f"🎲 <b>{esc(track_label(track))}</b>",
                     await track_kb(track["id"], user, role=role, uid=call.from_user.id))
 
@@ -626,6 +864,12 @@ async def random_track(call, user: dict, role: str) -> None:
 @router.callback_query(F.data == "msc:help")
 async def help_section(call) -> None:
     await call.answer()
+    base = (shortener.base_url() or "").rstrip("/")
+    rows = ([[InlineKeyboardButton(text="📄 Политика конфиденциальности",
+                                   url=f"{base}/privacy")],
+             [InlineKeyboardButton(text="📄 Пользовательское соглашение",
+                                   url=f"{base}/terms")]] if base else [])
+    rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:menu")])
     await safe_edit(call,
         "ℹ️ <b>О каталоге</b>\n\n"
         "Источники: бесплатные общедоступные записи SoundCloud и YouTube. "
@@ -634,9 +878,7 @@ async def help_section(call) -> None:
         "Аудиофайлы на сервере постоянно не сохраняются. История удаляется "
         "через 30 дней. Используйте контент в рамках правил источника и "
         "пользовательского соглашения «Радара».",
-        InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:menu")
-        ]]))
+        InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 async def _inline_track_result(track: dict[str, Any]):

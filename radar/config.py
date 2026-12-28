@@ -185,7 +185,7 @@ MEDIA_CONCURRENCY: int = max(1, _int("MEDIA_CONCURRENCY", 1))
 # всё равно не станет.
 TRANSCODE_TIMEOUT: int = max(60, _int("TRANSCODE_TIMEOUT", 1800))
 # Кому доступна загрузка: user | moderator | admin | superadmin
-MEDIA_MIN_ROLE: str = (os.getenv("MEDIA_MIN_ROLE") or "moderator").strip().lower()
+MEDIA_MIN_ROLE: str = (os.getenv("MEDIA_MIN_ROLE") or "user").strip().lower()
 
 # --- веб-панель (версия 4.5) ---
 WEB_HOST: str = (os.getenv("WEB_HOST") or "0.0.0.0").strip()

@@ -47,7 +47,7 @@ export default function App() {
     utility_title: 'Полезно каждый день', utility_text: 'Радар остаётся одним проектом, даже когда выходит за рамки городских оповещений.',
     utilities: [{ title: 'ИИ и медиа', text: 'Ассистент, музыка, загрузка видео, облачное хранилище и плейлисты.' }, { title: 'Безопасность и группы', text: 'Проверка ссылок, капча, антиспам, журнал модерации и SOS.' }, { title: 'Приватная инфраструктура', text: 'Аренда приватного сервера и управление заказом в боте.' }, { title: 'Несколько платформ', text: 'Telegram, ВКонтакте, Discord и MAX с общей базой пользователей.' }],
     pricing_title: 'Важное — бесплатно.', pricing_accent: 'Дополнительное — честно.',
-    pricing_text: 'Оповещения об опасности не требуют оплаты. Одна подписка открывает все новостные тематики и загрузку видео без дневного предела.',
+    pricing_text: 'Оповещения об опасности не требуют оплаты. Загрузка видео без дневного предела доступна всем. Одна подписка открывает все новостные тематики и полную версию крупного видео ссылкой.',
     trial_label: 'Пробный период', trial_days: '7 дней', trial_text: 'Один раз на пользователя. Все возможности единой подписки.', trial_button: 'Начать в Telegram', pricing_link: 'Условия и актуальные тарифы',
     login_title: 'Войти через Telegram', login_text: 'Один безопасный вход. Радар сам откроет кабинет или панель согласно вашей роли.',
     profile_title: 'Личный кабинет', profile_text: 'Локации, подписка и предложение источников · /profile', panel_title: 'Панель управления', panel_text: 'Источники, пользователи и настройки · по роли',
@@ -55,7 +55,17 @@ export default function App() {
     footer_description: 'Система городского мониторинга\nс открытым исходным кодом.',
   })).current;
   const reducedMotion = Boolean(useReducedMotion());
+  const [smallScreen, setSmallScreen] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 768px)');
+    const onChange = () => setSmallScreen(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
   const [hydra, setHydra] = useState(false);
+  const [mobileTerminal, setMobileTerminal] = useState(false);
   const [nodes, setNodes] = useState<ServerNode[]>(INITIAL_NODES);
   const [assimilation, setAssimilation] = useState<Assimilation | null>(null);
   const eventId = useRef(0);
@@ -135,15 +145,17 @@ export default function App() {
       <main>
         <section className="hero-section">
           <div className="scene-layer" aria-label="Интерактивная орбитальная модель Радара">
-            <Suspense fallback={<div className="scene-loader">Инициализация ядра…</div>}>
-              <RadarScene
-                hydra={hydra}
-                reducedMotion={reducedMotion}
-                assimilation={assimilation}
-                nodes={nodes}
-                onAssimilationComplete={() => undefined}
-              />
-            </Suspense>
+            {!smallScreen && (
+              <Suspense fallback={<div className="scene-loader">Инициализация ядра…</div>}>
+                <RadarScene
+                  hydra={hydra}
+                  reducedMotion={reducedMotion}
+                  assimilation={assimilation}
+                  nodes={nodes}
+                  onAssimilationComplete={() => undefined}
+                />
+              </Suspense>
+            )}
           </div>
           <div className="hero-vignette" />
           <div className="hero-copy">
@@ -158,10 +170,22 @@ export default function App() {
               <div className="hero-actions">
                 <a className="button-primary" href={botUrl} target="_blank" rel="noreferrer noopener"><Bot size={18} />{content.hero_primary}<ArrowUpRight size={16} /></a>
                 <a className="button-secondary" href="#live">{content.hero_secondary}</a>
+                <button
+                  type="button"
+                  className="button-secondary mobile-zola-toggle"
+                  onClick={() => setMobileTerminal(v => !v)}
+                  aria-expanded={mobileTerminal}
+                ><TerminalSquare size={16} />{mobileTerminal ? 'Скрыть терминал Золы' : 'Терминал Золы // Кваджет'}</button>
               </div>
             </motion.div>
           </div>
           <div className="hero-terminal"><ZolaTerminal hydra={hydra} onHydra={activateHydra} /></div>
+          {mobileTerminal && (
+            <div className="mobile-zola-sheet" role="dialog" aria-label="Терминал Золы">
+              <ZolaTerminal hydra={hydra} onHydra={activateHydra} />
+              <button type="button" className="mobile-zola-close" onClick={() => setMobileTerminal(false)}>Закрыть канал</button>
+            </div>
+          )}
           <a className="scroll-cue" href="#capabilities" aria-label="Перейти к возможностям"><span />{content.scroll_cue}</a>
         </section>
 

@@ -693,6 +693,23 @@ def plan_alerts(
     radius_m: float = 1000.0,
     default_city: str = "",
 ) -> list[tuple[str, str]]:
+    """Собирает готовые сообщения для пользователя (каркас совместимости).
+
+    Полный вариант — `plan_alerts_detailed`, он дополнительно возвращает
+    категории и события для каждого текста.
+    """
+    return plan_alerts_detailed(
+        locations, settings, analyses, radius_m, default_city
+    )[0]
+
+
+def plan_alerts_detailed(
+    locations: Sequence[dict[str, Any]],
+    settings: dict[str, Any],
+    analyses: Sequence[Analysis],
+    radius_m: float = 1000.0,
+    default_city: str = "",
+) -> tuple[list[tuple[str, str]], dict[str, set[str]], dict[str, list[Analysis]]]:
     """Собирает готовые сообщения для пользователя.
 
     Правила:
@@ -704,7 +721,7 @@ def plan_alerts(
     Возвращает список пар («city» | «utility», текст сообщения).
     """
     if not locations:
-        return []
+        return [], {}, {}
 
     enabled = {key for key, value in (settings or {}).items() if value}
     warn_about_whitelist = "whitelist" in enabled
@@ -766,32 +783,43 @@ def plan_alerts(
             for loc in inside:
                 bucket["locs"][loc.get("id") or loc.get("name")] = loc
 
+    # Набор категорий для каждого сообщения: тихие часы обязаны смотреть
+    # на срочность именно этого сообщения, а не на весь батч цикла —
+    # иначе одна чужая тревога (пусть даже не по географии пользователя)
+    # открывала шлюз для всех ЖКХ-аварий в три часа ночи.
     messages: list[tuple[str, str]] = []
+    categories_by_text: dict[str, set[str]] = {}
+    bucket_events: dict[str, list[Analysis]] = {}
     for bucket in city_buckets.values():
         military = any("bpla" in analysis.categories for analysis in bucket["events"])
         notice = military and warn_about_whitelist
         locs = list(bucket["locs"].values())
         if bucket["all_clear"]:
-            messages.append(
-                ("clear", build_all_clear(bucket["city"], locs, bucket["events"], notice))
-            )
+            text = build_all_clear(bucket["city"], locs, bucket["events"], notice)
+            kind = "clear"
         else:
-            messages.append(
-                ("city", build_city_alert(bucket["city"], locs, bucket["events"], notice))
-            )
+            text = build_city_alert(bucket["city"], locs, bucket["events"], notice)
+            kind = "city"
+        messages.append((kind, text))
+        categories_by_text[text] = {
+            name for analysis in bucket["events"] for name in analysis.categories
+        }
+        bucket_events[text] = list(bucket["events"])
     for bucket in cluster_buckets.values():
-        messages.append(
-            (
-                "utility",
-                build_utility_alert(
-                    list(bucket["locs"].values()), bucket["events"], grouped=bucket["size"] > 1
-                ),
-            )
+        text = build_utility_alert(
+            list(bucket["locs"].values()), bucket["events"], grouped=bucket["size"] > 1
         )
+        messages.append(("utility", text))
+        categories_by_text[text] = {
+            name for analysis in bucket["events"] for name in analysis.categories
+        }
+        bucket_events[text] = list(bucket["events"])
     # Памятки — последними: сначала то, что происходит, потом то,
     # что полезно знать.
-    messages.extend(("guidance", text) for text in guidance)
-    return messages
+    for text in guidance:
+        messages.append(("guidance", text))
+        categories_by_text.setdefault(text, set())
+    return messages, categories_by_text, bucket_events
 
 
 # --------------------------------------------------------------------------

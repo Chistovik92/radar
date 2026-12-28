@@ -10,8 +10,8 @@
 * версия — из `radar/__init__.py`, единственного источника правды;
 * текст — из `docs/releases/<версия>.md`, если он написан руками:
   первая строка `# …` становится заголовком релиза, остальное — телом;
-* иначе — из верхней записи `RELEASES` в `main.py` (то же, что получает
-  администрация после обновления), с HTML-разметкой бота, переведённой
+* иначе — из верхней записи `RELEASES` в `radar/releases.py` (то же, что
+  получает администрация после обновления), с HTML-разметкой бота, переведённой
   в Markdown.
 
 Запуск:
@@ -59,17 +59,20 @@ def current_version(root: Path = ROOT) -> str:
 
 
 def release_items(version: str, root: Path = ROOT) -> list[str]:
-    """Пункты записи `RELEASES` для версии. Разбор через ast: main.py
-    тянет aiogram, а выпуск должен работать на голом Python."""
-    source = (root / "main.py").read_text(encoding="utf-8")
-    for node in ast.parse(source).body:
-        targets = node.targets if isinstance(node, ast.Assign) else (
-            [node.target] if isinstance(node, ast.AnnAssign) else [])
-        if not any(getattr(item, "id", "") == "RELEASES" for item in targets):
+    """Пункты записи `RELEASES` для версии. Разбор через ast: импорт
+    модуля тянет за собой aiogram, а выпуск должен работать на голом Python."""
+    for name in ("radar/releases.py", "main.py"):
+        path = root / name
+        if not path.exists():
             continue
-        for entry in ast.literal_eval(node.value):
-            if entry and entry[0] == version:
-                return [str(item) for item in entry[1]]
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            targets = node.targets if isinstance(node, ast.Assign) else (
+                [node.target] if isinstance(node, ast.AnnAssign) else [])
+            if not any(getattr(item, "id", "") == "RELEASES" for item in targets):
+                continue
+            for entry in ast.literal_eval(node.value):
+                if entry and entry[0] == version:
+                    return [str(item) for item in entry[1]]
     return []
 
 

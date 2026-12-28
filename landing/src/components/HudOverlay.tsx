@@ -10,9 +10,21 @@ type Props = {
   onWhisper: () => void;
 };
 
+// Уровни допуска Щ.И.Т.: от курьера до Совета директоров.
+const CLEARANCE_LABELS = [
+  'КУРЬЕР',
+  'АГЕНТ',
+  'ОПЕРАТИВНИК',
+  'АНАЛИТИК',
+  'РУКОВОДИТЕЛЬ СТАНЦИИ',
+  'ДИРЕКТОРАТ',
+  'СОВЕТ Щ.И.Т. // УРОВЕНЬ 7',
+];
+
 export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick, onWhisper }: Props) {
   const [notice, setNotice] = useState(true);
   const [telemetry, setTelemetry] = useState<number[]>([]);
+  const clearance = hydra ? 7 : 3;
 
   return (
     <>
@@ -22,6 +34,19 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
           <span className="brand-name">РАДАР</span>
           <span className="brand-core">{hydra ? 'ZOLA ALGORITHM' : 'TRISKELION CORE'}</span>
         </button>
+        <div className="clearance-cluster">
+          <span
+            className={`clearance-badge ${hydra ? 'clearance-badge-hydra' : ''}`}
+            title={`Щ.И.Т. // уровень допуска ${clearance}: ${CLEARANCE_LABELS[clearance - 1]}`}
+          >
+            <span className="clearance-dot" />
+            SHIELD CLEARANCE LEVEL {clearance}
+            <small>{CLEARANCE_LABELS[clearance - 1]}</small>
+          </span>
+          {hydra && (
+            <span className="hydra-glyphs" aria-hidden="true">ᚼ · ᚤ · ᛞ · ᚱ · ᚨ</span>
+          )}
+        </div>
         <nav className="main-nav" aria-label="Навигация по сайту">
           <a href="#capabilities">Возможности</a>
           <a href="#live">Статус</a>
@@ -47,8 +72,25 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
       <div className="scene-hud" aria-hidden="true">
         <div className="hud-line"><Activity size={13} />{eventActive ? 'ASSIMILATION EVENT' : 'MONITORING ACTIVE'}</div>
         <div className="hud-line"><ShieldCheck size={13} />{nodeCount} ORBITAL NODES</div>
+        <div className="hud-line hud-line-quidget"><Radar size={13} />КВАДЖЕТ-КАНАЛ // {hydra ? 'ПЕРЕХВАЧЕН' : 'ЗАЩИЩЁН'}</div>
+        <div className="hud-line hud-line-insight">
+          ПРОЕКТ: ИНСАЙТ // {hydra ? 'АКТИВЕН' : 'НАБЛЮДЕНИЕ'}
+        </div>
+        <div className="hud-line hud-line-carrier">
+          ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: {hydra ? 'ПЕРЕХВАТ' : 'В ВОЗДУХЕ'}
+        </div>
+        <div className="hud-line hud-line-branch">ВАРИАНТ РАДАРА #6.0.4 · MULTIVERSE BRANCH</div>
         <span>DRAG TO ORBIT · SCROLL TO EXPLORE</span>
       </div>
+
+      {hydra && (
+        <div className="hydra-ribbon" role="status">
+          <span className="hydra-glyphs" aria-hidden="true">ᚼ ᚤ ᛞ ᚱ ᚨ</span>
+          <span>H.Y.D.R.A. // АССИМИЛЯЦИЯ</span>
+          <span>ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17</span>
+          <span className="hydra-glyphs" aria-hidden="true">ᚼ ᚤ ᛞ ᚱ ᚨ</span>
+        </div>
+      )}
 
       {hydra && (
         <button className="whisper-button" onClick={onWhisper}>// WHISPER: ELEVATOR_PROTOCOL</button>
@@ -72,8 +114,9 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
                 setTelemetry((current) => [...current, Date.now(), Date.now() + 1].slice(-4));
               }}
             ><X size={16} /></button>
-            <small>PROJECT INSIGHT // OVERRIDE</small>
+            <small>PROJECT INSIGHT // OVERRIDE · КОД_17</small>
             <strong>CUT OFF ONE HEAD,<br />TWO MORE SHALL TAKE ITS PLACE</strong>
+            <span className="hydra-notice-line">H.Y.D.R.A. // АССИМИЛЯЦИЯ УЗЛОВ · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ</span>
           </motion.aside>
         )}
       </AnimatePresence>
@@ -90,7 +133,7 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
           >
             <button className="icon-button" aria-label="Закрыть телеметрию" onClick={() => setTelemetry((items) => items.filter((item) => item !== id))}><X size={14} /></button>
             <small>TELEMETRY MIRROR {String(index + 1).padStart(2, '0')}</small>
-            <code>NODE_REPLICATION :: ALPHA/OMEGA<br />INSIGHT_STATUS :: UNBOUND</code>
+            <code>NODE_REPLICATION :: ALPHA/OMEGA<br />INSIGHT_STATUS :: UNBOUND<br />CODENAME :: WINTER_SOLDIER / CODE_17</code>
           </motion.aside>
         ))}
       </AnimatePresence>

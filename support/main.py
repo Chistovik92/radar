@@ -81,7 +81,9 @@ async def run() -> None:
     await database.create_schema()
     repo = SupportRepository(database, config.sla_minutes)
     await repo.get_or_create_user(config.admin_id, superadmin_id=config.admin_id)
-    ai = GeminiAssistant(config.ai_enabled, config.gemini_api_key, config.gemini_model)
+    ai = GeminiAssistant(config.ai_enabled, config.gemini_api_key, config.effective_model())
+    if config.ai_enabled and not ai.enabled:
+        raise ValueError("Gemini не запустился: проверьте SUPPORT_AI, GEMINI_API_KEY и google-genai")
     knowledge = KnowledgeBase(ai)
     bot = Bot(config.token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dispatcher = Dispatcher(repo=repo, config=config, knowledge=knowledge)

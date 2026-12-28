@@ -1,5 +1,9 @@
 """Тикеты бота поддержки в веб-панели (6.0.2).
 
+Отдел Щ.И.Т. («ДЕЛА / ТИКЕТЫ ОПЕРАТИВНИКА»): разбор обращений и протокол
+Г.И.Д.Р.А. по проверке подозрительных сигналов. Уровень допуска 2–3,
+«ОПЕРАТИВНИК Щ.И.Т.».
+
 Панель читает и пишет ``support.db`` напрямую через тот же async-движок,
 что и отдельный бот поддержки. Доступ — модератор и выше (совпадает с
 ``support.core.roles.is_moderator``), сопоставление — по Telegram ID
@@ -7,7 +11,7 @@
 
 Слой включается, только когда поддержка сконфигурирована: задан
 ``SUPPORT_DATABASE_URL`` либо существует файл ``SUPPORT_DB_FILE``
-(по умолчанию ``data/support.db``). Иначе страница и пункт меню скрыты.
+(по умолчанию ``data/support/support.db``). Иначе страница и пункт меню скрыты.
 """
 
 # --------------------------------------------------------------------------
@@ -40,7 +44,7 @@ def _support_url() -> str:
             if url.startswith(prefix):
                 return "postgresql+asyncpg://" + url[len(prefix):]
         return url
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
+    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip()
     path = os.path.abspath(db_file)
     return f"sqlite+aiosqlite:///{path}"
 
@@ -49,7 +53,7 @@ def available() -> bool:
     """Поддержка доступна в панели: слой есть и хотя бы один источник данных."""
     if (os.getenv("SUPPORT_DATABASE_URL") or "").strip():
         return True
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
+    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip()
     return os.path.isfile(db_file)
 
 
@@ -77,7 +81,7 @@ def _external_id(session) -> int:
 
 
 def can_moderate(session) -> bool:
-    """Модератор и выше — как в боте поддержки."""
+    """Модератор и выше — как в боте поддержки (ОПЕРАТИВНИК Щ.И.Т.)."""
     return radar_roles.is_moderator(session.role)
 
 

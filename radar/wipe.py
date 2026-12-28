@@ -14,6 +14,8 @@
 Скрипт берётся с GitHub, а не с сервера: тот, что лежит рядом
 с установкой, может быть старше набора контейнеров и оставить часть
 из них живыми — ровно это и было в `tools/uninstall.sh` до 4.9.8.10.
+Перед запуском сверяется SHA256 по отдельному .sha256 файлу выпуска;
+без чексуммы скрипт не исполняется (Fail Closed).
 """
 
 # --------------------------------------------------------------------------
@@ -45,26 +47,29 @@ CONFIRM_WORD = "УДАЛИТЬ"
 SCRIPT = r"""
 set -e
 cd "$RADAR_HOST_DIR"
+say() { printf '%s\n' "$*" >&2; }
+""" + updater.CHECK_SHA256 + r"""
 apk add --no-cache bash curl >/dev/null 2>&1 || true
 for tool in bash curl; do
     if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "ОШИБКА: в исполнителе нет $tool (нет сети?)" >&2
+        say "ОШИБКА: в исполнителе нет $tool (нет сети?)"
         exit 1
     fi
 done
-tag="$(curl -fsSL --max-time 20 "$RADAR_RELEASES_LATEST" \
-      | sed -n 's/.*"tag_name"[^"]*"\([^"]*\)".*/\1/p' | head -n 1)" || tag=""
-if [ -z "$tag" ]; then
-    echo "ОШИБКА: не удалось узнать последний выпуск" >&2
-    exit 1
-fi
+""" + updater.FETCH_TAG + updater.VALIDATE_TAG + r"""
 if ! curl -fsSL --max-time 60 -o /tmp/uninstall.sh \
         "$RADAR_RAW_BASE/$tag/tools/uninstall.sh"; then
-    echo "ОШИБКА: не удалось скачать скрипт удаления $tag" >&2
+    say "ОШИБКА: не удалось скачать скрипт удаления $tag"
+    exit 1
+fi
+if ! verify_sha256 /tmp/uninstall.sh \
+        "$RADAR_RAW_BASE/$tag/tools/uninstall.sh.sha256"; then
+    rm -f /tmp/uninstall.sh
     exit 1
 fi
 if ! bash -n /tmp/uninstall.sh; then
-    echo "ОШИБКА: скачанный скрипт удаления повреждён" >&2
+    say "ОШИБКА: скачанный скрипт удаления повреждён"
+    rm -f /tmp/uninstall.sh
     exit 1
 fi
 echo "Скрипт удаления $tag получен, стираю установку"

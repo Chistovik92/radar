@@ -238,9 +238,28 @@ def restart_card(token: str, can_restart: bool) -> str:
             f"{listing}.{action}</div>")
 
 
+def _settings_banner(heading: str, note: str) -> str:
+    """Атмосферная шапка пользовательских разделов настроек (декор, не меняет формы)."""
+    return (
+        '<div class="card">'
+        f'<h3>{esc(heading)} <span class="badge ok">ДОПУСК: АГЕНТ</span></h3>'
+        f'<p class="muted">{esc(note)}</p>'
+        '</div>'
+    )
+
+
 def section_body(section: Section, token: str, message: str = "", failed: str = "",
                  can_restart: bool = False) -> str:
-    parts = [_note("ok", message), _note("bad", failed), restart_card(token, can_restart),
+    heading = "НАСТРОЙКИ АГЕНТА · " + section.title
+    if section.key == "alerts":
+        heading += " · СИГНАЛЫ / ПРОТОКОЛЫ"
+    elif section.key == "links":
+        heading += " · ЯЗЫКОВОЙ МОДУЛЬ ЗОЛЫ"
+    note = ("Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ · ПРОТОКОЛ НАБЛЮДЕНИЯ АКТИВЕН · "
+            "ПРОВЕРКА Г.И.Д.Р.А.: ИСТОЧНИК ЧИСТ · ХЕЛИКЕРЬЕР: НА СВЯЗИ")
+    parts = [_note("ok", message), _note("bad", failed),
+             _settings_banner(heading, note),
+             restart_card(token, can_restart),
              f'<p class="muted">{esc(section.intro)}</p>']
     parts.extend(_card_html(card, token, section.path) for card in section.cards)
     return "".join(parts)
@@ -248,7 +267,16 @@ def section_body(section: Section, token: str, message: str = "", failed: str = 
 
 def overview_body(token: str, message: str = "", failed: str = "",
                   can_restart: bool = False) -> str:
-    parts = [_note("ok", message), _note("bad", failed), restart_card(token, can_restart)]
+    parts = [
+        _note("ok", message), _note("bad", failed),
+        _settings_banner(
+            "НАСТРОЙКИ АГЕНТА · СИГНАЛЫ / ПРОТОКОЛЫ",
+            "Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ · ЯЗЫКОВОЙ МОДУЛЬ ЗОЛЫ · "
+            "ПРОТОКОЛ ШИФРОВАНИЯ · ПРОВЕРКА Г.И.Д.Р.А.: ИСТОЧНИК ЧИСТ · "
+            "ВАРИАНТ #6.0.4 // МУЛЬТИВСЕЛЕННАЯ",
+        ),
+        restart_card(token, can_restart),
+    ]
     tiles = []
     for section in SECTIONS:
         flags = [key for card in section.cards for key in card.flags if features.resolve(key)]

@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import html
 import logging
 import re
@@ -26,645 +28,18 @@ from urllib.parse import quote
 
 from .. import config, features, roles, shortener, storage
 from .. import secrets as secrets_module
-from . import auth, landing, public_pages, widgets
+from . import auth, landing, panel_assets, public_pages, widgets
+from .panel_assets import (  # noqa: F401
+    LIVE_SCRIPT,
+    PAGE_STYLE,
+    THEME_SCRIPT,
+    THEME_STYLE,
+    THEME_TOGGLE,
+    panel_headers,
+    panel_headers as _security_headers,
+)
 
 log = logging.getLogger("radar.web")
-
-PAGE_STYLE = """
-/* Оформление панели. Две темы, один набор ролей у цвета: фон, поверхность,
-   текст, приглушённый текст, рамка, ссылка и три состояния — хорошо,
-   внимание, плохо. Правка цвета делается в одном месте, а не расползается
-   по десятку правил.
-
-   Насыщенность здесь не для красоты: администрация открывает панель
-   в основном когда что-то пошло не так, и состояние должно читаться
-   до чтения текста — цветом строки и полосой на карточке. */
-:root {
-  --bg: #141824; --surface: #1c2230; --surface-2: #232b3b; --surface-3: #2b3446;
-  --text: #e9edf5; --muted: #93a1ba; --line: #2c3548;
-  --link: #62a9ff; --link-dim: #a3b6d6;
-  --accent: #4f8cff; --accent-2: #7b6bff;
-  --ok: #5ed49a; --warn: #ffc861; --bad: #ff7d85;
-  --ok-soft: rgba(94,212,154,.14); --warn-soft: rgba(255,200,97,.14);
-  --bad-soft: rgba(255,125,133,.14); --accent-soft: rgba(79,140,255,.14);
-  --shadow: 0 1px 2px rgba(0,0,0,.30), 0 8px 24px rgba(0,0,0,.22);
-  --shadow-sm: 0 1px 2px rgba(0,0,0,.28);
-  --radius: 14px;
-  color-scheme: dark;
-}
-/* Светлая тема — не инверсия тёмной: на белом те же насыщенности выжигают
-   глаза, поэтому акценты темнее, поверхности почти белые, а рамка заметная,
-   иначе карточки сливаются с фоном. */
-[data-theme="light"] {
-  --bg: #eef1f7; --surface: #ffffff; --surface-2: #f4f6fb; --surface-3: #e9edf5;
-  --text: #182031; --muted: #5b6880; --line: #d9dfeb;
-  --link: #1a68ce; --link-dim: #44526a;
-  --accent: #2f6fe0; --accent-2: #6a52e0;
-  --ok: #157f47; --warn: #8a5a06; --bad: #c3302c;
-  --ok-soft: rgba(21,127,71,.10); --warn-soft: rgba(138,90,6,.10);
-  --bad-soft: rgba(195,48,44,.10); --accent-soft: rgba(47,111,224,.10);
-  --shadow: 0 1px 2px rgba(16,24,40,.06), 0 10px 24px rgba(16,24,40,.07);
-  --shadow-sm: 0 1px 2px rgba(16,24,40,.07);
-  color-scheme: light;
-}
-
-* { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--text);
-       font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-       -webkit-font-smoothing:antialiased; }
-
-/* --- шапка ------------------------------------------------------------ */
-header { background:var(--surface); padding:10px 22px; display:flex;
-         align-items:center; gap:14px; border-bottom:1px solid var(--line);
-         position:sticky; top:0; z-index:5; flex-wrap:wrap;
-         box-shadow:var(--shadow-sm); }
-/* Тонкая цветная полоса сверху: единственное чисто декоративное место,
-   зато панель ни с чем не спутаешь на скриншоте. */
-header::before { content:""; position:absolute; inset:0 0 auto 0; height:3px;
-                 background:linear-gradient(90deg,var(--accent),var(--accent-2)); }
-header .brand { font-weight:700; font-size:17px; letter-spacing:.2px;
-                display:flex; align-items:center; gap:8px; }
-header .brand::before { content:""; width:9px; height:9px; border-radius:50%;
-                        background:var(--ok);
-                        box-shadow:0 0 0 4px var(--ok-soft); }
-/* Версия рядом с названием: по скриншоту должно быть видно, какая версия
-   установлена, иначе разбор начинается с лишнего вопроса. */
-.version { color:var(--muted); font-size:12px; margin-left:-4px;
-           padding:2px 8px; border-radius:999px; background:var(--surface-2);
-           border:1px solid var(--line); }
-
-nav { display:flex; gap:4px; flex-wrap:wrap; }
-nav a { color:var(--link-dim); text-decoration:none; padding:7px 12px;
-        border-radius:999px; white-space:nowrap; font-size:14px;
-        transition:background .15s, color .15s; }
-nav a:hover { color:var(--text); background:var(--surface-2); }
-nav a.active { color:#fff; font-weight:600;
-               background:linear-gradient(135deg,var(--accent),var(--accent-2));
-               box-shadow:0 2px 10px var(--accent-soft); }
-[data-theme="light"] nav a.active { color:#fff; }
-.spacer { margin-left:auto; }
-.site-link { color:var(--link); text-decoration:none; padding:7px 12px;
-             border-radius:999px; font-size:14px; white-space:nowrap;
-             border:1px solid var(--line); transition:background .15s, color .15s; }
-.site-link:hover { color:var(--text); background:var(--surface-2); }
-.who { color:var(--muted); font-size:14px; }
-.who a { color:var(--link-dim); }
-
-/* Второй ряд разделов: он часть шапки, поэтому липнет к ней, а не уезжает
-   вверх при прокрутке длинного списка. */
-.subnav { position:sticky; top:0; z-index:4; display:flex; gap:2px;
-          padding:8px 22px; background:var(--surface-2);
-          border-bottom:1px solid var(--line); flex-wrap:wrap; }
-.subnav a { color:var(--muted); text-decoration:none; padding:5px 12px;
-            border-radius:8px; font-size:13.5px; white-space:nowrap; }
-.subnav a:hover { color:var(--text); background:var(--surface-3); }
-.subnav a.active { color:var(--link); background:var(--surface);
-                   box-shadow:inset 0 0 0 1px var(--line); font-weight:600; }
-
-main { padding:24px 22px 40px; max-width:1100px; margin:0 auto; }
-.back { display:inline-block; margin-bottom:10px; color:var(--muted);
-        text-decoration:none; font-size:13.5px; padding:4px 10px;
-        border-radius:8px; background:var(--surface-2);
-        border:1px solid var(--line); }
-.back:hover { color:var(--text); background:var(--surface-3); }
-h1 { font-size:22px; margin:0 0 20px; letter-spacing:-.01em; }
-h2 { font-size:16px; margin:0 0 12px; }
-h3 { margin:0 0 12px; font-size:16px; }
-a { color:var(--link); }
-
-/* --- таблицы ---------------------------------------------------------- */
-table { width:100%; border-collapse:collapse; background:var(--surface);
-        border-radius:var(--radius); overflow:hidden; box-shadow:var(--shadow-sm); }
-th, td { padding:11px 14px; text-align:left; border-bottom:1px solid var(--line); }
-th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase;
-     letter-spacing:.04em; background:var(--surface-2); position:sticky; top:0; }
-tbody tr:nth-child(even) td, tr:nth-child(even) td { background:var(--surface-2); }
-tr:hover td { background:var(--surface-3); }
-tr:last-child td { border-bottom:none; }
-td code { font-size:13px; }
-
-/* --- карточки --------------------------------------------------------- */
-.card { background:var(--surface); border-radius:var(--radius); padding:18px 20px;
-        margin-bottom:16px; box-shadow:var(--shadow-sm);
-        border:1px solid var(--line); transition:box-shadow .18s, transform .18s; }
-.card:hover { box-shadow:var(--shadow); }
-.card table { box-shadow:none; background:transparent; }
-.card th { position:static; }
-.card > :first-child { margin-top:0; }
-.card > :last-child { margin-bottom:0; }
-/* Состояние карточки читается полосой слева — до чтения самого текста. */
-.card.warn, .card.bad, .card.busy, .card.good {
-  border-left:4px solid var(--line); }
-.card.warn { border-left-color:var(--warn); background:
-             linear-gradient(90deg,var(--warn-soft),transparent 240px), var(--surface);
-             color:var(--text); }
-.card.bad  { border-left-color:var(--bad); background:
-             linear-gradient(90deg,var(--bad-soft),transparent 240px), var(--surface);
-             color:var(--text); }
-.card.good { border-left-color:var(--ok); background:
-             linear-gradient(90deg,var(--ok-soft),transparent 240px), var(--surface); }
-.card.busy { border-left-color:var(--accent); position:relative; overflow:hidden; }
-/* Полоса «идёт работа»: без неё страница с журналом выглядит замершей. */
-.card.busy::after { content:""; position:absolute; left:0; right:0; bottom:0;
-  height:3px; background:linear-gradient(90deg,transparent,var(--accent),transparent);
-  animation:slide 1.6s linear infinite; }
-@keyframes slide { from { transform:translateX(-100%); }
-                   to   { transform:translateX(100%); } }
-
-.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
-        gap:14px; margin-bottom:20px; }
-.metric { position:relative; }
-.metric b { display:block; font-size:28px; line-height:1.15; margin-bottom:4px;
-            letter-spacing:-.02em; }
-.metric span { color:var(--muted); font-size:13px; }
-
-.ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
-.muted { color:var(--muted); }
-.msg { padding:8px 12px; border-left:3px solid var(--line); margin:8px 0;
-       background:var(--surface-2); border-radius:6px; line-height:1.5; }
-.msg.system { border-left-color:var(--muted); background:var(--surface); }
-.hint { color:var(--muted); font-size:13px; }
-.login { max-width:430px; margin:80px auto; text-align:center; }
-
-/* Значок состояния — для мест, где слово «включено» тонет в тексте. */
-.badge { display:inline-block; padding:2px 9px; border-radius:999px;
-         font-size:12px; font-weight:600; border:1px solid transparent; }
-.badge.ok { background:var(--ok-soft); border-color:var(--ok); }
-.badge.warn { background:var(--warn-soft); border-color:var(--warn); }
-.badge.bad { background:var(--bad-soft); border-color:var(--bad); }
-
-/* --- формы ------------------------------------------------------------ */
-form.inline { display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; }
-input[type=text], input[type=password], input[type=url], textarea, select {
-  padding:10px 12px; border-radius:10px; border:1px solid var(--line);
-  background:var(--bg); color:var(--text); font:inherit;
-  transition:border-color .15s, box-shadow .15s; }
-input:focus-visible, textarea:focus-visible, select:focus-visible {
-  outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
-form.inline input[type=text], form.inline input[type=password],
-form.inline input[type=url] { flex:1 1 240px; }
-textarea { width:100%; min-height:70px; resize:vertical; }
-/* Поле прямо в ячейке таблицы: ссылка приглашения правится там же,
-   где показана, — отдельная страница ради одной строки была бы лишней. */
-form.inline-form { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
-form.inline-form input[type=url] { flex:1 1 180px; min-width:0;
-                                   padding:6px 10px; font-size:13px; }
-/* Показ объявления: рамка нужна, чтобы отделить чужой текст от нашего —
-   иначе не видно, где кончается интерфейс и начинается сообщение. */
-.preview { border:1px solid var(--line); border-radius:10px;
-           padding:14px 16px; background:var(--surface-2);
-           margin:12px 0; line-height:1.5; overflow-wrap:anywhere; }
-
-button { padding:10px 18px; border-radius:10px; border:none; cursor:pointer;
-         background:linear-gradient(135deg,var(--accent),var(--accent-2));
-         color:#fff; font:inherit; font-weight:600;
-         box-shadow:0 2px 10px var(--accent-soft);
-         transition:transform .12s, filter .15s, box-shadow .15s; }
-button:hover { filter:brightness(1.06); transform:translateY(-1px); }
-button:active { transform:translateY(0); }
-button:focus-visible { outline:none; box-shadow:0 0 0 3px var(--accent-soft); }
-button.ghost { background:var(--surface-2); color:var(--text); box-shadow:none;
-               border:1px solid var(--line); padding:6px 12px; font-size:13px;
-               font-weight:500; }
-button.ghost:hover { background:var(--surface-3); }
-button.danger { background:linear-gradient(135deg,var(--bad),#d9534f);
-                box-shadow:0 2px 10px var(--bad-soft); }
-button.ghost.danger { background:var(--surface-2); color:var(--bad);
-                      border-color:var(--bad); }
-
-.note { padding:12px 15px; border-radius:10px; margin-bottom:16px;
-        border:1px solid transparent; font-weight:500; }
-.note.good { background:var(--ok-soft); color:var(--ok); border-color:var(--ok); }
-.note.bad { background:var(--bad-soft); color:var(--bad); border-color:var(--bad); }
-
-/* Спойлер: им свёрнуто то, что множится само и мешает читать главное
-   (системные ссылки подборок). Оформлен карточкой, чтобы не выпадать
-   из вида страницы ни в одной теме. */
-details.card > summary { cursor:pointer; font-weight:600; list-style:none; }
-details.card > summary::-webkit-details-marker { display:none; }
-details.card > summary::before { content:"▸ "; color:var(--muted); }
-details.card[open] > summary::before { content:"▾ "; }
-details.card > summary:hover { color:var(--link); }
-details.card > table, details.card > p { margin-top:12px; }
-
-.keyrow { display:grid; grid-template-columns:1fr; gap:6px; padding:13px 0;
-          border-bottom:1px solid var(--line); }
-.keyrow:last-child { border-bottom:none; }
-.keyrow .hint { color:var(--muted); font-size:13px; }
-
-/* Журнал установки: моноширинный, со своей прокруткой — иначе длинные
-   строки установщика растягивают страницу по горизонтали. */
-pre.log { background:var(--bg); border:1px solid var(--line); border-radius:10px;
-          padding:14px; max-height:420px; overflow:auto; font-size:12.5px;
-          line-height:1.5; white-space:pre-wrap; word-break:break-word;
-          margin:0; color:var(--text); }
-code { background:var(--surface-2); padding:1px 6px; border-radius:6px;
-       font-size:13px; }
-
-/* Переключатель темы. Кнопка, а не хитрый ползунок: читается без
-   объяснений и работает без мыши. */
-#theme { background:var(--surface-2); color:var(--text); padding:7px 11px;
-         font-size:14px; line-height:1; box-shadow:none;
-         border:1px solid var(--line); font-weight:400; }
-#theme:hover { background:var(--surface-3); transform:none; }
-
-@media (max-width: 780px) {
-  header { padding:10px 14px; gap:10px; }
-  /* Разделов много, и на телефоне они не должны занимать пол-экрана:
-     строка прокручивается вбок, а не переносится. Своя строка во всю
-     ширину: иначе разделы зажаты между названием и кнопкой темы,
-     и до дальних приходится возить пальцем через всю шапку. */
-  nav { order:3; flex:1 0 100%; flex-wrap:nowrap; overflow-x:auto;
-        max-width:100%; scrollbar-width:none; padding-bottom:2px; }
-  nav::-webkit-scrollbar { display:none; }
-  main { padding:16px 14px 32px; }
-  .subnav { padding:7px 14px; flex-wrap:nowrap; overflow-x:auto;
-            scrollbar-width:none; }
-  .subnav::-webkit-scrollbar { display:none; }
-  th, td { padding:9px 10px; }
-  /* Роль и «выйти» уходят ПОСЛЕ разделов. Иначе они переносились первыми
-     («Суперадминистратор · выйти» шире, чем остаток строки), и разделы
-     оказывались третьей строкой — на телефоне это половина экрана
-     до начала самой страницы. */
-  .who { order:4; flex:1 0 100%; text-align:right; font-size:12px;
-         margin-top:-2px; }
-
-  /* Размер под палец. Кнопка «удалить» в строке таблицы была 28px —
-     в неё попадали через раз. */
-  nav a, .subnav a, button, #theme {
-    min-height:40px; display:inline-flex; align-items:center; }
-  button.ghost { min-height:36px; }
-
-  /* Широкие таблицы прокручиваются вбок. Прокрутка задана ТАБЛИЦЕ,
-     а не карточке: у «Реактора» карточка носит уголки-скобки
-     псевдоэлементами за своей границей, и overflow на .card срезал бы
-     их вместе с углами. Восстановление display:table у tbody нужно
-     потому, что display:block на самой таблице отключает расчёт
-     колонок, и они схлопываются в кашу. */
-  table:not(.stack) { display:block; overflow-x:auto;
-                      -webkit-overflow-scrolling:touch; }
-  table:not(.stack) > tbody { display:table; width:100%; min-width:540px; }
-  /* Липкая шапка внутри боковой прокрутки бессмысленна. */
-  th { position:static; }
-
-  /* Журнал установки занимал почти весь экран телефона. */
-  pre.log { max-height:260px; }
-  .login { margin:36px auto; }
-}
-
-/* Телефон, а не планшет: на 700px пять колонок ещё читаются,
-   на 360px — уже нет. */
-@media (max-width: 560px) {
-  /* Строка таблицы разворачивается в карточку «поле: значение».
-     Имя поля берётся из data-label самой разметки — иначе заголовок
-     таблицы, который здесь скрыт, пришлось бы дублировать в CSS
-     и чинить в двух местах при каждом изменении столбцов. */
-  table.stack, table.stack > tbody, table.stack tr, table.stack td {
-    display:block; width:auto; }
-  table.stack { min-width:0; overflow:visible; }
-  table.stack > thead { display:none; }
-  table.stack tr { border:1px solid var(--line); border-radius:10px;
-                   background:var(--surface-2); margin-bottom:10px;
-                   padding:4px 0; }
-  table.stack tr:last-child { margin-bottom:0; }
-  /* Подпись и значение в одну строку, а не одно над другим: в столбик
-     каждое поле занимало почти сто точек, и один пользователь выходил
-     длиннее экрана — а их дюжина. */
-  table.stack td { border:none; padding:6px 13px; display:flex;
-                   flex-wrap:wrap; justify-content:space-between;
-                   align-items:baseline; gap:10px; }
-  table.stack td::before { content:attr(data-label); display:inline;
-                           flex:0 0 auto; color:var(--muted);
-                           font-size:11.5px; text-transform:uppercase;
-                           letter-spacing:.05em; }
-  /* Форма (пояс, время, кнопка) — на свою строку внутри ячейки. */
-  table.stack td > form.inline { flex:1 0 100%; margin-top:6px; }
-  table.stack td:empty { display:none; }
-
-  /* Плитки сводки: в одну колонку три карточки занимали весь экран. */
-  .grid { grid-template-columns:repeat(2, 1fr); gap:10px; }
-  .metric b { font-size:22px; }
-  .card { padding:14px 15px; }
-  /* Подменю перестаёт липнуть: шапка на телефоне высокая, и второй
-     липкий ряд с тем же top:0 просто уезжал под неё при прокрутке. */
-  .subnav { position:static; }
-  h1 { font-size:19px; }
-}
-
-/* Уважение к системной настройке: анимация полосы «идёт работа»
-   выключается, если человек попросил меньше движения. */
-@media (prefers-reduced-motion: reduce) {
-  * { animation:none !important; transition:none !important; }
-}
-"""
-
-THEME_STYLE = """
-/* --------------------------------------------------------------------------
-   Темы оформления (с 4.9.7)
-
-   Светлая и тёмная — рабочие: их задача не мешать. «Матрица» и «Реактор» —
-   для тех, кто держит панель открытой на втором экране: там важнее, чтобы
-   состояние было видно от двери, чем плотность текста.
-
-   Тема меняет ТОЛЬКО оформление: те же переменные, та же разметка, никакой
-   отдельной вёрстки. Иначе каждая новая страница панели требовала бы
-   правки в четырёх местах, и темы разъехались бы к третьему выпуску.
-   -------------------------------------------------------------------------- */
-
-/* ===== Матрица =========================================================== */
-[data-theme="matrix"] {
-  --bg: #000; --surface: #04140a; --surface-2: #062112; --surface-3: #0a3018;
-  --text: #b9ffcf; --muted: #4fbf7d; --line: #0d4a24;
-  --link: #46ff9c; --link-dim: #2fd47e;
-  --accent: #22ff88; --accent-2: #0aff5a;
-  --ok: #37ff8b; --warn: #d8ff4a; --bad: #ff5f5f;
-  --ok-soft: rgba(55,255,139,.12); --warn-soft: rgba(216,255,74,.12);
-  --bad-soft: rgba(255,95,95,.14); --accent-soft: rgba(34,255,136,.16);
-  --shadow: 0 0 0 1px rgba(34,255,136,.12), 0 0 28px rgba(34,255,136,.10);
-  --shadow-sm: 0 0 0 1px rgba(34,255,136,.10);
-  --radius: 4px;
-  color-scheme: dark;
-}
-[data-theme="matrix"] body {
-  font-family: "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas,
-               "Liberation Mono", monospace;
-  text-shadow: 0 0 6px rgba(34,255,136,.25);
-}
-/* Дождь символов рисуется на canvas за содержимым: разметку он не трогает
-   и снимается вместе с темой. */
-#rain { position:fixed; inset:0; z-index:0; opacity:.16; pointer-events:none; }
-[data-theme="matrix"] header, [data-theme="matrix"] main { position:relative; z-index:1; }
-[data-theme="matrix"] header { background:rgba(4,20,10,.86);
-  backdrop-filter:blur(2px); border-bottom:1px solid var(--line); }
-[data-theme="matrix"] .card { border:1px solid var(--line); background:rgba(4,20,10,.82); }
-[data-theme="matrix"] .card:hover { border-color:var(--accent); }
-[data-theme="matrix"] h1::before { content:"> "; color:var(--accent); }
-[data-theme="matrix"] h1::after {
-  content:"_"; animation:blink 1.1s step-end infinite; color:var(--accent); }
-@keyframes blink { 50% { opacity:0; } }
-[data-theme="matrix"] nav a.active { background:var(--surface-3); color:var(--accent);
-  box-shadow:inset 0 0 0 1px var(--accent); }
-[data-theme="matrix"] .subnav { background:rgba(4,20,10,.9); }
-[data-theme="matrix"] .subnav a.active { color:var(--accent);
-  box-shadow:inset 0 0 0 1px var(--line); }
-[data-theme="matrix"] th { text-transform:uppercase; letter-spacing:.12em;
-  color:var(--accent); background:rgba(10,48,24,.6); }
-[data-theme="matrix"] a { text-decoration:underline dotted; }
-[data-theme="matrix"] .metric b { color:var(--accent);
-  text-shadow:0 0 12px rgba(34,255,136,.5); }
-[data-theme="matrix"] table, [data-theme="matrix"] pre.log {
-  border:1px solid var(--line); }
-[data-theme="matrix"] button { background:transparent; color:var(--accent);
-  border:1px solid var(--accent); box-shadow:none; text-transform:uppercase;
-  letter-spacing:.08em; font-size:13px; }
-[data-theme="matrix"] button:hover { background:var(--accent-soft);
-  box-shadow:0 0 14px var(--accent-soft); }
-[data-theme="matrix"] .badge { border-radius:2px; }
-/* Тонкая полоса развёртки — как на старом мониторе, но без мельтешения. */
-[data-theme="matrix"] main::after {
-  content:""; position:fixed; left:0; right:0; height:120px; z-index:2;
-  pointer-events:none; background:linear-gradient(180deg,
-    transparent, rgba(34,255,136,.05), transparent);
-  animation:sweep 7s linear infinite; }
-@keyframes sweep { from { top:-120px; } to { top:100%; } }
-
-/* ===== Реактор =========================================================== */
-[data-theme="ark"] {
-  --bg: #060d16; --surface: rgba(12,24,38,.86); --surface-2: rgba(18,34,52,.9);
-  --surface-3: rgba(24,44,66,.95);
-  --text: #dff2ff; --muted: #7fa6c4; --line: rgba(94,214,255,.22);
-  --link: #5ed6ff; --link-dim: #8fc6e6;
-  --accent: #37c8ff; --accent-2: #ffb648;
-  --ok: #4ce0b0; --warn: #ffb648; --bad: #ff6b7a;
-  --ok-soft: rgba(76,224,176,.14); --warn-soft: rgba(255,182,72,.14);
-  --bad-soft: rgba(255,107,122,.14); --accent-soft: rgba(55,200,255,.16);
-  --shadow: 0 0 0 1px rgba(55,200,255,.16), 0 10px 40px rgba(0,0,0,.5);
-  --shadow-sm: 0 0 0 1px rgba(55,200,255,.14);
-  --radius: 2px;
-  color-scheme: dark;
-}
-/* Сетка под интерфейсом: она даёт ощущение приборной панели и при этом
-   ничего не весит — два повторяющихся градиента. */
-[data-theme="ark"] body {
-  background-image:
-    linear-gradient(rgba(55,200,255,.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(55,200,255,.05) 1px, transparent 1px),
-    radial-gradient(circle at 50% -10%, rgba(55,200,255,.16), transparent 60%);
-  background-size: 44px 44px, 44px 44px, 100% 100%;
-}
-[data-theme="ark"] header { background:rgba(6,13,22,.9); backdrop-filter:blur(6px); }
-[data-theme="ark"] .card { backdrop-filter:blur(4px); border:1px solid var(--line);
-  position:relative; }
-/* Уголки-скобки: та самая деталь, из-за которой интерфейс читается
-   как приборный, а не как сайт. */
-[data-theme="ark"] .card::before, [data-theme="ark"] .card::after {
-  content:""; position:absolute; width:14px; height:14px; pointer-events:none;
-  border:1px solid var(--accent); opacity:.7; }
-[data-theme="ark"] .card::before { top:-1px; left:-1px;
-  border-right:none; border-bottom:none; }
-[data-theme="ark"] .card::after { bottom:-1px; right:-1px;
-  border-left:none; border-top:none; }
-[data-theme="ark"] .metric b { color:var(--accent);
-  text-shadow:0 0 18px rgba(55,200,255,.45); font-variant-numeric:tabular-nums;
-  font-family:"JetBrains Mono",Consolas,monospace; }
-/* Полоска под метрикой — «шкала прибора»: заполняется при появлении. */
-[data-theme="ark"] .metric::after { content:""; position:absolute; left:20px;
-  right:20px; bottom:12px; height:2px; background:var(--accent); opacity:.5;
-  transform-origin:left; animation:fill .8s ease-out both; }
-@keyframes fill { from { transform:scaleX(0); } to { transform:scaleX(1); } }
-[data-theme="ark"] h1 { text-transform:uppercase; letter-spacing:.08em;
-  font-size:19px; }
-[data-theme="ark"] h1::before { content:"// "; color:var(--accent); opacity:.7; }
-[data-theme="ark"] .card:hover { transform:translateY(-2px);
-  border-color:var(--accent); }
-[data-theme="ark"] th { color:var(--accent); letter-spacing:.1em; }
-[data-theme="ark"] nav a.active { background:transparent; color:var(--accent);
-  box-shadow:inset 0 0 0 1px var(--accent), 0 0 16px var(--accent-soft); }
-[data-theme="ark"] .subnav { background:rgba(6,13,22,.7); backdrop-filter:blur(6px); }
-[data-theme="ark"] .subnav a.active { color:var(--accent); background:transparent;
-  box-shadow:inset 0 0 0 1px var(--line); }
-[data-theme="ark"] button { background:linear-gradient(135deg,
-  rgba(55,200,255,.18), rgba(255,182,72,.14)); color:var(--text);
-  border:1px solid var(--accent); text-transform:uppercase; letter-spacing:.06em;
-  font-size:13px; }
-[data-theme="ark"] button.danger { border-color:var(--bad);
-  background:linear-gradient(135deg, rgba(255,107,122,.2), transparent); }
-[data-theme="ark"] .brand::before { animation:pulse 2.4s ease-in-out infinite; }
-@keyframes pulse {
-  0%,100% { box-shadow:0 0 0 4px var(--accent-soft); }
-  50% { box-shadow:0 0 0 9px rgba(55,200,255,.05); } }
-[data-theme="ark"] header::before {
-  background:linear-gradient(90deg,var(--accent),var(--accent-2),var(--accent));
-  background-size:200% 100%; animation:slide-x 6s linear infinite; }
-@keyframes slide-x { to { background-position:200% 0; } }
-
-/* ===== Общее для «живых» тем ============================================ */
-/* Карточки проявляются по очереди: на длинной странице это показывает
-   порядок чтения, а не просто украшает. */
-[data-theme="matrix"] .card, [data-theme="ark"] .card {
-  animation:rise .45s ease-out both; }
-[data-theme="matrix"] .card:nth-child(2), [data-theme="ark"] .card:nth-child(2) { animation-delay:.05s; }
-[data-theme="matrix"] .card:nth-child(3), [data-theme="ark"] .card:nth-child(3) { animation-delay:.1s; }
-[data-theme="matrix"] .card:nth-child(4), [data-theme="ark"] .card:nth-child(4) { animation-delay:.15s; }
-[data-theme="matrix"] .grid .card, [data-theme="ark"] .grid .card { animation-delay:.05s; }
-@keyframes rise { from { opacity:0; transform:translateY(10px); }
-                  to   { opacity:1; transform:none; } }
-[data-theme="matrix"] tr:hover td, [data-theme="ark"] tr:hover td {
-  box-shadow:inset 2px 0 0 var(--accent); }
-
-@media (prefers-reduced-motion: reduce) {
-  #rain { display:none; }
-  [data-theme="matrix"] main::after { display:none; }
-}
-"""
-
-# Тема выбирается до отрисовки, иначе страница мигает тёмной и лишь потом
-# становится светлой. Скрипт крошечный и стоит в head намеренно.
-THEME_SCRIPT = """
-(function () {
-  try {
-    var known = ['light', 'dark', 'matrix', 'ark'];
-    var saved = localStorage.getItem('radar-theme');
-    if (known.indexOf(saved) < 0) {
-      saved = window.matchMedia &&
-              window.matchMedia('(prefers-color-scheme: light)').matches
-              ? 'light' : 'dark';
-    }
-    document.documentElement.setAttribute('data-theme', saved);
-  } catch (e) { /* приватный режим: остаётся тема по умолчанию */ }
-})();
-"""
-
-THEME_TOGGLE = """
-(function () {
-  var button = document.getElementById('theme');
-  if (!button) { return; }
-  var root = document.documentElement;
-  var themes = [
-    { key: 'light',  icon: '\u2600', name: 'Светлая' },
-    { key: 'dark',   icon: '\u263e', name: 'Тёмная' },
-    { key: 'matrix', icon: '\u2593', name: 'Матрица' },
-    { key: 'ark',    icon: '\u25cf', name: 'Реактор' }
-  ];
-  function index() {
-    var now = root.getAttribute('data-theme');
-    for (var i = 0; i < themes.length; i++) {
-      if (themes[i].key === now) { return i; }
-    }
-    return 1;
-  }
-  function paint() {
-    var item = themes[index()];
-    button.textContent = item.icon;
-    button.title = 'Тема: ' + item.name + ' — нажмите, чтобы сменить';
-    document.dispatchEvent(new CustomEvent('radar-theme', { detail: item.key }));
-  }
-  paint();
-  button.addEventListener('click', function () {
-    var next = themes[(index() + 1) % themes.length].key;
-    root.setAttribute('data-theme', next);
-    try { localStorage.setItem('radar-theme', next); } catch (e) {}
-    paint();
-  });
-})();
-"""
-
-
-# Оживление интерфейса. Всё здесь необязательное: если скрипт не выполнится,
-# панель останется полностью рабочей — цифры просто не будут набегать,
-# а фон останется без дождя. Поэтому ни одна проверка прав, ни одна форма
-# на этот код не опирается.
-LIVE_SCRIPT = """
-(function () {
-  var root = document.documentElement;
-  var calm = window.matchMedia &&
-             window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  /* Счётчики: цифра набегает от нуля. Только там, где это действительно
-     число, — иначе «4.9.7» превратилось бы в мусор. */
-  function count() {
-    if (calm) { return; }
-    var nodes = document.querySelectorAll('.metric b');
-    for (var i = 0; i < nodes.length; i++) {
-      (function (node) {
-        var raw = (node.textContent || '').trim();
-        if (!/^[0-9\u00a0 ]+$/.test(raw)) { return; }
-        var target = parseInt(raw.replace(/[^0-9]/g, ''), 10);
-        if (!target || target > 1000000) { return; }
-        var started = null;
-        var grouped = /[\u00a0 ]/.test(raw);
-        function step(now) {
-          if (!started) { started = now; }
-          var part = Math.min(1, (now - started) / 700);
-          var value = Math.floor(target * (1 - Math.pow(1 - part, 3)));
-          node.textContent = grouped ? value.toLocaleString('ru-RU') : String(value);
-          if (part < 1) { requestAnimationFrame(step); }
-        }
-        node.textContent = '0';
-        requestAnimationFrame(step);
-      })(nodes[i]);
-    }
-  }
-
-  /* Дождь символов — только в теме «Матрица». Рисуется на canvas позади
-     содержимого: разметку не трогает и снимается вместе с темой. */
-  var canvas = null, timer = null, onResize = null;
-  function stopRain() {
-    if (timer) { cancelAnimationFrame(timer); timer = null; }
-    if (onResize) { window.removeEventListener('resize', onResize); onResize = null; }
-    if (canvas) { canvas.remove(); canvas = null; }
-  }
-  function startRain() {
-    if (calm || canvas) { return; }
-    canvas = document.createElement('canvas');
-    canvas.id = 'rain';
-    document.body.appendChild(canvas);
-    var context = canvas.getContext('2d');
-    if (!context) { stopRain(); return; }
-    var glyphs = '01\u0410\u0411\u0412\u0413\u0414ABCDEF<>[]{}/|=+*';
-    var columns = [], step = 16, last = 0;
-    onResize = function () {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
-      columns = [];
-      for (var x = 0; x < canvas.width / step; x++) {
-        columns.push(Math.random() * canvas.height);
-      }
-    };
-    onResize();
-    window.addEventListener('resize', onResize);
-    function frame(now) {
-      timer = requestAnimationFrame(frame);
-      if (now - last < 55) { return; }   /* ~18 кадров: дождь, а не мельтешение */
-      last = now;
-      context.fillStyle = 'rgba(0,0,0,.10)';
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.fillStyle = '#22ff88';
-      context.font = step + 'px monospace';
-      for (var i = 0; i < columns.length; i++) {
-        var glyph = glyphs.charAt(Math.floor(Math.random() * glyphs.length));
-        context.fillText(glyph, i * step, columns[i]);
-        columns[i] = (columns[i] > canvas.height && Math.random() > 0.975)
-          ? 0 : columns[i] + step;
-      }
-    }
-    timer = requestAnimationFrame(frame);
-  }
-
-  function sync(theme) {
-    if (theme === 'matrix') { startRain(); } else { stopRain(); }
-  }
-  document.addEventListener('radar-theme', function (event) { sync(event.detail); });
-  /* Вкладку убрали из виду — гасим анимацию: панель часто висит фоном,
-     и жечь батарею ради невидимого дождя незачем. */
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) { stopRain(); }
-    else { sync(root.getAttribute('data-theme')); }
-  });
-  sync(root.getAttribute('data-theme'));
-  count();
-})();
-"""
 
 
 # --------------------------------------------------------------------------
@@ -725,8 +100,8 @@ def _nav_groups(role: str) -> list[tuple[str, str, str, list[tuple[str, str, str
 
     groups: list[tuple[str, str, str, list[tuple[str, str, str]]]] = []
     if moderator:
-        groups.append(("/dashboard", "Обзор", "home", overview))
-    groups.append(("/profile", "Кабинет", "profile", []))
+        groups.append(("/dashboard", "Обзор · СВОДКА Щ.И.Т.", "home", overview))
+    groups.append(("/profile", "Кабинет · ДОСЬЕ АГЕНТА", "profile", []))
     if owner:
         # Подписка бота — управление людьми: рядом с их списком (5.9.2.1).
         groups.append(("/users", "Пользователи", "users",
@@ -768,7 +143,7 @@ _PARENT_PAGE: dict[str, tuple[str, str, str]] = {
     "backup": ("maintenance", "/maintenance", "Обслуживание"),
     "features": ("maintenance", "/maintenance", "Обслуживание"),
     "audit": ("maintenance", "/maintenance", "Обслуживание"),
-    "partners": ("maintenance", "/maintenance", "Обслуживание"),
+    "partners": ("maintenance", "/maintenance", "СОЮЗНИКИ Щ.И.Т."),
     # Удаление живёт там же, где остальное редкое и опасное, а не
     # в общем ряду разделов: в меню верхнего уровня кнопка «стереть
     # сервер» соседствовала бы с «Источниками».
@@ -808,10 +183,22 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
 
     allowed, reason = updater.ready()
     token = auth.csrf_token(session)
-    parts: list[str] = [_note("ok", ok), _note("bad", err)]
+    parts: list[str] = [
+        _note("ok", ok), _note("bad", err),
+        _clearance_banner(
+            session.role,
+            "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / "
+            "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
+        ),
+    ]
 
     parts.append(
         '<div class="card">'
+        '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
+        'ВЕТКА #6.0.4 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
+        'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
         "<p class=\"muted\">Обновление скачивает с GitHub <code>install.sh</code> "
         "последнего выпуска и выполняет его: снимок перед заменой, сборка "
@@ -822,7 +209,10 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     )
 
     if not allowed:
-        parts.append(f'<div class="card warn">{html.escape(reason)}</div>')
+        parts.append(f'<div class="card warn">{html.escape(reason)}</div> '
+                     '<p class="muted">◇ ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА ЗАБЛОКИРОВАН: '
+                     'КОНТРОЛЬ ВЕТОК (TVA) не подтвердил переход, '
+                     'КОД_17: ПОДТВЕРЖДЁН не получен.</p>')
         if not features.enabled("panel_update"):
             parts.append(
                 '<div class="card">'
@@ -863,6 +253,9 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     elif running:
         parts.append(
             '<div class="card busy"><b>Обновление идёт.</b> '
+            '<p class="muted">◇ АКТИВАЦИЯ H.Y.D.R.A. НА ХЕЛИКЕРЬЕРЕ: '
+            'переход ветки мультивселенной выполняется, КОНТРОЛЬ ВЕТОК (TVA) '
+            'ведёт журнал перехода.</p>'
             "<p class=\"muted\">Страница обновляется сама каждые пять секунд. "
             "На шаге пересборки панель ненадолго станет недоступна — "
             "это перезапускается сам контейнер бота. После возврата "
@@ -875,7 +268,9 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
             f'<input type="hidden" name="csrf" value="{html.escape(token)}">'
             '<button type="submit" class="danger">Обновить систему</button>'
             "</form>"
-            "<p class=\"muted\">Бот будет недоступен несколько минут: "
+            "<p class=\"muted\">ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ: "
+            "пересборка узлов и переход в новую ветку мультивселенной. "
+            "Бот будет недоступен несколько минут: "
             "на одноплатнике сборка образа занимает больше всего времени. "
             "Оповещения в это время не рассылаются.</p></div>"
         )
@@ -903,12 +298,23 @@ async def _chats_body(session, ok: str = "", err: str = "") -> str:
     from ..db import repo
 
     token = auth.csrf_token(session)
-    parts: list[str] = [_note("ok", ok), _note("bad", err)]
+    owner = roles.is_superadmin(session.role)
+    parts: list[str] = [
+        _note("ok", ok), _note("bad", err),
+        _clearance_banner(
+            session.role,
+            "КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ" if owner else "КАНАЛ СВЯЗИ ГРУПП Щ.И.Т.",
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · СЕКРЕТНЫЙ КАНАЛ / "
+            "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА · ПРЕВЬЮ СООБЩЕНИЯ В ГРУППЫ Щ.И.Т. "
+            "ДОСТУПНО ТОЛЬКО ПОСЛЕ КОД_17: ПОДТВЕРЖДЁН.",
+        ),
+    ]
 
     if not features.enabled("moderation"):
         parts.append(
             '<div class="card warn">Модерация выключена — бот в группах '
-            "ничего не делает.</div>"
+            "ничего не делает. ◇ КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ на паузе, "
+            "СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА.</div>"
             '<div class="card">'
             '<form method="post" action="/features/toggle">'
             f'<input type="hidden" name="csrf" value="{html.escape(token)}">'
@@ -924,8 +330,8 @@ async def _chats_body(session, ok: str = "", err: str = "") -> str:
     if not rows:
         parts.append(
             '<div class="card muted">Пока ни одной группы. Добавьте бота '
-            "в чат и дайте права администратора — чат появится здесь сам."
-            "</div>"
+            "в чат и дайте права администратора — чат появится здесь сам. "
+            "◇ КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ ожидает вызов на защищённый канал.</div>"
         )
         return "".join(parts)
 
@@ -936,8 +342,6 @@ async def _chats_body(session, ok: str = "", err: str = "") -> str:
         ok_link, value = await chatlink.link_for(row["chat_id"])
         if ok_link:
             links[row["chat_id"]] = value
-
-    owner = roles.is_superadmin(session.role)
 
     def _title(row: dict) -> str:
         """Название чата ссылкой, если до группы можно дойти."""
@@ -1009,7 +413,10 @@ async def _chats_body(session, ok: str = "", err: str = "") -> str:
         "находит сам, и нужна там, где автоматика не годится: закрытый "
         "чат со вступлением по заявке, ссылка с ограничением по времени "
         "или та, что владелец выдал отдельно. Пустое поле снимает "
-        "свою ссылку.</p></div>"
+        "свою ссылку.</p>"
+        '<p class="muted">◇ СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА: '
+        "приглашения выдаются только по протоколу Щ.И.Т., "
+        "контроль веток (TVA) ведёт журнал допусков.</p></div>"
     )
 
     if owner and features.enabled("chat_post"):
@@ -1018,8 +425,9 @@ async def _chats_body(session, ok: str = "", err: str = "") -> str:
         parts.append(
             '<div class="card muted"><h2>Объявление в группу</h2>'
             "<p>Возможность «Сообщения в группы от имени бота» выключена. "
-            "Включите её в разделе «Возможности», чтобы писать в группы "
-            "отсюда и из бота.</p></div>"
+            "Включите её в разделе «Возможности», чтобы "
+            "ПРОТОКОЛ ОПОВЕЩЕНИЯ Щ.И.Т. // ПРЕДПРОСМОТР стал доступен "
+            "и можно было писать в группы отсюда и из бота.</p></div>"
         )
     return "".join(parts)
 
@@ -1039,6 +447,8 @@ def _announce_form(token: str, rows: list[dict]) -> str:
     )
     return (
         '<div class="card"><h2>Объявление в группу</h2>'
+        '<p class="muted">◇ ПРЕВЬЮ СООБЩЕНИЯ В ГРУППЫ Щ.И.Т. · '
+        "КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ · СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<form method="post" action="/chats/announce">'
         f'<input type="hidden" name="csrf" value="{html.escape(token)}">'
         f'<label>Группа<select name="chat">{options}</select></label>'
@@ -1062,8 +472,12 @@ def _announce_preview(token: str, draft, err: str = "") -> str:
     body = chatpost.preview(draft).replace(chr(10), "<br>")
     return "".join([
         _note("bad", err),
-        '<div class="card"><h2>Проверьте объявление</h2>'
-        f'<div class="preview">{body}</div>'
+        '<div class="card"><h2>ПРОТОКОЛ ОПОВЕЩЕНИЯ Щ.И.Т. // ПРЕДПРОСМОТР</h2>'
+        '<p class="muted">◇ ПРЕВЬЮ СООБЩЕНИЯ В ГРУППЫ Щ.И.Т. · '
+        "КОД_17: ПОДТВЕРЖДЁН · КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ · "
+        "СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
+        f'<div class="preview">{body}</div>',
+        '<p class="muted">[ЗОЛА] ПРОВЕРКА КАНАЛА ПРОЙДЕНА</p>'
         '<form method="post" action="/chats/send">'
         f'<input type="hidden" name="csrf" value="{html.escape(token)}">'
         f'<input type="hidden" name="chat" value="{draft.chat_id}">'
@@ -1087,7 +501,14 @@ async def _cloud_body(session, ok: str = "", err: str = "") -> str:
     from .. import cloudstore, music, rclonerc
 
     token = auth.csrf_token(session)
-    parts: list[str] = [_note("ok", ok), _note("bad", err)]
+    parts = [_note("ok", ok), _note("bad", err)]
+    parts.append(
+        '<div class="card"><h2>ХЕЛИКЕРЬЕР: УЗЛЫ И РЕСУРСЫ</h2>'
+        + _dossier_tag("ОБЛАЧНЫЙ АРХИВ Г.И.Д.Р.А. — хранилища и резервные "
+                       "копии под личным контролем директората; доступ к ним "
+                       "не выдаётся оперативникам.")
+        + "</div>"
+    )
 
     # --- состояние: включено ли и отвечает ли хранилище боту ---
     if not features.enabled("music_cloud"):
@@ -1247,6 +668,12 @@ async def _rustdesk_body(session, ok: str = "", err: str = "") -> str:
     allowed, reason = rustdesk.ready()
     token = auth.csrf_token(session)
     parts: list[str] = [_note("ok", ok), _note("bad", err)]
+    parts.append(
+        '<div class="card"><h2>ХЕЛИКЕРЬЕР: УЗЛЫ И РЕСУРСЫ</h2>'
+        + _dossier_tag("Защищённый канал удалённого управления узлом Щ.И.Т. "
+                       "и сервером ретрансляции. Действует на hbbs и hbbr вместе.")
+        + "</div>"
+    )
 
     if not allowed:
         parts.append(f'<div class="card warn">{html.escape(reason)}</div>')
@@ -1341,10 +768,22 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
 
     allowed, reason = wipe.ready()
     token = auth.csrf_token(session)
-    parts: list[str] = [_note("ok", ok), _note("bad", err)]
+    parts: list[str] = [
+        _note("ok", ok), _note("bad", err),
+        _clearance_banner(
+            session.role,
+            "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
+            "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / КОНТРОЛЬ ВЕТОК (TVA)",
+        ),
+    ]
 
     parts.append(
         '<div class="card warn">'
+        '<p class="muted">◇ НЕОБРАТИМАЯ АССИМИЛЯЦИЯ ДАННЫХ · '
+        "АКТИВАЦИЯ H.Y.D.R.A. ЗАВЕРШЕНА: ВЕТКА ПОДЛЕЖИТ ПОЛНОЙ ДЕАКТИВАЦИИ. "
+        "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ ЗАПИСЫВАЕТ АКТ СПИСАНИЯ.</p>"
         "<p><b>Это удаление всей установки, а не очистка данных.</b></p>"
         "<p class=\"muted\">Будут удалены контейнеры и образ, каталог "
         "установки целиком — база, <code>.env</code> с ключами, резервные "
@@ -1355,7 +794,10 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
     )
 
     if not allowed:
-        parts.append(f'<div class="card warn">{html.escape(reason)}</div>')
+        parts.append(f'<div class="card warn">{html.escape(reason)}</div> '
+                     '<p class="muted">◇ ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ: '
+                     'КОД_17 не подтверждён, НЕОБРАТИМАЯ АССИМИЛЯЦИЯ ДАННЫХ '
+                     'не начата.</p>')
         if not features.enabled("panel_wipe"):
             parts.append(
                 '<div class="card">'
@@ -1438,7 +880,15 @@ def _maintenance_body() -> str:
         + "</div>"
         for href, name, about, extra in items
     )
-    return f'<div class="grid">{cards}</div>'
+    return (
+        _clearance_banner(
+            session.role,
+            "АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ",
+            "Директорат Щ.И.Т.: редкие операции и снимки этой ветки "
+            "Радара — копии, возможности и журнал действий.",
+        )
+        + f'<div class="grid">{cards}</div>'
+    )
 
 
 def _media_body() -> str:
@@ -1478,13 +928,15 @@ def _media_body() -> str:
 
     state = "включена" if features.enabled("music") else "выключена"
     return (
-        f'<div class="grid">'
+        '<div class="grid">'
         f'<div class="card metric"><b>{total_tracks}</b><span>треков всего</span></div>'
         f'<div class="card metric"><b>{html.escape(music.format_size(total_bytes))}</b>'
         f"<span>занято на диске</span></div>"
         f'<div class="card metric"><b>{html.escape(state)}</b>'
         f"<span>возможность «Музыка»</span></div></div>"
-        f"{table}"
+        + _dossier_tag("ХЕЛИКЕРЬЕР: УЗЛЫ И РЕСУРСЫ — расход памяти на борту "
+                       "по каждому агенту этой ветки Мультивселенной.")
+        + f"{table}"
         '<div class="card muted">Каждый слушает только то, что загрузил сам: '
         "общей библиотеки нет намеренно — раздача чужих фонограмм превратила бы "
         "бота в пиратский сервис.</div>"
@@ -1536,15 +988,16 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 <style>{THEME_STYLE}</style></head>
 <body>
 <header>
-  <span class="brand">Радар</span><span class="version">v{html.escape(config.VERSION)}</span>
+  <span class="brand">Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</span><span class="version">v{html.escape(config.VERSION)}</span>
   <nav>{nav}</nav>
   <span class="spacer"></span>
   <a class="site-link" href="/" target="_blank" rel="noopener">Сайт</a>
   <button id="theme" type="button" aria-label="Сменить тему">☀</button>
-  <span class="who">{html.escape(role)} · <a href="/logout">выйти</a></span>
+  <span class="who"><span class="badge ok">ДОПУСК: АГЕНТ</span> {html.escape(role)} · <a href="/logout">выйти</a></span>
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
+<footer class="panel-footer">ВАРИАНТ #6.0.4 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -1720,6 +1173,27 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
 
     token = auth.csrf_token(session)
     role = session.role
+    user_key = html.escape(str(getattr(session, "user_key", "") or ""))
+    role_title = html.escape(roles.title(role))
+    # Проверка Г.И.Д.Р.А. — по реальным данным профиля: наличие активной
+    # подписки и подозрительный сигнал из query-параметров не выдумываем.
+    # «Подозрительный сигнал» показываем, только если в сообщении об ошибке
+    # явно зафиксирован флаг проверки источника.
+    hydra_flag = "гидра" in failed.lower() or "hydra" in failed.lower()
+    hydra_verdict = ("ПОДОЗРИТЕЛЬНЫЙ СИГНАЛ" if hydra_flag
+                     else "ИСТОЧНИК ЧИСТ")
+    hydra_class = "bad" if hydra_flag else "ok"
+
+    dossier = (
+        '<div class="card">'
+        '<h3>ДОСЬЕ АГЕНТА <span class="badge ok">ДОПУСК: АГЕНТ</span></h3>'
+        f'<p class="muted shi-note">КОД ДОСТУПА Щ.И.Т. {user_key} · '
+        f'УРОВЕНЬ ДОПУСКА: {role_title}</p>'
+        '<p class="muted">ХЕЛИКЕРЬЕР: НА СВЯЗИ · КВАДЖЕТ-КАНАЛ · '
+        'ПРОТОКОЛ НАБЛЮДЕНИЯ АКТИВЕН</p>'
+        f'<p><span class="badge {hydra_class}">ПРОВЕРКА Г.И.Д.Р.А.: {hydra_verdict}</span></p>'
+        '</div>'
+    )
 
     # --- подписка ---
     status = html.escape(subscription.describe(user, role))
@@ -1784,15 +1258,18 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         suggest_form = '<p class="muted">Приём предложений сейчас закрыт.</p>'
 
     return (
-        _note("ok", message)
+        dossier
+        + _note("ok", message)
         + _note("bad", failed)
-        + '<div class="card"><h3>💳 Подписка</h3>'
+        + '<div class="card"><h3>💳 Подписка · ПОВЫШЕНИЕ УРОВНЯ ДОПУСКА</h3>'
         f'<p>{status}</p>{sub_extra}</div>'
-        + '<div class="card"><h3>Оплата</h3>'
-        '<p class="muted">Подписка одна: открывает новостные подборки и '
-        'загрузку видео без дневного предела. Оплата — звёздами Telegram.</p>'
+        + '<div class="card"><h3>Оплата · ПРОЕКТ ИНСАЙТ</h3>'
+        '<p class="muted">Подписка одна: открывает все тематики новостных '
+        'подборок и полную версию крупного видео ссылкой. Загрузка видео '
+        'без дневного предела доступна всем. Оплата — звёздами Telegram. '
+        'ДОСТУП К АРХИВУ ВЕТОК открывается вместе с подпиской.</p>'
         f'<table><tr><th>Срок</th><th>Цена</th></tr>{plans_rows}</table>{manual}</div>'
-        + '<div class="card"><h3>📍 Мои локации</h3>'
+        + '<div class="card"><h3>📍 Мои локации · КАРТА ЛОКАЦИЙ / СЕКТОРЫ НАБЛЮДЕНИЯ</h3>'
         f'<table>{loc_rows}</table>'
         '<form class="inline" method="post" action="/profile/loc/add">'
         f'<input type="hidden" name="csrf" value="{token}">'
@@ -1802,14 +1279,17 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         '<p class="muted">Добавление по адресу: бот найдёт координаты '
         'и привяжет оповещения.</p></div>'
         + music_card
-        + '<div class="card"><h3>📢 Предложить источник</h3>'
+        + '<div class="card"><h3>📢 Предложить источник · ПАРТНЁРСКИЙ КАНАЛ</h3>'
         '<p class="muted">Подойдут каналы про город, ЖКХ, новости и тематические '
-        'каналы. Попадут в очередь модерации.</p>'
+        'каналы. Попадут в очередь модерации. Канал проверяется по протоколу '
+        'Г.И.Д.Р.А. перед подключением к КВАДЖЕТ-КАНАЛу.</p>'
         f'{suggest_form}</div>'
-        + '<div class="card"><h3>Поддержка</h3>'
+        + '<div class="card"><h3>Поддержка · КАНАЛ СВЯЗИ С Щ.И.Т.</h3>'
         '<p><a class="btn ghost" href="https://t.me/SecretHeroSupport" '
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
-        '<p class="muted">По вопросам оплаты, локаций и источников.</p></div>'
+        '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
+        'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
+        'ваш вариант Мультивселенной #6.0.4.</p></div>'
     )
 
 
@@ -1950,6 +1430,12 @@ def _users_body(session, message: str = "", failed: str = "") -> str:
 
     return (
         _note("ok", message) + _note("bad", failed)
+        + (_clearance_banner(
+            role,
+            "ДИРЕКТОРАТ Щ.И.Т." if roles.is_admin(role) else "ОТДЕЛ НАБЛЮДЕНИЯ Щ.И.Т.",
+            "Личные досье агентов и сводки по уровням допуска. "
+            "Серверный пояс и время погоды правятся здесь, когда человек не может сделать это сам.",
+        ))
         + '<div class="card"><table class="stack"><thead>'
         '<tr><th>Ключ</th><th>Роль</th>'
         f"<th>Локаций</th><th>Города</th><th>Время</th></tr></thead>"
@@ -1970,7 +1456,14 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
     from .. import appapi, shortener, vpn
 
     token = auth.csrf_token(session)
-    parts: list[str] = [_note("ok", message), _note("bad", failed)]
+    parts: list[str] = [
+        _note("ok", message), _note("bad", failed),
+        '<div class="card"><h3>ЗАЩИЩЁННЫЙ КАНАЛ Щ.И.Т. / ХЕЛИКЕРЬЕР-ТУННЕЛЬ</h3>'
+        '<p class="muted shi-note">ПРОТОКОЛ ШИФРОВАНИЯ · КВАДЖЕТ-КАНАЛ · '
+        'Проверка Г.И.Д.Р.А.: источник чист. Слоты, доступы и приложения '
+        'обслуживаются по протоколу наблюдения этой ветки Мультивселенной.</p>'
+        '</div>',
+    ]
 
     # --- возможности ---
     rows = []
@@ -2090,6 +1583,37 @@ def _note(kind: str, text: str) -> str:
     return f'<div class="note {css}">{html.escape(text)}</div>'
 
 
+# Атмосферные подписи Щ.И.Т. / Г.И.Д.Р.А. / Мультивселенной в админ-панели.
+# Иерархия допуска: модератор — «ОПЕРАТИВНИК Щ.И.Т.» (уровни 2–3),
+# администратор и выше — «АНАЛИТИК / ДИРЕКТОРАТ Щ.И.Т.» (уровни 4–6).
+# Это декор рядом с существующими заголовками: тексты кнопок, поля форм
+# и проверки прав не меняются.
+def _clearance_banner(role: str, heading: str, note: str) -> str:
+    """Ролевая шапка раздела: уровень допуска, designation и подпись."""
+    if roles.is_superadmin(role):
+        level = "УРОВЕНЬ ДОПУСКА 7 · СОВЕТ Щ.И.Т."
+        clearance = "АНАЛИТИК / ДИРЕКТОРАТ Щ.И.Т."
+    elif roles.is_admin(role):
+        level = "УРОВЕНЬ ДОПУСКА 4–6 · ДИРЕКТОРАТ Щ.И.Т."
+        clearance = "АНАЛИТИК / ДИРЕКТОРАТ Щ.И.Т."
+    else:
+        level = "УРОВЕНЬ ДОПУСКА 2–3 · ОПЕРАТИВНИК Щ.И.Т."
+        clearance = "ОПЕРАТИВНИК Щ.И.Т."
+    return (
+        '<div class="card">'
+        f'<h2>{html.escape(heading)}</h2>'
+        f'<p><span class="badge ok">{html.escape(clearance)}</span> '
+        f'<span class="muted">{html.escape(level)}</span></p>'
+        f'<p class="muted">{html.escape(note)}</p>'
+        "</div>"
+    )
+
+
+def _dossier_tag(text: str) -> str:
+    """Небольшая атмосферная приписка внутри карточки раздела."""
+    return f'<p class="muted">◇ {html.escape(text)}</p>'
+
+
 def _sources_body(session, message: str = "", failed: str = "") -> str:
     """Источники: список с удалением и форма добавления.
 
@@ -2147,6 +1671,12 @@ def _sources_body(session, message: str = "", failed: str = "") -> str:
     return (
         _note("ok", message)
         + _note("bad", failed)
+        + _clearance_banner(
+            session.role,
+            "ДОСЬЕ ИСТОЧНИКОВ",
+            "ПРОТОКОЛ Г.И.Д.Р.А.: ПРОВЕРКА СИГНАЛОВ перед допуском в сводку. "
+            "Очередь предложений разбирается в боте оперативником.",
+        )
         + card(se.TELEGRAM, "Telegram-каналы",
                "@channel, ссылка t.me или несколько через запятую")
         + card(se.RSS, "RSS-ленты", "https://example.ru/rss")
@@ -2348,7 +1878,10 @@ async def _links_body(session, message: str = "", failed: str = "") -> str:
         '<button class="ghost danger" type="submit">удалить все</button>'
         "</form></div>"
     )
-    return _note("ok", message) + _note("bad", failed) + table + clear_all
+    return _note("ok", message) + _note("bad", failed) + table + clear_all + (
+        _dossier_tag("СИГНАЛЫ МУЛЬТИВСЕЛЕННОЙ (ветки) — каждая ссылка ведёт "
+                     "в свою версию событий; обрыв старой ветки не меняет остальные.")
+    )
 
 
 async def _models_section(session) -> str:
@@ -2484,7 +2017,14 @@ async def _agents_body(session, message: str = "", failed: str = "") -> str:
         "только здесь. Ключ показывается маской и не отдаётся наружу, "
         "как и остальные ключи.</span></div>"
     )
-    return (_note("ok", message) + _note("bad", failed) + head
+    return (_note("ok", message) + _note("bad", failed)
+            + _clearance_banner(
+                session.role,
+                "АГЕНТЫ И КЛЮЧИ ДОСТУПА",
+                "ДОСЬЕ АГЕНТОВ Щ.И.Т.: свои модели, шлюзы и ключи. "
+                "Первые слоты доступны в боте, остальные — только директорату.",
+            )
+            + head
             + "".join(form(item) for item in items) + form(None) + picked)
 
 
@@ -2600,7 +2140,12 @@ def _keys_body(session, message: str = "", failed: str = "") -> str:
         "ко всем ключам сразу. Полное значение видно только в файле "
         "<code>.env</code> на сервере.</span></div>"
     )
-    return _note("ok", message) + _note("bad", failed) + warning + "".join(cards)
+    return _note("ok", message) + _note("bad", failed) + warning + (
+        '<div class="card"><h2>АГЕНТЫ И КЛЮЧИ ДОСТУПА</h2>'
+        + _dossier_tag("ДИРЕКТОРАТ Щ.И.Т.: шифры доступа к узлам Хеликерьера "
+                       "и каналам Щ.И.Т. Ключи не покидают сервер.")
+        + "</div>"
+    ) + "".join(cards)
 
 
 
@@ -2760,6 +2305,10 @@ async def _partners_body(session, message: str = "", failed: str = "") -> str:
              "чтобы добавить новый.</div>")
 
     return (_note("ok", message) + _note("bad", failed)
+            + '<div class="card"><h3>СОЮЗНИКИ Щ.И.Т. · ПАРТНЁРСКИЙ КАНАЛ</h3>'
+            '<p class="muted shi-note">ПРОТОКОЛ ШИФРОВАНИЯ · '
+            'каналы союзников проходят проверку Г.И.Д.Р.А. перед допуском '
+            'в сводку этой ветки Мультивселенной.</p></div>'
             + table + forms + add + limit)
 
 
@@ -2772,7 +2321,14 @@ async def _events_body() -> str:
         return f'<div class="card bad">История недоступна: {html.escape(str(exc))}</div>'
 
     return (
-        '<div class="grid">'
+        _note("ok", message) + _note("bad", failed)
+        + _clearance_banner(
+            session.role,
+            "ЖУРНАЛ СОБЫТИЙ // КВАДЖЕТ",
+            "Сводка за неделю по адресам и доставкам: показания Кваджета "
+            "в ветке Мультивселенной этого сервера.",
+        )
+        + '<div class="grid">'
         f'<div class="card metric"><b>{stats["events"]}</b>'
         "<span>событий за неделю</span></div>"
         f'<div class="card metric"><b>{stats["deliveries"]}</b>'
@@ -2824,7 +2380,13 @@ async def _support_list_body(session) -> str:
             "</tr>"
         )
     return (
-        '<div class="card"><table>'
+        _clearance_banner(
+            session.role,
+            "ДЕЛА / ТИКЕТЫ ОПЕРАТИВНИКА",
+            "Отдел Щ.И.Т. по работе с обращениями: протокол Г.И.Д.Р.А. — "
+            "проверка сигналов, приоритеты и ответы заявителям.",
+        )
+        + '<div class="card"><table>'
         "<tr><th>№</th><th>Тема</th><th>Статус</th><th>Приоритет</th>"
         "<th>Обновлён</th></tr>"
         + "".join(rows)
@@ -2919,7 +2481,15 @@ async def _support_detail_body(session, reference: str, message: str = "",
         )
 
     return (
-        '<p><a href="/support-tickets">← К списку</a></p>'
+        _clearance_banner(
+            session.role,
+            "ДЕЛО ОПЕРАТИВНИКА № "
+            + html.escape(str(ticket.get("number") or tid)),
+            "Отдел Щ.И.Т.: переписка по обращению и протокол Г.И.Д.Р.А. "
+            "по проверке сигнала. Флаг подозрительного контента выставляется "
+            "приоритетом и ответом оперативника.",
+        )
+        + '<p><a href="/support-tickets">← К списку</a></p>'
         + header + notice + error
         + '<div class="card"><h3>Переписка</h3>'
         + ("".join(messages) if messages else '<p class="muted">Сообщений нет.</p>')
@@ -2979,8 +2549,19 @@ def _features_body(session, message: str = "", failed: str = "") -> str:
         '<div class="card muted">Переключение доступно '
         "суперадминистратору.</div>"
     )
-    return (_note("ok", message) + _note("bad", failed)
-            + f'<div class="card"><table>{"".join(rows)}</table></div>' + note)
+    parts = [
+        _note("ok", message),
+        _note("bad", failed),
+        _clearance_banner(
+            session.role,
+            "ПРОЕКТ: ИНСАЙТ — УПРАВЛЕНИЕ ВОЗМОЖНОСТЯМИ",
+            "Директорат Щ.И.Т. регистрирует флаги и протоколы: что включено "
+            "в этой ветке Мультивселенной, а что остаётся в архиве.",
+        ),
+        f'<div class="card"><table>{"".join(rows)}</table></div>',
+        note,
+    ]
+    return "".join(parts)
 
 
 def _audit_body() -> str:
@@ -2994,7 +2575,15 @@ def _audit_body() -> str:
         for item in audit.recent(120)
     )
     return (
-        '<div class="card"><table><tr><th>Время</th><th>Кто</th>'
+        '<div class="card">'
+        '<h2>ЦЕНТР АУДИТА Г.И.Д.Р.А.</h2>'
+        '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
+        "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
+        "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
+        "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
+        '<table><tr><th>Время</th><th>Кто</th>'
         f"<th>Действие</th><th>Подробности</th></tr>"
         f"{rows or '<tr><td colspan=4 class=muted>записей нет</td></tr>'}</table></div>"
     )
@@ -3007,7 +2596,6 @@ def _audit_body() -> str:
 async def create_app() -> Any:
     """Собирает приложение. Импорт aiohttp внутри — панель необязательна."""
     from aiohttp import web
-
     from . import audit
 
     application = web.Application()
@@ -3063,6 +2651,7 @@ async def create_app() -> Any:
                 bot_username["value"], request.query.get("error", ""), public
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     def _redirect_for_role(role: str) -> str:
@@ -3150,26 +2739,32 @@ async def create_app() -> Any:
 
     async def landing_page(request):
         """Public landing page with Hero, Features, TG Login Widget, etc."""
-        from .. import shortener
+        from .. import secrets as secrets_module
 
-        public = shortener.base_url()
+        public = (secrets_module.get("WEB_PUBLIC_URL") or "").strip().rstrip("/")
         if not public:
-            host = request.headers.get("Host", "")
-            if host and not host.replace(".", "").replace(":", "").isdigit():
-                scheme = request.headers.get("X-Forwarded-Proto", "https")
-                public = f"{scheme}://{host}"
+            # Host из запроса подставлять нельзя: заголовок клиентский,
+            # он позволяет подменить адрес авторизации Telegram Login Widget
+            # и увести пользователя на чужой домен.
+            public = ""
 
         content = await landing.load_content()
         html_content = landing.render_landing_page(bot_username["value"], public, content)
-        return web.Response(text=html_content, content_type="text/html")
+        return web.Response(text=html_content, content_type="text/html",
+            headers=_security_headers()
+        )
 
     async def privacy_page(request):
         """Собственная политика «Радара» в статичном HTML для Platega."""
-        return web.Response(text=public_pages.render_privacy_page(), content_type="text/html")
+        return web.Response(text=public_pages.render_privacy_page(), content_type="text/html",
+            headers=_security_headers()
+        )
 
     async def terms_page(request):
         """Собственное соглашение «Радара» в статичном HTML для Platega."""
-        return web.Response(text=public_pages.render_terms_page(), content_type="text/html")
+        return web.Response(text=public_pages.render_terms_page(), content_type="text/html",
+            headers=_security_headers()
+        )
 
     async def support_page(request):
         """Support page — SPA-оболочка лендинга (React Router)."""
@@ -3189,9 +2784,19 @@ async def create_app() -> Any:
 
     @guard
     async def overview(_request, session):
+        role_title = roles.title(session.role)
+        shield_banner = (
+            '<div class="card">'
+            '<h3>СВОДКА Щ.И.Т. <span class="badge ok">ПРОТОКОЛ НАБЛЮДЕНИЯ АКТИВЕН</span></h3>'
+            '<p class="muted shi-note">ХЕЛИКЕРЬЕР: НА СВЯЗИ · КВАДЖЕТ-КАНАЛ · '
+            f'УРОВЕНЬ ДОПУСКА: {html.escape(role_title)}</p>'
+            '</div>'
+        )
         return web.Response(
-            text=_layout("Обзор", _overview_body(), "home", roles.title(session.role), session.role),
+            text=_layout("Обзор", shield_banner + _overview_body(),
+                         "home", role_title, session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     # Личный кабинет доступен обычному пользователю (роль «user»), а не
@@ -3199,12 +2804,13 @@ async def create_app() -> Any:
     async def profile_page(request, session):
         user = storage.get_user(session.user_key) or {}
         return web.Response(
-            text=_layout("Личный кабинет",
+            text=_layout("Личный кабинет · ДОСЬЕ АГЕНТА",
                          _profile_body(user, session,
                                        request.query.get("ok", ""),
                                        request.query.get("err", "")),
                          "profile", roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def profile_loc_add(request):
@@ -3237,7 +2843,7 @@ async def create_app() -> Any:
         user["locs"].append(location)
         await storage.save(session.user_key)
         audit.record(session.user_key, "локация добавлена", pick["name"])
-        raise web.HTTPFound("/profile?ok=" + quote(f"Локация добавлена: {pick['name']}"))
+        raise web.HTTPFound("/profile?ok=" + quote("КВАДЖЕТ-КАНАЛ: локация добавлена: " + pick['name']))
 
     async def profile_loc_remove(request):
         session, data = await _guarded_form(request, "user")
@@ -3245,7 +2851,7 @@ async def create_app() -> Any:
         if storage.remove_location(session.user_key, loc_id):
             await storage.save(session.user_key)
             audit.record(session.user_key, "локация удалена", loc_id)
-            raise web.HTTPFound("/profile?ok=" + quote("Локация удалена"))
+            raise web.HTTPFound("/profile?ok=" + quote("КАРТА ЛОКАЦИЙ: локация удалена"))
         raise web.HTTPFound("/profile?err=" + quote("Локация не найдена"))
 
     async def profile_suggest(request):
@@ -3263,7 +2869,8 @@ async def create_app() -> Any:
         storage.pending().append(channel)
         await storage.save()
         audit.record(session.user_key, "предложен источник", channel)
-        raise web.HTTPFound("/profile?ok=" + quote(f"Канал @{channel} отправлен модераторам"))
+        raise web.HTTPFound("/profile?ok=" + quote(
+            "ПРОВЕРКА Г.И.Д.Р.А.: ИСТОЧНИК ЧИСТ. Канал @" + channel + " отправлен модераторам"))
 
     async def profile_trial(request):
         """Пробный период подписки из личного кабинета."""
@@ -3277,18 +2884,26 @@ async def create_app() -> Any:
         await storage.save(session.user_key)
         audit.record(session.user_key, "пробный период начат", "")
         raise web.HTTPFound("/profile?ok=" + quote(
-            f"Пробный период на {subscription.TRIAL_DAYS} дней включён"))
+            f"АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — пробный период на "
+            f"{subscription.TRIAL_DAYS} дней включён"))
 
     @guard
     async def users_page(request, session):
+        banner = _clearance_banner(
+            session.role,
+            "ДИРЕКТОРАТ Щ.И.Т." if roles.is_admin(session.role)
+            else "ОТДЕЛ НАБЛЮДЕНИЯ Щ.И.Т.",
+            "Личные досье и уровни допуска агентов.",
+        )
         return web.Response(
             text=_layout("Пользователи",
-                         _users_body(session,
-                                     request.query.get("ok", ""),
-                                     request.query.get("err", "")),
+                         banner + _users_body(session,
+                                              request.query.get("ok", ""),
+                                              request.query.get("err", "")),
                          "users",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     @guard
@@ -3296,12 +2911,17 @@ async def create_app() -> Any:
         return web.Response(
             text=_layout(
                 "Источники",
-                _sources_body(session,
-                              request.query.get("ok", ""),
-                              request.query.get("err", "")),
+                _clearance_banner(
+                    session.role,
+                    "ДОСЬЕ ИСТОЧНИКОВ",
+                    "ПРОТОКОЛ Г.И.Д.Р.А.: ПРОВЕРКА СИГНАЛОВ и ведение реестра.",
+                ) + _sources_body(session,
+                                  request.query.get("ok", ""),
+                                  request.query.get("err", "")),
                 "sources", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     @owner_only
@@ -3309,12 +2929,17 @@ async def create_app() -> Any:
         return web.Response(
             text=_layout(
                 "Ключи",
-                _keys_body(session,
-                           request.query.get("ok", ""),
-                           request.query.get("err", "")),
+                _clearance_banner(
+                    session.role,
+                    "АГЕНТЫ И КЛЮЧИ ДОСТУПА",
+                    "ДОСЬЕ АГЕНТОВ Щ.И.Т.: шифры узлов и сервисов, только запись.",
+                ) + _keys_body(session,
+                               request.query.get("ok", ""),
+                               request.query.get("err", "")),
                 "keys", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     @owner_only
@@ -3328,6 +2953,7 @@ async def create_app() -> Any:
                 "files", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def files_remove(request):
@@ -3345,12 +2971,18 @@ async def create_app() -> Any:
         return web.Response(
             text=_layout(
                 "Ссылки",
-                await _links_body(session,
-                                  request.query.get("ok", ""),
-                                  request.query.get("err", "")),
+                _clearance_banner(
+                    session.role,
+                    "АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ",
+                    "СИГНАЛЫ МУЛЬТИВСЕЛЕННОЙ (ветки): сокращённые каналы "
+                    "и переходы по ним.",
+                ) + await _links_body(session,
+                                      request.query.get("ok", ""),
+                                      request.query.get("err", "")),
                 "links", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def links_remove(request):
@@ -3385,12 +3017,17 @@ async def create_app() -> Any:
         return web.Response(
             text=_layout(
                 "Агенты",
-                await _agents_body(session,
-                                   request.query.get("ok", ""),
-                                   request.query.get("err", "")),
+                _clearance_banner(
+                    session.role,
+                    "АГЕНТЫ И КЛЮЧИ ДОСТУПА",
+                    "Досье агентов Щ.И.Т. и встроенных провайдеров модели.",
+                ) + await _agents_body(session,
+                                       request.query.get("ok", ""),
+                                       request.query.get("err", "")),
                 "agents", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def agents_save(request):
@@ -3439,8 +3076,10 @@ async def create_app() -> Any:
         data = await request.post()
         if not auth.csrf_valid(session, data.get("csrf", "")):
             audit.record(session.user_key, "форма отклонена", request.path)
-            target = "/profile" if request.path.startswith("/profile/") else "/sources"
-            raise web.HTTPFound(target + "?err=Форма устарела, откройте страницу заново")
+            parent = _PARENT_PAGE.get(request.path.strip("/"))
+            target = parent[1] if parent else request.path
+            raise web.HTTPFound(target + "?err=Форма устарела, откройте страницу заново "
+                                "(СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7: КОД_17 не подтверждён)")
         return session, data
 
     async def sources_add(request):
@@ -3500,6 +3139,7 @@ async def create_app() -> Any:
         return web.FileResponse(
             drop.path,
             headers={
+                **_security_headers(csp=False),
                 # Имя из токена, а не из адреса: адрес человек может
                 # обрезать, а имя файла должно остаться узнаваемым.
                 "Content-Disposition":
@@ -3543,6 +3183,7 @@ async def create_app() -> Any:
         return web.Response(
             text=_layout("События", body, "events", roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     def support_guard(handler):
@@ -3561,23 +3202,41 @@ async def create_app() -> Any:
 
     @support_guard
     async def support_tickets_page(_request, session):
-        body = await _support_list_body(session)
+        body = (
+            _clearance_banner(
+                session.role,
+                "ДЕЛА / ТИКЕТЫ ОПЕРАТИВНИКА",
+                "Отдел Щ.И.Т.: очередь обращений и ПРОТОКОЛ Г.И.Д.Р.А.: ПРОВЕРКА СИГНАЛОВ.",
+            )
+            + await _support_list_body(session)
+        )
         return web.Response(
-            text=_layout("Поддержка", body, "support_tickets",
+            text=_layout("Поддержка · КАНАЛ СВЯЗИ С Щ.И.Т.", body, "support_tickets",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     @support_guard
     async def support_ticket_page(request, session):
         reference = request.match_info.get("ticket_id", "")
-        body = await _support_detail_body(
-            session, reference,
-            request.query.get("ok", ""), request.query.get("err", ""))
+        body = (
+            _clearance_banner(
+                session.role,
+                "ДЕЛО ОПЕРАТИВНИКА № " + html.escape(str(reference)),
+                "ОПЕРАТИВНИК НА ЛИНИИ · Отдел Щ.И.Т.: ответы, приоритеты "
+                "и закрытие дела по протоколу Г.И.Д.Р.А.",
+            )
+            + await _support_detail_body(
+                session, reference,
+                request.query.get("ok", ""), request.query.get("err", ""))
+        )
         return web.Response(
-            text=_layout("Тикет", body, "support_tickets",
+            text=_layout("ДЕЛО ОПЕРАТИВНИКА", body,
+                         "support_tickets",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def support_reply(request):
@@ -3617,9 +3276,10 @@ async def create_app() -> Any:
                                     request.query.get("ok", ""),
                                     request.query.get("err", ""))
         return web.Response(
-            text=_layout("Партнёры", body, "partners",
+            text=_layout("Партнёры · СОЮЗНИКИ Щ.И.Т.", body, "partners",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def partners_save(request):
@@ -3658,6 +3318,7 @@ async def create_app() -> Any:
             body=payload.encode("utf-8"),
             content_type="text/csv",
             headers={
+                **_security_headers(csp=False),
                 # slug приходит из адреса: кавычка в нём разорвала бы
                 # заголовок, поэтому оставляем только безопасные знаки.
                 "Content-Disposition":
@@ -3669,13 +3330,14 @@ async def create_app() -> Any:
     async def features_page(request, session):
         return web.Response(
             text=_layout(
-                "Возможности",
+                "ПРОЕКТ: ИНСАЙТ — УПРАВЛЕНИЕ ВОЗМОЖНОСТЯМИ",
                 _features_body(session,
                                request.query.get("ok", ""),
                                request.query.get("err", "")),
                 "features", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def features_toggle(request):
@@ -3760,20 +3422,29 @@ async def create_app() -> Any:
     @owner_only
     async def audit_page(_request, session):
         return web.Response(
-            text=_layout("Журнал действий", _audit_body(), "audit",
+            text=_layout("ЦЕНТР АУДИТА Г.И.Д.Р.А. // Журнал действий",
+                         _audit_body(), "audit",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     @owner_only
     async def backup_page(_request, session):
         from . import backup as backup_module
 
+        banner = _clearance_banner(
+            session.role,
+            "СКЛАД ДОСЬЕ (бэкапы)",
+            "АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ: снимки базы и настроек "
+            "этой ветки Радара под контролем директората.",
+        )
         return web.Response(
-            text=_layout("Резервные копии",
-                         backup_module.body(auth.csrf_token(session)), "backup",
+            text=_layout("СКЛАД ДОСЬЕ (бэкапы)",
+                         banner + backup_module.body(auth.csrf_token(session)), "backup",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def backup_create(request):
@@ -3799,22 +3470,25 @@ async def create_app() -> Any:
         if target is None:
             raise web.HTTPFound("/backup")
         audit.record(session.user_key, "скачана копия", name)
-        return web.FileResponse(target)
+        return web.FileResponse(target, headers=_security_headers(csp=False))
 
     @owner_only
     async def maintenance_page(_request, session):
         return web.Response(
-            text=_layout("Обслуживание", _maintenance_body(), "maintenance",
+            text=_layout("АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ",
+                         _maintenance_body(), "maintenance",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     @owner_only
     async def media_page(_request, session):
         return web.Response(
-            text=_layout("Плейлисты", _media_body(), "media",
+            text=_layout("ХЕЛИКЕРЬЕР: УЗЛЫ И РЕСУРСЫ · Плейлисты", _media_body(), "media",
                          roles.title(session.role), session.role),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     @owner_only
@@ -3824,7 +3498,7 @@ async def create_app() -> Any:
         busy = await updater.running()
         return web.Response(
             text=_layout(
-                "Обновление",
+                "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
                 _update_body(session, busy,
                              request.query.get("ok", ""),
                              request.query.get("err", "")),
@@ -3832,6 +3506,7 @@ async def create_app() -> Any:
                 refresh=5 if busy else 0,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def update_start(request):
@@ -3841,23 +3516,26 @@ async def create_app() -> Any:
         started, reason = await updater.start(f"панель:{session.user_key}")
         if not started:
             audit.record(session.user_key, "обновление не запущено", reason)
-            raise web.HTTPFound("/update?err=" + quote(reason))
+            raise web.HTTPFound("/update?err=" + quote(
+                reason + " · ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ОТКЛОНЁН"))
         audit.record(session.user_key, "запущено обновление системы",
                      config.VERSION)
         raise web.HTTPFound("/update?ok=" + quote(
-            "Обновление запущено — шаги ниже"))
+            "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА НАЧАТ — ПЕРЕХОД В НОВУЮ ВЕТКУ "
+            "МУЛЬТИВСЕЛЕННОЙ: КОД_17: ПОДТВЕРЖДЁН, шаги ниже"))
 
     @owner_only
     async def rustdesk_page(request, session):
         return web.Response(
             text=_layout(
-                "RustDesk",
+                "ХЕЛИКЕРЬЕР: УЗЛЫ И РЕСУРСЫ · RustDesk",
                 await _rustdesk_body(session,
                                      request.query.get("ok", ""),
                                      request.query.get("err", "")),
                 "rustdesk", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def rustdesk_action(request):
@@ -3876,13 +3554,15 @@ async def create_app() -> Any:
     async def chats_page(request, session):
         return web.Response(
             text=_layout(
-                "Чаты",
+                "КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ" if roles.is_superadmin(session.role)
+                else "КАНАЛ СВЯЗИ ГРУПП Щ.И.Т.",
                 await _chats_body(session,
                                   request.query.get("ok", ""),
                                   request.query.get("err", "")),
                 "chats", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def chats_toggle(request):
@@ -3892,30 +3572,32 @@ async def create_app() -> Any:
         try:
             chat_id = int(str(data.get("chat", "")))
         except ValueError:
-            raise web.HTTPFound("/chats?err=" + quote("Неизвестный чат"))
+            raise web.HTTPFound("/chats?err=" + quote("Неизвестный чат · СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА"))
 
         row = await repo.chat_get(chat_id)
         if row is None:
-            raise web.HTTPFound("/chats?err=" + quote("Чат не найден"))
+            raise web.HTTPFound("/chats?err=" + quote("Чат не найден · КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ — канал не зарегистрирован"))
         value = not row["enabled"]
         await repo.chat_save(chat_id, enabled=value)
         audit.record(session.user_key,
                      "модерация включена" if value else "модерация выключена",
                      str(chat_id))
         raise web.HTTPFound("/chats?ok=" + quote(
-            f"{chat_id}: модерация {'включена' if value else 'выключена'}"))
+            f"{chat_id}: модерация {'включена' if value else 'выключена'} · "
+            "СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА"))
 
     @owner_only
     async def vpn_page(request, session):
         return web.Response(
             text=_layout(
-                "VPN",
+                "VPN · ЗАЩИЩЁННЫЙ КАНАЛ Щ.И.Т. / ХЕЛИКЕРЬЕР-ТУННЕЛЬ",
                 await _vpn_body(session,
                                 request.query.get("ok", ""),
                                 request.query.get("err", "")),
                 "vpn", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def vpn_app_revoke(request):
@@ -3935,13 +3617,23 @@ async def create_app() -> Any:
 
         slot = request.query.get("slot", "")
         edit = int(slot) if slot.isdigit() else None
-        body = await adminpages.panels_body(
-            auth.csrf_token(session), request.query.get("ok", ""),
-            request.query.get("err", ""), edit)
+        body = (
+            _clearance_banner(
+                session.role,
+                "КАНАЛЫ Щ.И.Т. / VPN-ПАНЕЛИ",
+                "Директорат Щ.И.Т. держит узлы защищённых каналов: "
+                "слоты панелей и проверка связи с ними.",
+            )
+            + await adminpages.panels_body(
+                auth.csrf_token(session), request.query.get("ok", ""),
+                request.query.get("err", ""), edit)
+        )
         return web.Response(
-            text=_layout("Панели VPN", body, "vpn_panels",
+            text=_layout("КАНАЛЫ Щ.И.Т. / VPN-ПАНЕЛИ", body, "vpn_panels",
                          roles.title(session.role), session.role),
-            content_type="text/html")
+            content_type="text/html",
+            headers=_security_headers()
+        )
 
     async def vpn_panels_save(request):
         from .. import vpnslots
@@ -3983,13 +3675,22 @@ async def create_app() -> Any:
     async def vpn_access_page(request, session):
         from . import adminpages
 
-        body = await adminpages.access_body(
-            auth.csrf_token(session), request.query.get("ok", ""),
-            request.query.get("err", ""), request.query.get("uid", ""))
+        body = (
+            _clearance_banner(
+                session.role,
+                "КАНАЛЫ Щ.И.Т. / VPN-ПАНЕЛИ",
+                "Выдача и отзыв доступов по протоколу Щ.И.Т.: заявки, продление и заказы.",
+            )
+            + await adminpages.access_body(
+                auth.csrf_token(session), request.query.get("ok", ""),
+                request.query.get("err", ""), request.query.get("uid", ""))
+        )
         return web.Response(
-            text=_layout("Доступы и заказы VPN", body, "vpn_access",
+            text=_layout("КАНАЛЫ Щ.И.Т. / ДОСТУПЫ И ЗАКАЗЫ VPN", body, "vpn_access",
                          roles.title(session.role), session.role),
-            content_type="text/html")
+            content_type="text/html",
+            headers=_security_headers()
+        )
 
     async def vpn_access_act(request):
         from . import adminpages
@@ -4012,9 +3713,16 @@ async def create_app() -> Any:
             auth.csrf_token(session), request.query.get("ok", ""),
             request.query.get("err", ""), request.query.get("q", ""))
         return web.Response(
-            text=_layout("Подписка бота", body, "subscriptions",
+            text=_layout("Подписка бота · ПОВЫШЕНИЕ УРОВНЯ ДОПУСКА",
+                         '<div class="card"><h3>ПРОЕКТ ИНСАЙТ · ДОСТУП К АРХИВУ ВЕТОК</h3>'
+                         '<p class="muted shi-note">ПОВЫШЕНИЕ УРОВНЯ ДОПУСКА: '
+                         'тарифы и промокоды открывают доступ к архиву веток '
+                         'этой Мультивселенной · Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</p>'
+                         '</div>' + body, "subscriptions",
                          roles.title(session.role), session.role),
-            content_type="text/html")
+            content_type="text/html",
+            headers=_security_headers()
+        )
 
     async def subscriptions_act(request):
         from . import adminpages
@@ -4035,8 +3743,12 @@ async def create_app() -> Any:
         stored = await repo.get_meta(landing_content.META_KEY, {})
         body = sitepages.overview_body(stored, request.query.get("ok", ""),
                                        request.query.get("err", ""))
-        return web.Response(text=_layout("Сайт", body, "site", roles.title(session.role),
-                                         session.role), content_type="text/html")
+        return web.Response(
+            text=_layout("Сайт", body, "site", roles.title(session.role),
+                         session.role),
+            content_type="text/html",
+            headers=_security_headers(),
+        )
 
     @owner_only
     async def site_edit(request, session):
@@ -4048,10 +3760,13 @@ async def create_app() -> Any:
         content = await landing_content.load_content()
         body = sitepages.edit_body(page_key, auth.csrf_token(session), content[page_key],
                                    request.query.get("ok", ""), request.query.get("err", ""))
-        return web.Response(text=_layout("Сайт: " + landing_content.PAGES[page_key].title,
-                                         body, "site_" + page_key,
-                                         roles.title(session.role), session.role),
-                            content_type="text/html")
+        return web.Response(
+            text=_layout("Сайт: " + landing_content.PAGES[page_key].title,
+                         body, "site_" + page_key,
+                         roles.title(session.role), session.role),
+            content_type="text/html",
+            headers=_security_headers(),
+        )
 
     async def site_save(request):
         from . import landing_content, sitepages
@@ -4064,18 +3779,37 @@ async def create_app() -> Any:
         content = await landing_content.load_content()
         if data.get("reset") or request.query.get("reset"):
             content[page_key] = landing_content.default_content()[page_key]
+            action = "тексты сайта сброшены"
+            done = "Значения по умолчанию восстановлены"
         else:
-            values, problem = sitepages.apply_form(page_key, data, content[page_key])
-            if problem:
-                raise web.HTTPFound(target + "?err=" + quote(problem))
-            content[page_key].update(values)
+            target_field = str(data.get("reset_field") or request.query.get("reset_field") or "")
+            reset = sitepages._reset_target(page_key, target_field) if target_field else None
+            if reset is not None:
+                key, index = reset
+                defaults = landing_content.default_content()[page_key]
+                if index is None:
+                    if key not in defaults:
+                        raise web.HTTPFound(target + "?err=" + quote("Неизвестный блок"))
+                    content[page_key][key] = copy.deepcopy(defaults[key])
+                elif (key in defaults
+                      and isinstance(content[page_key].get(key), list)
+                      and 0 <= index < len(defaults[key])
+                      and index < len(content[page_key][key])):
+                    content[page_key][key][index] = copy.deepcopy(defaults[key][index])
+                else:
+                    raise web.HTTPFound(target + "?err=" + quote("Неизвестный блок"))
+                action = "блок текстов сайта сброшен"
+                done = "Блок восстановлен из значения по умолчанию"
+            else:
+                values, problem = sitepages.apply_form(page_key, data, content[page_key])
+                if problem:
+                    raise web.HTTPFound(target + "?err=" + quote(problem))
+                content[page_key].update(values)
+                action = "тексты сайта изменены"
+                done = "Сохранено — изменения уже видны на сайте"
         await landing_content.save_content(content)
-        audit.record(session.user_key,
-                     "тексты сайта сброшены" if data.get("reset") or request.query.get("reset")
-                     else "тексты сайта изменены", page_key)
-        raise web.HTTPFound(target + "?ok=" + quote(
-            "Значения по умолчанию восстановлены" if data.get("reset") or request.query.get("reset")
-            else "Сохранено — изменения уже видны на сайте"))
+        audit.record(session.user_key, action, page_key)
+        raise web.HTTPFound(target + "?ok=" + quote(done))
 
     def _settings_page(section):
         @owner_only
@@ -4089,7 +3823,9 @@ async def create_app() -> Any:
             return web.Response(
                 text=_layout(section.title, body, "settings_" + section.key,
                              roles.title(session.role), session.role),
-                content_type="text/html")
+                content_type="text/html",
+            headers=_security_headers()
+        )
         return page
 
     @owner_only
@@ -4101,8 +3837,11 @@ async def create_app() -> Any:
             auth.csrf_token(session), request.query.get("ok", ""),
             request.query.get("err", ""), dockerapi.available())
         return web.Response(
-            text=_layout("Настройки", body, "settings", roles.title(session.role), session.role),
-            content_type="text/html")
+            text=_layout("СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · Настройки",
+                         body, "settings", roles.title(session.role), session.role),
+            content_type="text/html",
+            headers=_security_headers()
+        )
 
     async def settings_restart(request):
         from .. import ops
@@ -4110,22 +3849,25 @@ async def create_app() -> Any:
         session, _data = await _guarded_form(request, "superadmin")
         result = await ops.restart_bot()
         if not result.ok:
-            raise web.HTTPFound("/settings?err=" + quote(result.message))
+            raise web.HTTPFound("/settings?err=" + quote(
+                result.message + " · ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА ОТКЛОНЁН"))
         audit.record(session.user_key, "перезапуск бота из панели", "")
         raise web.HTTPFound("/settings?ok=" + quote(
-            "Перезапуск начат — через полминуты обновите страницу"))
+            "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА НАЧАТ — КОД_17: ПОДТВЕРЖДЁН, "
+            "через полминуты обновите страницу"))
 
     @owner_only
     async def cloud_page(request, session):
         return web.Response(
             text=_layout(
-                "Облако",
+                "ОБЛАЧНЫЙ АРХИВ Г.И.Д.Р.А.",
                 await _cloud_body(session,
                                   request.query.get("ok", ""),
                                   request.query.get("err", "")),
                 "cloud", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def cloud_add(request):
@@ -4175,13 +3917,13 @@ async def create_app() -> Any:
         try:
             chat_id = int(str(data.get("chat", "")))
         except ValueError:
-            raise web.HTTPFound("/chats?err=" + quote("Неизвестный чат"))
+            raise web.HTTPFound("/chats?err=" + quote("Неизвестный чат · СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА"))
 
         link = str(data.get("link", "")).strip()
         if link and not chatlink.valid_invite(link):
             raise web.HTTPFound("/chats?err=" + quote(
                 "Это не похоже на ссылку Telegram — нужен адрес вида "
-                "https://t.me/…"))
+                "https://t.me/… (КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ)"))
 
         if not await repo.chat_set_invite(chat_id, link):
             raise web.HTTPFound("/chats?err=" + quote("Чат не найден"))
@@ -4195,8 +3937,10 @@ async def create_app() -> Any:
                      "задана ссылка чата" if link else "снята ссылка чата",
                      str(chat_id))
         raise web.HTTPFound("/chats?ok=" + quote(
-            "Ссылка сохранена" if link
-            else "Своя ссылка снята — бот снова ищет её сам"))
+            ("Ссылка сохранена" if link
+             else "Своя ссылка снята — бот снова ищет её сам")
+            + " · КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ, СЕКРЕТНЫЙ КАНАЛ / "
+              "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА"))
 
     # Подготовленные объявления ждут подтверждения. В памяти, а не в базе:
     # живут минуты и нужны только тому, кто их набрал.
@@ -4210,56 +3954,69 @@ async def create_app() -> Any:
         session, data = await _guarded_form(request, "superadmin")
         if not features.enabled("chat_post"):
             raise web.HTTPFound("/chats?err=" + quote(
-                "Возможность «Сообщения в группы» выключена"))
+                "Возможность «Сообщения в группы» выключена · "
+                "ПРОТОКОЛ ОПОВЕЩЕНИЯ Щ.И.Т. // ПРЕДПРОСМОТР недоступен"))
 
         try:
             chat_id = int(str(data.get("chat", "")))
         except ValueError:
-            raise web.HTTPFound("/chats?err=" + quote("Неизвестный чат"))
+            raise web.HTTPFound("/chats?err=" + quote("Неизвестный чат · СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА"))
 
         row = await repo.chat_get(chat_id)
         if row is None:
-            raise web.HTTPFound("/chats?err=" + quote("Чат не найден"))
+            raise web.HTTPFound("/chats?err=" + quote("Чат не найден · КВАДЖЕТ: ПРЯМАЯ ЛИНИЯ — канал не зарегистрирован"))
 
         text = str(data.get("text", ""))
         ok, reason = chatpost.validate(text)
         if not ok:
-            raise web.HTTPFound("/chats?err=" + quote(reason))
+            raise web.HTTPFound("/chats?err=" + quote(
+                reason + " · ПРОТОКОЛ ОПОВЕЩЕНИЯ Щ.И.Т. // ПРЕДПРОСМОТР"))
 
         draft = chatpost.Draft(
             chat_id=chat_id,
             title=row.get("title") or str(chat_id),
             text=text.strip(),
         )
-        _panel_drafts[session.user_key] = draft
+        # Истёкшие черновики не должны копить текст объявлений в памяти.
+        now = time.monotonic()
+        for key, old in list(_panel_drafts.items()):
+            if now - old[1] > 1800:
+                _panel_drafts.pop(key, None)
+        _panel_drafts[session.user_key] = (draft, now)
         return web.Response(
             text=_layout(
-                "Объявление",
+                "ПРОТОКОЛ ОПОВЕЩЕНИЯ Щ.И.Т. // ПРЕДПРОСМОТР",
                 _announce_preview(auth.csrf_token(session), draft),
                 "chats", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def chats_drop(request):
         session, _data = await _guarded_form(request, "superadmin")
         _panel_drafts.pop(session.user_key, None)
-        raise web.HTTPFound("/chats?ok=" + quote("Объявление отменено"))
+        raise web.HTTPFound("/chats?ok=" + quote(
+            "Объявление отменено · СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА"))
 
     async def chats_send(request):
         """Второй шаг: отправить подтверждённое объявление."""
         session, _data = await _guarded_form(request, "superadmin")
         if not features.enabled("chat_post"):
             raise web.HTTPFound("/chats?err=" + quote(
-                "Возможность «Сообщения в группы» выключена"))
+                "Возможность «Сообщения в группы» выключена · "
+                "ПРОТОКОЛ ОПОВЕЩЕНИЯ Щ.И.Т. // ПРЕДПРОСМОТР недоступен"))
 
-        draft = _panel_drafts.pop(session.user_key, None)
+        entry = _panel_drafts.pop(session.user_key, None)
+        draft = entry[0] if entry else None
         if draft is None:
             raise web.HTTPFound("/chats?err=" + quote(
-                "Объявление не найдено — наберите заново"))
+                "Объявление не найдено — наберите заново "
+                "(СЕКРЕТНЫЙ КАНАЛ / АССИМИЛЯЦИЯ ОТКЛЮЧЕНА)"))
         if draft.expired():
             raise web.HTTPFound("/chats?err=" + quote(
-                "Прошло слишком много времени — наберите заново"))
+                "Прошло слишком много времени — наберите заново "
+                "(ПРОТОКОЛ ОПОВЕЩЕНИЯ Щ.И.Т. // ПРЕДПРОСМОТР)"))
 
         from ..tg import bot
 
@@ -4272,24 +4029,25 @@ async def create_app() -> Any:
             raise web.HTTPFound("/chats?err=" + quote(
                 f"Не отправилось: {str(exc)[:120]}. Обычные причины — "
                 f"бота выгнали, сняли права или в группе запрещены "
-                f"сообщения от ботов."))
+                f"сообщения от ботов. [ЗОЛА] ПРОВЕРКА КАНАЛА НЕ ПРОЙДЕНА."))
 
         audit.record(session.user_key, "объявление отправлено",
                      f"{draft.chat_id} ({len(draft.text)} знаков)")
         raise web.HTTPFound("/chats?ok=" + quote(
-            f"Отправлено в «{draft.title}»"))
+            f"Отправлено в «{draft.title}» · [ЗОЛА] ПРОВЕРКА КАНАЛА ПРОЙДЕНА"))
 
     @owner_only
     async def wipe_page(request, session):
         return web.Response(
             text=_layout(
-                "Удаление",
+                "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
                 _wipe_body(session,
                            request.query.get("ok", ""),
                            request.query.get("err", "")),
                 "wipe", roles.title(session.role), session.role,
             ),
             content_type="text/html",
+            headers=_security_headers(),
         )
 
     async def wipe_start(request):
@@ -4299,21 +4057,24 @@ async def create_app() -> Any:
         if not wipe.confirmed(str(data.get("word", ""))):
             audit.record(session.user_key, "удаление не подтверждено", "")
             raise web.HTTPFound("/wipe?err=" + quote(
-                f"Нужно ввести слово {wipe.CONFIRM_WORD} — ничего не удалено"))
+                f"Нужно ввести слово {wipe.CONFIRM_WORD} — ничего не удалено "
+                "(ПРОТОКОЛ ЗИМНИЙ СОЛДАТ: КОД_17 не подтверждён)"))
 
         started, reason = await wipe.start(f"панель:{session.user_key}")
         if not started:
             audit.record(session.user_key, "удаление не запущено", reason)
-            raise web.HTTPFound("/wipe?err=" + quote(reason))
+            raise web.HTTPFound("/wipe?err=" + quote(
+                reason + " · ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ НЕ ЗАПУЩЕН"))
         audit.record(session.user_key, "ЗАПУЩЕНО УДАЛЕНИЕ СИСТЕМЫ",
                      config.VERSION)
         raise web.HTTPFound("/wipe?ok=" + quote(
-            "Удаление запущено — панель вот-вот перестанет отвечать"))
+            "НЕОБРАТИМАЯ АССИМИЛЯЦИЯ ДАННЫХ: деактивация ветки запущена — "
+            "панель вот-вот перестанет отвечать"))
 
     async def health(_request):
         # Версию отсюда убрали: маршрут открыт без входа, а точная версия
         # снаружи — это готовый ответ на вопрос «что здесь уязвимо».
-        return web.json_response({"status": "ok"})
+        return web.json_response({"status": "ok"}, headers=_security_headers())
 
     async def follow(request):
         """Переход по короткой ссылке.

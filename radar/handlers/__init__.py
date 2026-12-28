@@ -107,15 +107,19 @@ def setup(dp: Dispatcher) -> None:
     # Модерация — первой и только для групп: её сообщения не должны
     # доходить до разделов, рассчитанных на личную переписку.
     group.router.message.filter(F.chat.type.in_({"group", "supergroup"}))
+    group.router.callback_query.filter(F.chat.type.in_({"group", "supergroup"}))
     dp.include_router(group.router)
 
     # Всё остальное — только личный чат. Фильтр вешается здесь, одним
     # местом, а не двадцатью декораторами: иначе новый раздел рано или
     # поздно окажется без него и начнёт отвечать в группе. Ассистент
     # ловит ЛЮБОЙ текст, и цена такой утечки — ответы ИИ на чужой
-    # разговор и сожжённая квота.
+    # разговор и сожжённая квота. Callback'ы из групп тоже не должны
+    # попадать в приватные роутеры: AccessMiddleware не подставляет
+    # туда user/role, и обработчик упадёт на inject-зависимостях.
     for module in PRIVATE_ROUTERS:
         module.router.message.filter(F.chat.type == "private")
+        module.router.callback_query.filter(F.chat.type == "private")
         dp.include_router(module.router)
 
 

@@ -101,6 +101,12 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
         assignee = (data or {}).get("assignee") or {}
         if assignee.get("external_id"):
             targets.append(assignee["external_id"])
+        else:
+            # Пока никто не ответил, уведомляем дежурных операторов —
+            # иначе сообщение клиента остаётся невидимым без ручного /queue.
+            for moderator in await repo.moderators():
+                if moderator.external_id and moderator.external_id != sender.external_id:
+                    targets.append(moderator.external_id)
     text = html.escape(message.body or "")
     for target in targets:
         if message.kind == "attachment":

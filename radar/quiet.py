@@ -251,6 +251,22 @@ def release_items(user_key: str, user: dict[str, Any],
     return mine
 
 
+def expire(user_key: str, now: float | None = None) -> int:
+    """Убирает просроченные записи одного получателя. Возвращает число."""
+    global _dirty
+
+    moment = now if now is not None else time.time()
+    edge = moment - HOLD_TTL_HOURS * 3600
+    stale = [item for item in _held
+             if item.user_key == user_key and item.created < edge]
+    if not stale:
+        return 0
+    drop = {id(item) for item in stale}
+    _held[:] = [item for item in _held if id(item) not in drop]
+    _dirty = True
+    return len(stale)
+
+
 def release(user_key: str, user: dict[str, Any], now: datetime) -> list[str]:
     """Забирает придержанные сообщения, если тихие часы закончились."""
     return [item.text for item in release_items(user_key, user, now)]

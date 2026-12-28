@@ -317,11 +317,13 @@ async def ensure_schema() -> tuple[bool, int, bool]:
         added = await add_missing_columns()
         if added:
             log.info("Схема дополнена: новых столбцов %d", added)
+    # Пересоздание схемы оправдано только для SQLite: на PostgreSQL
+    # несовместимость первичных ключей не встречалась, а сбой
+    # add_missing_columns() — повод разобраться, а не удалять всю базу
+    # с историей, промокодами и чатами.
     except Exception:  # noqa: BLE001
-        log.warning("Добавить столбцы не удалось — пересоздам схему", exc_info=True)
-        await repair_schema()
-        _created, tables = await create_schema()
-        return created, tables, True
+        log.error("Добавить столбцы не удалось — схема не пересоздаётся", exc_info=True)
+        raise
 
     # Пересоздание — только когда несовместимы сами типы.
     compatible, reason = await check_schema_compatible()
@@ -329,6 +331,10 @@ async def ensure_schema() -> tuple[bool, int, bool]:
         return created, tables, False
 
     log.warning("Обнаружена несовместимая схема: %s", reason)
+    if not config.is_sqlite():
+        log.error("Автоматическое пересоздание схемы на PostgreSQL отключено: "
+                  "это привело бы к потере данных")
+        return created, tables, False
     await repair_schema()
     _created, tables = await create_schema()
     return created, tables, True

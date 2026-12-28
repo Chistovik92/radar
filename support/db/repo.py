@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from ..core import roles, sla
 from .engine import Database
@@ -21,10 +22,21 @@ from .models import Meta, Ticket, TicketMessage, User, utcnow
 NUMBER_RE = re.compile(r"^#?(\d{4})-(\d+)$")
 ACTIVE_PREFIX = "active_ticket:"
 FAQ_KEY = "faq"
+SPAM_KEY = "spam:"
+MAX_ACTIVE_TICKETS = 3
+SPAM_WINDOW_SECONDS = 5
+SPAM_MAX_MESSAGES = 5
 
 
 def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _utc_str(value: str) -> datetime:
+    try:
+        return _utc(datetime.fromisoformat(value))
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
 
 
 def ticket_number(ticket: Ticket) -> str:
@@ -45,6 +57,18 @@ def subject_from(text: str) -> str:
 
 class TicketClosed(RuntimeError):
     pass
+
+
+class UserBlocked(RuntimeError):
+    """Заблокированный пользователь не может работать с тикетами."""
+
+
+class ActiveLimitReached(RuntimeError):
+    """Достигнут лимит одновременно открытых обращений пользователя."""
+
+
+class SpamLimitReached(RuntimeError):
+    """Слишком частые сообщения: антиспам-защита."""
 
 
 class SupportRepository:
@@ -71,21 +95,53 @@ class SupportRepository:
                 user.username = (username or "")[:64]
                 if external_id == superadmin_id:
                     user.role = roles.SUPERADMIN
+                    user.blocked = False
             await active.flush()
             return user
+
+    async def set_blocked(self, actor_external_id: int, target_external_id: int,
+                          blocked: bool) -> bool:
+        """Блокировка/разблокировка пользователя (только для модератор+)."""
+        async with self.db.session() as active:
+            actor = await self._user(active, actor_external_id)
+            target = await self._user(active, target_external_id)
+            if (actor is None or target is None
+                    or not roles.is_moderator(actor.role)
+                    or target.role == roles.SUPERADMIN):
+                return False
+            target.blocked = bool(blocked)
+            return True
 
     async def get_user(self, external_id: int) -> User | None:
         async with self.db.session() as active:
             return await self._user(active, external_id)
 
+    async def active_count(self, user_id: int) -> int:
+        """Число незакрытых тикетов пользователя (для базового лимита)."""
+        async with self.db.session() as active:
+            return int((await active.scalar(
+                select(func.count(Ticket.id)).where(
+                    Ticket.author_id == user_id, Ticket.status != "closed"
+                )
+            )) or 0)
+
     async def create_ticket(self, author_external_id: int, subject: str = "", category: str = "",
                             group_id: int | None = None, thread_id: int | None = None,
-                            now: datetime | None = None) -> Ticket:
+                            now: datetime | None = None,
+                            max_active: int = MAX_ACTIVE_TICKETS) -> Ticket:
         created = now or utcnow()
         async with self.db.session() as active:
             author = await self._user(active, author_external_id)
             if author is None:
                 raise ValueError("Сначала зарегистрируйте пользователя")
+            if author.blocked:
+                raise UserBlocked("Пользователь заблокирован")
+            if not roles.is_moderator(author.role) and max_active > 0:
+                opened = await active.scalar(select(func.count(Ticket.id)).where(
+                    Ticket.author_id == author.id, Ticket.status != "closed"
+                ))
+                if (opened or 0) >= max_active:
+                    raise ActiveLimitReached("Достигнут лимит активных обращений")
             ticket = Ticket(
                 author_id=author.id,
                 subject=subject_from(subject),
@@ -123,7 +179,7 @@ class SupportRepository:
             year, ticket_id = parsed
         user = await self._user(active, actor_external_id)
         ticket = await active.get(Ticket, ticket_id)
-        if user is None or ticket is None or not self._can_read(user, ticket):
+        if user is None or user.blocked or ticket is None or not self._can_read(user, ticket):
             return None
         if year is not None and _utc(ticket.created_at).year != year:
             return None
@@ -146,7 +202,7 @@ class SupportRepository:
     async def active_ticket(self, actor_external_id: int) -> Ticket | None:
         async with self.db.session() as active:
             user = await self._user(active, actor_external_id)
-            if user is None:
+            if user is None or user.blocked:
                 return None
             meta = await active.get(Meta, ACTIVE_PREFIX + str(user.id))
             ticket_id = int((meta.value if meta else {}).get("id", 0) or 0)
@@ -161,7 +217,7 @@ class SupportRepository:
             ticket = await active.scalar(select(Ticket).where(
                 Ticket.group_id == group_id, Ticket.thread_id == thread_id
             ))
-            if user is None or ticket is None or not self._can_read(user, ticket):
+            if user is None or user.blocked or ticket is None or not self._can_read(user, ticket):
                 return None
             return ticket
 
@@ -169,7 +225,7 @@ class SupportRepository:
                            limit: int = 50) -> list[Ticket]:
         async with self.db.session() as active:
             user = await self._user(active, actor_external_id)
-            if user is None:
+            if user is None or user.blocked:
                 return []
             query = select(Ticket)
             if not roles.is_moderator(user.role):
@@ -195,6 +251,12 @@ class SupportRepository:
             if found is None:
                 return None
             sender, ticket = found
+            if sender.blocked:
+                raise UserBlocked("Пользователь заблокирован")
+            if not roles.is_moderator(sender.role) and not await self._allow_message(
+                active, sender.id, created
+            ):
+                raise SpamLimitReached("Слишком много сообщений подряд")
             if ticket.status == "closed":
                 raise TicketClosed(ticket_number(ticket))
             operator = roles.is_moderator(sender.role) and sender.id != ticket.author_id
@@ -224,6 +286,24 @@ class SupportRepository:
             active.add(message)
             await active.flush()
             return ticket, message
+
+    @staticmethod
+    async def _allow_message(active, user_id: int, created: datetime) -> bool:
+        """Простой антиспам: не больше SPAM_MAX_MESSAGES за SPAM_WINDOW_SECONDS."""
+        created = _utc(created)
+        key = SPAM_KEY + str(user_id)
+        meta = await active.get(Meta, key)
+        stamps = [item for item in (meta.value if meta else {}).get("at", []) if item]
+        recent = [item for item in stamps
+                  if 0 <= (created - _utc_str(item)).total_seconds() <= SPAM_WINDOW_SECONDS]
+        if len(recent) >= SPAM_MAX_MESSAGES:
+            return False
+        recent.append(created.isoformat())
+        if meta is None:
+            active.add(Meta(key=key, value={"at": recent[-SPAM_MAX_MESSAGES:]}))
+        else:
+            meta.value = {"at": recent[-SPAM_MAX_MESSAGES:]}
+        return True
 
     async def add_system_message(self, ticket_id: int, body: str,
                                  now: datetime | None = None) -> TicketMessage:
@@ -472,7 +552,7 @@ class SupportRepository:
     async def statistics(self, actor_external_id: int) -> dict[str, Any] | None:
         async with self.db.session() as active:
             actor = await self._user(active, actor_external_id)
-            if actor is None or not roles.is_moderator(actor.role):
+            if actor is None or actor.blocked or not roles.is_moderator(actor.role):
                 return None
             tickets = list((await active.scalars(select(Ticket))).all())
             users = list((await active.scalars(select(User))).all())
@@ -496,7 +576,7 @@ class SupportRepository:
                 _utc(ticket.sla_due_at), ticket.status,
                 _utc(ticket.first_response_at) if ticket.first_response_at else None, current
             ) for ticket in tickets)
-            return {
+            report: dict[str, Any] = {
                 "total": len(tickets),
                 "statuses": {status: sum(ticket.status == status for ticket in tickets)
                              for status in ("open", "answered", "closed")},
@@ -505,6 +585,67 @@ class SupportRepository:
                 "by_operator": by_operator, "by_category": by_category,
                 "sla_responded": len(responded), "sla_on_time": on_time, "sla_overdue_open": overdue,
             }
+            report["sla_report"] = self._build_sla_report(tickets, by_id, current)
+            return report
+
+    def _build_sla_report(self, tickets: list[Ticket], by_id: dict[int, User],
+                          current: datetime) -> dict[str, Any]:
+        """Детальный отчёт по SLA: просроченные, разбивка по операторам и категориям."""
+        overdue_rows: list[dict[str, Any]] = []
+        by_operator: dict[str, dict[str, int]] = {}
+        by_category: dict[str, dict[str, int]] = {}
+        for ticket in tickets:
+            responded = ticket.first_response_at is not None
+            on_time = responded and _utc(ticket.first_response_at) <= _utc(ticket.sla_due_at)
+            is_overdue = sla.is_overdue(
+                _utc(ticket.sla_due_at), ticket.status,
+                _utc(ticket.first_response_at) if ticket.first_response_at else None, current,
+            )
+            operator = self._user_dict(by_id.get(ticket.assignee_id)) if ticket.assignee_id else None
+            op_name = (operator or {}).get("username") or str((operator or {}).get("external_id", "не назначен"))
+            category = ticket.category or "прочее"
+            op_bucket = by_operator.setdefault(op_name, {"total": 0, "on_time": 0, "overdue": 0})
+            cat_bucket = by_category.setdefault(category, {"total": 0, "on_time": 0, "overdue": 0})
+            op_bucket["total"] += 1
+            cat_bucket["total"] += 1
+            if on_time:
+                op_bucket["on_time"] += 1
+                cat_bucket["on_time"] += 1
+            if is_overdue:
+                op_bucket["overdue"] += 1
+                cat_bucket["overdue"] += 1
+                overdue_rows.append({
+                    "number": ticket_number(ticket), "subject": ticket.subject,
+                    "category": category, "operator": op_name,
+                    "minutes_late": max(0, int((current - _utc(ticket.sla_due_at)).total_seconds() // 60)),
+                    "priority": ticket.priority,
+                })
+        overdue_rows.sort(key=lambda row: -row["minutes_late"])
+        return {"overdue": overdue_rows, "by_operator": by_operator, "by_category": by_category}
+
+    async def sla_report(self, actor_external_id: int, now: datetime | None = None) -> dict[str, Any] | None:
+        async with self.db.session() as active:
+            actor = await self._user(active, actor_external_id)
+            if actor is None or actor.blocked or not roles.is_moderator(actor.role):
+                return None
+            tickets = list((await active.scalars(select(Ticket))).all())
+            users = list((await active.scalars(select(User))).all())
+            return self._build_sla_report(tickets, {user.id: user for user in users}, now or utcnow())
+
+    async def history(self, reference: str | int, actor_external_id: int) -> str | None:
+        """Полная история тикета для оператора (без усечения до 20 сообщений)."""
+        data = await self.export_data(reference, actor_external_id)
+        if data is None:
+            return None
+        lines: list[str] = []
+        for row in data.get("messages", []):
+            if not row.get("body"):
+                continue
+            sender = row.get("sender") or {}
+            label = ("⚙️ система" if row["kind"] == "system"
+                     else "@" + str(sender.get("username") or sender.get("external_id") or "?"))
+            lines.append(f"{label}: {html.escape(row['body'])}")
+        return "\n".join(lines)
 
     async def delete_ticket(self, reference: str | int, actor_external_id: int) -> bool:
         async with self.db.session() as active:

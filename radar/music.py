@@ -545,11 +545,24 @@ async def compress_track(track: dict) -> tuple[bool, str, int]:
         return False, (f"файл меньше {COMPRESS_MIN_MB} МБ — пережатие "
                        "не окупится"), 0
 
-    target = source + ".tmp.ogg"
+    # Битрейт считаем по реальному размеру и длительности исходника:
+    # compress_bitrate_k(0, 0) всегда давал фиксированные 96 kbps.
+    duration_s = 0
+    try:
+        probe = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", source,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        raw_dur, _ = await asyncio.wait_for(probe.communicate(), timeout=30)
+        duration_s = int(float(raw_dur.decode("utf-8", "replace").strip() or 0))
+    except (FileNotFoundError, ValueError, asyncio.TimeoutError):
+        pass
+    bitrate = compress_bitrate_k(os.path.getsize(source), duration_s)
     cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
         "-i", source,
-        "-c:a", "libopus", "-b:a", f"{compress_bitrate_k(0, 0)}k",
+        "-c:a", "libopus", "-b:a", f"{bitrate}k",
         "-map_metadata", "0",
         target,
     ]
@@ -583,6 +596,10 @@ async def compress_track(track: dict) -> tuple[bool, str, int]:
         return False, "исходник уже сжат плотнее, чем вышло бы", 0
 
     os.replace(target, source)
+    # Файл теперь в ogg: без обновления ext в профиле следующий cloudstore.put
+    # и выдача файла искали бы старое расширение и не находили трек.
+    track["ext"] = ".ogg"
+    track["size"] = new_size
     log.info("Трек пережат: %d → %d байт", old_size, new_size)
 
     # В облаке лежит прежний, тяжёлый файл. Не заменить его означало бы,

@@ -115,7 +115,7 @@
   - `SUPPORT_BOT_TOKEN` — токен бота поддержки;
   - `SUPPORT_ADMIN_ID` — Telegram ID администратора поддержки (обычно тот же
     `SUPERADMIN_ID`, но можно отдельный);
-  - `SUPPORT_DB_FILE=data/support.db` — своя база;
+  - `SUPPORT_DB_FILE=data/support/support.db` — своя база;
   - `SUPPORT_GROUP_ID` — id группы с топиками (необязательно на старте).
 - Сборка и запуск второго контейнера с уникальными `container_name` /
   `image`: `support_container` / `support_image`.
@@ -125,7 +125,7 @@
 | Параметр | Основной «Радар» | Поддержка |
 | --- | --- | --- |
 | токен | `BOT_TOKEN` | `SUPPORT_BOT_TOKEN` (другой) |
-| БД | `DB_FILE=data/radar.db` | `SUPPORT_DB_FILE=data/support.db` |
+| БД | `DB_FILE=data/radar.db` | `SUPPORT_DB_FILE=data/support/support.db` |
 | контейнер | `radar_container` | `support_container` |
 | образ | `radar_image` | `support_image` |
 | веб-панель | `WEB_PORT=8080` | не нужна (поддержка без панели) |

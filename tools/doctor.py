@@ -228,6 +228,47 @@ async def check_import_file() -> None:
                f"источников {len(data['channels'])}")
 
 
+def check_containers() -> None:
+    """Проверяет запуск обоих контейнеров: radar_container и support_container.
+
+    ``support_container`` относится к необязательному профилю ``support``,
+    поэтому без настроенного SUPPORT_BOT_TOKEN его отсутствие — предупреждение,
+    а отсутствие ``radar_container`` — ошибка.
+    """
+    import subprocess
+
+    expected = ("radar_container", "support_container")
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "--format", "{{.Names}}"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:  # noqa: BLE001
+        report.add("Контейнеры", WARN, f"Docker недоступен: {exc}",
+                   "Проверьте Docker и права доступа к сокету")
+        return
+    if result.returncode != 0:
+        report.add("Контейнеры", WARN, (result.stderr or "docker ps завершился с ошибкой").strip()[:160],
+                   "Проверьте, что Docker демон запущен")
+        return
+    running = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    missing = [name for name in expected if name not in running]
+    if missing:
+        # support_container включается только профилем `support`: если бот
+        # поддержки не настроен, его отсутствие — предупреждение, а не сбой.
+        support_installed = os.getenv("SUPPORT_INSTALL") != "false" and bool(os.getenv("SUPPORT_BOT_TOKEN"))
+        statuses = {
+            name: (ERROR if name != "support_container" or support_installed else WARN)
+            for name in missing
+        }
+        status = ERROR if ERROR in statuses.values() else WARN
+        hint = ("docker compose --profile support up -d" if "support_container" in missing
+                else "docker compose up -d radar")
+        report.add("Контейнеры", status, f"не запущены: {', '.join(missing)}", hint)
+        return
+    report.add("Контейнеры", OK, ", ".join(expected))
+
+
 async def check_telegram() -> None:
     """Принимает ли Telegram наш токен."""
     import aiohttp
@@ -294,6 +335,7 @@ async def run(quick: bool) -> None:
     if not check_imports():
         return
     check_resources()
+    check_containers()
     if not check_config():
         return
     if not await check_database():

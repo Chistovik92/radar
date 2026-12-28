@@ -74,6 +74,9 @@ class Checker(ast.NodeVisitor):
         """Имена уровня модуля видны отовсюду независимо от порядка строк."""
         source = self.path.read_text("utf-8")
         self.tree = ast.parse(source, filename=str(self.path))
+        for child in ast.walk(self.tree):
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                self.module.add(child.id)
         for node in ast.walk(self.tree):
             self._declare(node, self.module)
 

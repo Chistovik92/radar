@@ -19,7 +19,7 @@ import time
 import uuid
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.filters import Command, StateFilter
 from aiogram.types import (
     CallbackQuery,
@@ -36,7 +36,6 @@ from .. import (
     identity,
     images,
     media,
-    mediaquota,
     netguard,
     roles,
     storage,
@@ -46,6 +45,37 @@ from .. import (
 )
 from ..textutils import esc
 from ..tg import back_kb, safe_edit
+from .media_format import (
+    _buy_unlimited_kb,
+    _compression_back_kb,
+    _document_caption,
+    _offer_link_text,
+    _oversize_subscription_text,
+    _photo_caption,
+    _pick_quality_text,
+    _size_mb,
+    _subscription_kb,
+    _subscription_prompt_text,
+    _transcode_progress_text,
+    _transcode_start_text,
+)
+from .media_helpers import (
+    _allowed,
+    _buy_unlimited_text,
+    _cleanup_pending as _cleanup_pending_data,
+    _download_clients,
+    _download_limit_mb,
+    _drop_note as _drop_note_text,
+    _is_probe_timeout,
+    _keyboard,
+    _media_menu_text,
+    _payment_done_text,
+    _pick_download_path,
+    _probe_cascade,
+    _probe_cookies,
+    _size_worst_case,
+    _swallow_result as _swallow_result_impl,
+)
 
 log = logging.getLogger("radar.handlers.media")
 router = Router(name="media")
@@ -60,43 +90,8 @@ _pending: dict[str, dict] = {}
 _PENDING_TTL = 900
 
 
-def _allowed(role: str) -> bool:
-    """Загрузка открыта всем ролям с 4.7.3.
-
-    Раньше она была привилегией: MEDIA_MIN_ROLE отсекал обычных
-    пользователей. Ограничение перенесено с роли на квоту — двадцать
-    роликов в сутки хватает для нормального пользования и не даёт
-    превратить одноплатник в бесплатный перекодировщик.
-    """
-    return features.enabled("media_download")
-
-
 def _cleanup_pending() -> None:
-    edge = time.time() - _PENDING_TTL
-    for key in [key for key, item in _pending.items() if item["created"] < edge]:
-        _pending.pop(key, None)
-
-
-def _keyboard(token: str, formats: list[media.Format], limit_mb: int,
-              has_text: bool = False, lang: str = "ru") -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    for index, item in enumerate(formats):
-        mark = ""
-        if item.size_mb and item.size_mb > limit_mb:
-            mark = " ⚠️"
-        rows.append([
-            InlineKeyboardButton(
-                text=f"{item.title}{mark}", callback_data=f"med:get:{token}:{index}"
-            )
-        ])
-    if has_text:
-        rows.append([InlineKeyboardButton(
-            text=i18n.t("media.btn_text", lang, "📝 Текст описания"),
-            callback_data=f"med:txt:{token}")])
-    rows.append([InlineKeyboardButton(
-        text=i18n.t("media.btn_cancel", lang, "❌ Отмена"),
-        callback_data=f"med:drop:{token}")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    _cleanup_pending_data(_pending, _PENDING_TTL)
 
 
 # --------------------------------------------------------------------------
@@ -135,13 +130,13 @@ async def handle_link(message: Message, role: str, user: dict) -> None:
     )
 
     try:
-        info, clients_variant = await asyncio.wait_for(_probe(url), timeout=120)
-    except asyncio.TimeoutError:
-        await notice.edit_text(
-            i18n.t("media.slow_probe", lang, "❌ Площадка не ответила вовремя.")
-        )
-        return
+        info, clients_variant = await _probe(url)
     except Exception as exc:  # noqa: BLE001
+        if _is_probe_timeout(exc):
+            await notice.edit_text(
+                i18n.t("media.slow_probe", lang, "❌ Площадка не ответила вовремя.")
+            )
+            return
         log.warning("Разбор ссылки не удался: %s", exc)
         # «Видео тут нет» — не всегда отказ. Люди присылают ссылку
         # на запись с картинками: пост в Instagram, твит с фотографией,
@@ -176,18 +171,8 @@ async def handle_link(message: Message, role: str, user: dict) -> None:
         "clients": clients_variant,
     }
 
-    lines = [media.describe(info), "",
-             i18n.t("media.pick_quality", lang, "🎯 <b>Выберите качество:</b>")]
-    if not config.uses_local_api():
-        lines.append(
-            i18n.t(
-                "media.pick_note", lang,
-                f"<i>Предел отправки — {limit_mb} МБ. Отмеченные ⚠️ варианты "
-                "не поместятся.</i>",
-            ).replace("{limit}", str(limit_mb))
-        )
     await notice.edit_text(
-        "\n".join(lines),
+        _pick_quality_text(info, limit_mb, lang),
         reply_markup=_keyboard(token, formats, limit_mb,
                                has_text=bool(images.description_of(info)),
                                lang=lang),
@@ -237,8 +222,7 @@ async def _edit_quietly(notice, text: str) -> None:
 
 def _swallow_result(finished: asyncio.Future) -> None:
     """Забирает исключение брошенной задачи — чтобы asyncio не ругался."""
-    if not finished.cancelled():
-        _ = finished.exception()
+    _swallow_result_impl(finished)
 
 
 async def _send_post_images(message: Message, url: str, notice) -> bool:
@@ -342,7 +326,7 @@ async def _send_post_images(message: Message, url: str, notice) -> bool:
         try:
             await message.answer_document(
                 BufferedInputFile(data, filename=name),
-                caption=f"🖼 {esc(name)} · {len(data) / 1024 / 1024:.1f} МБ",
+                caption=f"🖼 {esc(name)} · {_size_mb(len(data)):.1f} МБ",
             )
             sent += 1
         except Exception:  # noqa: BLE001
@@ -384,20 +368,17 @@ async def _send_image(message: Message, url: str, user: dict | None = None) -> N
         return
 
     name = images.filename_from(url)
-    size_mb = len(data) / 1024 / 1024
     file = BufferedInputFile(data, filename=name)
 
     try:
         if images.as_photo(len(data)):
-            await message.answer_photo(file, caption=f"🖼 {esc(name)}")
+            await message.answer_photo(file, caption=_photo_caption(name, len(data)))
         else:
             # Крупнее 10 МБ фотографией не уходит — отдаём документом.
             # Откроется так же, просто без предпросмотра в ленте.
             await message.answer_document(
                 file,
-                caption=f"🖼 {esc(name)} · {size_mb:.1f} МБ\n"
-                        f"<i>Крупные картинки Telegram принимает только "
-                        f"файлом, без предпросмотра.</i>",
+                caption=_document_caption(name, len(data)),
             )
         try:
             await notice.delete()
@@ -427,6 +408,9 @@ async def send_description(call: CallbackQuery) -> None:
     await call.message.answer(images.format_description(request.get("info") or {}))
 
 
+PROBE_TIMEOUT = 120
+
+
 async def _probe(url: str) -> tuple[dict, str]:
     """Метаданные без скачивания. yt-dlp синхронный — уводим в поток.
 
@@ -434,32 +418,48 @@ async def _probe(url: str) -> tuple[dict, str]:
     клиенты без cookies — против бот-проверки веб-клиента; если запись
     с ними не открылась («unavailable», «требует входа» — ios и
     tv_embedded часть записей не отдают), повтор клиентами yt-dlp
-    по умолчанию. Сработавший вариант запоминается и передаётся
-    в загрузку: проба и скачивание обязаны идти одним путём.
+    по умолчанию с cookies (если файл подключён). Сработавший вариант
+    запоминается и передаётся в загрузку: проба и скачивание обязаны
+    идти одним путём.
+
+    Таймаут на каждый шаг, а не на весь каскад: два шага по 120 с дают
+    человеку ответ не позже четырёх минут, и при отмене поток с
+    заблокированным сокетом не держит обработчик бесконечно.
     """
     import yt_dlp
 
     from .. import secrets as secrets_module
 
     cookies = (secrets_module.get("MEDIA_COOKIES") or config.MEDIA_COOKIES).strip()
+    if not os.path.isfile(cookies):
+        cookies = ""
 
     last_error: Exception | None = None
-    for variant, clients in (("cookieless", media.YOUTUBE_COOKIELESS),
-                             ("default", None)):
-        options = media.probe_options(config.EGRESS_PROXY, cookies, clients=clients)
+    for variant, clients in _probe_cascade():
+        options = media.probe_options(
+            config.EGRESS_PROXY, _probe_cookies(variant, cookies), clients=clients
+        )
 
         def worker() -> dict:
             with yt_dlp.YoutubeDL(options) as downloader:
                 return downloader.extract_info(url, download=False) or {}
 
+        step = asyncio.create_task(asyncio.to_thread(worker))
         try:
-            info = await asyncio.to_thread(worker)
+            info = await asyncio.wait_for(asyncio.shield(step), timeout=PROBE_TIMEOUT)
             if info:
                 return info, variant
+        except asyncio.TimeoutError:
+            step.cancel()
+            last_error = TimeoutError("Площадка не ответила вовремя")
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             if not media.worth_client_retry(exc):
                 raise
+        finally:
+            if not step.done():
+                step.cancel()
+                step.add_done_callback(_swallow_result)
     if last_error is not None:
         raise last_error
     return {}, "cookieless"
@@ -556,8 +556,16 @@ uploads.register(uploads.COOKIES, take_cookies)
 # --------------------------------------------------------------------------
 
 @router.callback_query(F.data.startswith("med:drop:"))
-async def drop_request(call: CallbackQuery) -> None:
-    _pending.pop(call.data.split(":")[2], None)
+async def drop_request(call: CallbackQuery, user: dict) -> None:
+    token = call.data.split(":")[2]
+    request = _pending.get(token)
+    if request is None:
+        await call.answer("Запрос устарел.", show_alert=True)
+        return
+    if request["owner"] != call.from_user.id:
+        await call.answer("Это чужой запрос.", show_alert=True)
+        return
+    _pending.pop(token, None)
     await call.answer("Отменено")
     await safe_edit(call, "Загрузка отменена.", back_kb())
 
@@ -575,12 +583,10 @@ def _compression_offer(token: str, index: int, request: dict,
     всем без подписки уже после загрузки: платная часть не продавалась
     там, где человек упирается в неё лбом.
     """
-    if not features.enabled("media_transcode"):
-        return None
-
     from .. import filedrop
 
     duration = int(request.get("duration") or 0)
+    transcode_allowed = features.enabled("media_transcode")
 
     premium_rows = []
     if filedrop.enabled():
@@ -599,13 +605,10 @@ def _compression_offer(token: str, index: int, request: dict,
             f"По подписке полную версию можно забрать ссылкой — "
             f"до {filedrop.MAX_FILE_MB // 1024} ГБ, живёт "
             f"{filedrop.TTL_HOURS} ч.",
-            InlineKeyboardMarkup(inline_keyboard=premium_rows + [[
-                InlineKeyboardButton(text="◀️ Выбрать другое качество",
-                                     callback_data=f"med:back:{token}")
-            ]]),
+            _compression_back_kb(token, premium_rows),
         )
 
-    plan = transcode.plan(duration, limit_mb, chosen.height)
+    plan = transcode.plan(duration, limit_mb, chosen.height) if transcode_allowed else None
     if plan is None:
         # Длительность такова, что сжимать бессмысленно. Сказать правду
         # честнее, чем выдать нечитаемое видео.
@@ -618,18 +621,13 @@ def _compression_offer(token: str, index: int, request: dict,
             f"📏 <b>{esc(transcode.too_long_message(duration, limit_mb))}</b>\n\n"
             f"По подписке полную версию можно забрать ссылкой — до "
             f"{filedrop.MAX_FILE_MB // 1024} ГБ, живёт {filedrop.TTL_HOURS} ч.",
-            InlineKeyboardMarkup(inline_keyboard=premium_rows + [[
-                InlineKeyboardButton(text="◀️ Выбрать другое качество",
-                                     callback_data=f"med:back:{token}")
-            ]]),
+            _compression_back_kb(token, premium_rows),
         )
 
     spent = transcode.human_time(transcode.estimate_seconds(plan))
     rows = [[InlineKeyboardButton(text=f"🗜 Сжать до {plan.height}p ({spent}) — бесплатно",
                                   callback_data=f"med:zip:{token}:{index}")]]
     rows.extend(premium_rows)
-    rows.append([InlineKeyboardButton(text="◀️ Выбрать другое качество",
-                                      callback_data=f"med:back:{token}")])
     text = (
         f"🗜 <b>Ролик не поместится: {chosen.size_mb:.0f} МБ при пределе "
         f"{limit_mb} МБ.</b>\n\n"
@@ -645,7 +643,7 @@ def _compression_offer(token: str, index: int, request: dict,
             f"{filedrop.TTL_HOURS} ч.\n\n"
         )
     text += "<i>Можно и просто выбрать качество ниже — это мгновенно.</i>"
-    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+    return text, _compression_back_kb(token, rows)
 
 
 @router.callback_query(F.data.startswith("med:get:"))
@@ -659,14 +657,6 @@ async def download(call: CallbackQuery, role: str, user: dict) -> None:
     # загрузке не ставится вовсе, файл уходит в раздачу.
     compress = call.data.startswith("med:zip:")
     full = call.data.startswith("med:full:")
-    quota = mediaquota.quota_of(user, role)
-    if not quota.allowed(mediaquota.today()):
-        await call.answer(
-            f"Дневной предел исчерпан: {mediaquota.FREE_PER_DAY} видео. "
-            "Лимит обновится завтра.",
-            show_alert=True,
-        )
-        return
     if not _allowed(role):
         await call.answer("Функция недоступна.", show_alert=True)
         return
@@ -696,21 +686,11 @@ async def download(call: CallbackQuery, role: str, user: dict) -> None:
     if full and not subscription.active(user, role):
         from .. import filedrop
 
+        max_gb = filedrop.MAX_FILE_MB // 1024
         await safe_edit(
             call,
-            "⭐️ <b>Полная версия — по подписке</b>\n\n"
-            f"Файл целиком, качеством {esc(chosen.label)}, ссылкой — "
-            f"до {filedrop.MAX_FILE_MB // 1024} ГБ на "
-            f"{filedrop.TTL_HOURS} ч.\n\n"
-            "Подписка открывает это и загрузку видео без дневного "
-            "предела, и все тематики новостных подборок. Оповещения "
-            "об опасности бесплатны всегда.",
-            InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="💳 Оформить подписку",
-                                      callback_data="sub:menu")],
-                [InlineKeyboardButton(text="◀️ Выбрать другое качество",
-                                      callback_data=f"med:back:{token}")],
-            ]),
+            _subscription_prompt_text(chosen, max_gb, filedrop.TTL_HOURS),
+            _subscription_kb(token),
         )
         return
 
@@ -724,21 +704,16 @@ async def download(call: CallbackQuery, role: str, user: dict) -> None:
             await safe_edit(call, offer[0], offer[1])
             return
 
-    if _slots.locked():
-        await safe_edit(
-            call,
-            "⏳ Уже идёт другая загрузка. Дождитесь её завершения — "
-            "одновременные скачивания перегружают сервер.",
-            back_kb(),
-        )
-        return
-
     os.makedirs(config.MEDIA_DIR, exist_ok=True)
 
     # Место проверяем до начала: забитый диск на одноплатнике ломает
     # не загрузку видео, а весь бот — базе некуда писать, и оповещения
     # прекращаются. Ролик подождёт, тревоги нет.
-    fits, complaint = media.enough_space(chosen.size_mb, config.MEDIA_DIR)
+    # place: проверяем место до начала; при сжатии/ссылке нужен полный
+    # исходник, а его размер может быть неизвестен — тогда enough_space
+    # берёт запас MIN_FREE_MB, чего мало для 2-ГБ файла.
+    worst = _size_worst_case(chosen, compress=compress, full=full)
+    fits, complaint = media.enough_space(worst, config.MEDIA_DIR)
     if not fits:
         await safe_edit(call, f"💾 {esc(complaint)}", back_kb())
         return
@@ -751,13 +726,14 @@ async def download(call: CallbackQuery, role: str, user: dict) -> None:
 
     async with _slots:
         try:
-            # При сжатии предел загрузке не ставим: нужен полный исходник,
-            # иначе обрывать его на половине — значит сжимать половину.
+            # При сжатии и для полной версии предел загрузке не ставим:
+            # нужен полный исходник. Если сжатие отключено, предел также
+            # снимаем, иначе «стена размера» оборвёт файл до выбора
+            # «Полная версия по ссылке».
             path = await _run_download(
                 request["url"], chosen, target, progress, status,
-                limit_mb=0 if (compress or full) else limit_mb,
-                clients=(None if request.get("clients") == "default"
-                         else media.YOUTUBE_COOKIELESS),
+                limit_mb=_download_limit_mb(limit_mb, compress=compress, full=full),
+                clients=_download_clients(request.get("clients")),
             )
         except Exception as exc:  # noqa: BLE001
             log.warning("Скачивание не удалось: %s", exc)
@@ -768,11 +744,7 @@ async def download(call: CallbackQuery, role: str, user: dict) -> None:
             await _safe_text(status, "❌ Файл не сформирован.")
             return
 
-        # Квоту тратим здесь: за неудачную загрузку человек платить
-        # не должен, а до этой строки мы доходим только с готовым файлом.
-        quota.spend(mediaquota.today())
-        mediaquota.store_quota(user, quota)
-        await storage.save()
+        # Квота снята для всех ролей — счётчик больше не блокирует загрузку.
 
         # Исходник запоминаем отдельно: после сжатия path указывает
         # на новый файл, и без этого исходный остался бы на диске —
@@ -857,17 +829,11 @@ async def _offer_link(call: CallbackQuery, status: Message, path: str,
         return False
 
     if not subscription.active(user, role):
+        max_gb = filedrop.MAX_FILE_MB // 1024
         await _safe_text(
             status,
-            f"⚠️ <b>Файл больше предела Telegram.</b>\n\n"
-            f"По подписке его можно забрать целиком — ссылкой до "
-            f"{filedrop.MAX_FILE_MB // 1024} ГБ на {filedrop.TTL_HOURS} ч.\n\n"
-            "Подписка открывает это и загрузку видео без дневного "
-            "предела, и все тематики подборок.",
-            InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="💳 Оформить подписку",
-                                     callback_data="sub:menu"),
-            ]]),
+            _oversize_subscription_text(max_gb, filedrop.TTL_HOURS),
+            _subscription_kb(),
         )
         return False
 
@@ -897,16 +863,7 @@ async def _offer_link(call: CallbackQuery, status: Message, path: str,
 
     await _safe_text(
         status,
-        "\n".join([
-            f"📦 <b>{esc(request['title'])}</b>",
-            f"Размер: <b>{drop.size_mb:.0f} МБ</b> — больше предела "
-            f"Telegram, поэтому файл отдан ссылкой.",
-            "",
-            f'<a href="{esc(filedrop.url_for(drop))}">⬇️ Скачать файл</a>',
-            "",
-            f"<i>Ссылка действует {drop.hours_left:.0f} ч, потом файл "
-            f"удаляется с сервера.</i>",
-        ]),
+        _offer_link_text(drop, request["title"], filedrop.url_for(drop)),
     )
     return True
 
@@ -932,19 +889,11 @@ async def _run_transcode(source: str, request: dict, chosen: media.Format,
             return
         last = share
         asyncio.run_coroutine_threadsafe(
-            _safe_text(
-                status,
-                f"🗜 <b>Сжимаю до {plan.height}p</b> — {share * 100:.0f}%\n"
-                f"<i>Всего {spent}. Оповещения при этом идут как обычно.</i>",
-            ),
+            _safe_text(status, _transcode_progress_text(plan.height, share, spent)),
             loop,
         )
 
-    await _safe_text(
-        status,
-        f"🗜 <b>Сжимаю до {plan.height}p</b>\n"
-        f"<i>Займёт {spent}. Оповещения при этом идут как обычно.</i>",
-    )
+    await _safe_text(status, _transcode_start_text(plan.height, spent))
 
     done, complaint = await transcode.run(
         source, target, plan,
@@ -1013,8 +962,15 @@ async def _run_download(url: str, chosen: media.Format, target: str,
     # нулю — исходник нужен целиком.
     from .. import secrets as secrets_module
 
-    cookies_path = (secrets_module.get("MEDIA_COOKIES")
-                    or config.MEDIA_COOKIES).strip()
+    cookies_path = _probe_cookies("default",
+                                  (secrets_module.get("MEDIA_COOKIES")
+                                   or config.MEDIA_COOKIES).strip())
+    if clients == media.YOUTUBE_COOKIELESS or not os.path.isfile(cookies_path):
+        cookies_path = ""
+    # Сжатие выключено — полный исходник всё равно нужен для ссылки:
+    # решение принимает download(): без max_filesize загрузка не оборвётся
+    # на «стене размера» до того, как пользователь выберет «Полная версия
+    # по ссылке».
     options = media.build_options(
         target,
         chosen.selector_for(limit_mb),
@@ -1035,21 +991,27 @@ async def _run_download(url: str, chosen: media.Format, target: str,
 
     path = await asyncio.to_thread(worker)
 
-    # После склейки расширение меняется на mp4 — берём то, что есть на диске
-    for candidate in (path, result.get("path")):
-        if candidate and os.path.exists(candidate):
-            return candidate
-    if path:
-        merged = os.path.splitext(path)[0] + ".mp4"
-        if os.path.exists(merged):
-            return merged
-    return None
+    return _pick_download_path(path, result.get("path"))
 
 
 async def _safe_text(message: Message, text: str,
                      keyboard=None) -> None:
+    """Обновить текст статуса, не сломав сообщение и клавиатуру.
+
+    Передавать reply_markup=None на каждом шаге прогресса нельзя: это
+    сбрасывало инлайн-кнопки у исходного сообщения с выбором качества.
+    TelegramRetryAfter (429) при частых правках прогресса раньше
+    не ловился и обрывал скачивание на середине.
+    """
+    kwargs = {} if keyboard is None else {"reply_markup": keyboard}
     try:
-        await message.edit_text(text, reply_markup=keyboard)
+        await message.edit_text(text, **kwargs)
+    except TelegramRetryAfter as exc:
+        await asyncio.sleep(max(1.0, float(getattr(exc, "retry_after", 1)) + 0.5))
+        try:
+            await message.edit_text(text, **kwargs)
+        except Exception:  # noqa: BLE001
+            log.debug("Повторная правка прогресса не удалась", exc_info=True)
     except TelegramBadRequest:
         pass  # «message is not modified» и подобное — не повод падать
     except Exception:  # noqa: BLE001
@@ -1060,20 +1022,9 @@ async def _safe_text(message: Message, text: str,
 #  Справка
 # --------------------------------------------------------------------------
 
-def _drop_note() -> str:
-    """Строка про выдачу крупного файла ссылкой.
-
-    Сказана прямо в разделе загрузки: без неё человек упирается в предел
-    Telegram и решает, что бот больше ничего не умеет. Пусто, когда
-    внешнего адреса нет — обещать несуществующее нельзя.
-    """
-    from .. import filedrop
-
-    if not filedrop.enabled():
-        return ""
-    return (f"<b>Крупнее предела:</b> отдаётся ссылкой, до "
-            f"{filedrop.MAX_FILE_MB // 1024} ГБ на файл. "
-            f"Ссылка живёт {filedrop.TTL_HOURS} ч.\n")
+def _drop_note(user: dict | None = None, role: str = "") -> str:
+    """Строка про выдачу крупного файла ссылкой (ре-экспорт хелпера)."""
+    return _drop_note_text(user, role)
 
 
 @router.message(Command("media"))
@@ -1085,19 +1036,7 @@ async def cmd_media(message: Message, role: str) -> None:
         await message.answer("⛔️ Загрузка видео доступна начиная с другой роли.")
         return
 
-    drop_note = _drop_note()
-    limit = media.size_limit_mb(config.uses_local_api())
-    server = "собственный Bot API Server" if config.uses_local_api() else "api.telegram.org"
-    await message.answer(
-        "🎬 <b>Загрузка видео</b>\n\n"
-        "Пришлите ссылку — предложу выбрать качество и пришлю файл.\n\n"
-        f"<b>Площадки:</b> {media.SUPPORTED_HINT}\n"
-        f"<b>Предел отправки:</b> {limit} МБ ({server})\n"
-        f"{drop_note}\n"
-        "<i>Скачивайте только то, на что у вас есть право: правила площадок "
-        "и авторские права никто не отменял.</i>",
-        reply_markup=back_kb(),
-    )
+    await message.answer(_media_menu_text(), reply_markup=back_kb())
 
 
 @router.callback_query(F.data == "med:menu")
@@ -1112,86 +1051,33 @@ async def menu_media(call: CallbackQuery, role: str, user: dict) -> None:
         return
 
     await call.answer()
-    limit = media.size_limit_mb(config.uses_local_api())
-    server = "собственный Bot API Server" if config.uses_local_api() else "api.telegram.org"
-    quota = mediaquota.quota_of(user, role)
-    await safe_edit(
-        call,
-        "🎬 <b>Загрузка видео</b>\n\n"
-        "Пришлите ссылку — предложу выбрать качество и пришлю файл.\n\n"
-        f"<b>{mediaquota.describe(quota)}</b>\n"
-        f"<b>Площадки:</b> {media.SUPPORTED_HINT}\n"
-        f"<b>Предел отправки:</b> {limit} МБ ({server})\n"
-        f"{_drop_note()}\n"
-        "<i>Скачивайте только то, на что у вас есть право: правила площадок "
-        "и авторские права никто не отменял.</i>",
-        _quota_keyboard(quota),
-    )
+    await safe_edit(call, _media_menu_text(user, role), back_kb())
 
 
 # --------------------------------------------------------------------------
-#  Подписка на безлимит (с 4.7.3)
+#  Подписка (единая на бота; безлимит видео больше не продаётся отдельно)
 # --------------------------------------------------------------------------
-
-def _quota_keyboard(quota) -> InlineKeyboardMarkup:
-    rows = []
-    if not quota.unlimited:
-        # Ведём в общую подписку, а не в отдельную покупку безлимита:
-        # раздельно эти части не продаются, и второе предложение
-        # заставляло человека думать, что купить надо оба.
-        rows.append([InlineKeyboardButton(
-            text="💳 Подписка — безлимит на видео и подборки",
-            callback_data="sub:menu",
-        )])
-    rows.append([InlineKeyboardButton(text="🏠 В главное меню",
-                                      callback_data="menu:main")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
 
 @router.callback_query(F.data == "med:buy")
 async def buy_unlimited(call: CallbackQuery, user: dict, role: str) -> None:
-    """Старый отдельный вход покупки безлимита. С 4.9 подписка одна
-    на бота и продаётся из одного места, поэтому кнопка из старых
-    сообщений ведёт в общее меню — показывать тут вторую кассу
-    значило бы вернуться к двум товарам за одну услугу."""
+    """Старый отдельный вход покупки безлимита. С 6.0.5 квота на видео
+    снята для всех, а подписка открывает новостные подборки и ссылку
+    на полную версию крупного файла."""
     await call.answer()
-    await safe_edit(
-        call,
-        "💳 <b>Подписка одна на бота</b>\n\nОна открывает загрузку видео "
-        "без дневного предела и все тематики новостных подборок. "
-        "Раздельно эти части не продаются.",
-        InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="⭐️ К подписке",
-                                 callback_data="sub:menu"),
-        ]]),
-    )
+    await safe_edit(call, _buy_unlimited_text(), _buy_unlimited_kb())
 
 
 async def apply_media_payment(message, user: dict, payload: str,
                               role: str = "user") -> None:
-    """Зачислить оплаченный безлимит. Зовётся из общего обработчика платежей."""
-    try:
-        days = int(payload.split(":", 1)[1])
-    except (IndexError, ValueError):
-        log.warning("Непонятный платёж за видео: %s", payload)
-        return
+    """Старый платёж за «безлимит видео»: дневной предел снят у всех,
+    поэтому подтверждаем уже начисленную подписку и не начисляем дней
+    второй раз для того же charge_id."""
+    from .. import subscription
 
     charge_id = str(getattr(message.successful_payment,
                             "telegram_payment_charge_id", "") or "")
     if subscription.payment_seen(user, charge_id):
         await message.answer("✅ Этот платёж уже обработан, дни начислены ранее.")
         return
-
-    quota = mediaquota.quota_of(user, role)
-    quota.extend(days)
-    mediaquota.store_quota(user, quota)
     subscription.remember_payment(user, charge_id)
-    await storage.save()
-
-    await message.answer(
-        f"✅ Безлимит включён на {days} дней.\n\n"
-        f"Дневной предел снят. Размер файла по-прежнему до "
-        f"{media.size_limit_mb(config.uses_local_api())} МБ — это ограничение "
-        "Telegram, снять его подпиской нельзя.",
-        reply_markup=back_kb(),
-    )
+    await message.answer(_payment_done_text(), reply_markup=back_kb())

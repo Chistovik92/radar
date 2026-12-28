@@ -35,6 +35,22 @@ log = logging.getLogger("radar.handlers.music")
 router = Router(name="music")
 
 
+def _playlist_name(user: dict, raw: str) -> str:
+    """Имя плейлиста по индексу в callback_data (или legacy-имя).
+
+    В callback_data Telegram допускает 64 байта, а русское имя плейлиста
+    длиной 40 символов занимает 80. Поэтому новые кнопки несут индекс,
+    а имя берётся из профиля в том же порядке, что и при рендере меню.
+    """
+    parts = music.playlists_of(user)
+    if raw.isdigit():
+        index = int(raw)
+        if 0 <= index < len(parts):
+            return str(parts[index].get("name") or "")
+        return ""
+    return raw
+
+
 def _menu(user: dict, role: str) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     from .. import features
@@ -45,11 +61,11 @@ def _menu(user: dict, role: str) -> InlineKeyboardMarkup:
     if music.tracks_of(user):
         rows.append([InlineKeyboardButton(
             text="▶️ Мои треки", callback_data="mus:list")])
-    for pl in music.playlists_of(user):
+    for index, pl in enumerate(music.playlists_of(user)):
         count = len(pl.get("tracks") or [])
         rows.append([InlineKeyboardButton(
             text=f"🎵 {pl['name']} ({count})",
-            callback_data=f"mus:pl:{pl['name'][:40]}")])
+            callback_data=f"mus:pl:{index}")])
     rows.append([InlineKeyboardButton(
         text="➕ Новый плейлист", callback_data="mus:newpl")])
     # Подборки по жанру и артисту (с 4.9.9.3) — только когда собирать
@@ -68,11 +84,11 @@ def _track_kb(track_id: str, playlists: list[dict],
               heavy: bool = False) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(
         text="▶️ Играть", callback_data=f"mus:play:{track_id}")]]
-    for pl in playlists:
+    for index, pl in enumerate(playlists):
         mark = "➖" if track_id in (pl.get("tracks") or []) else "➕"
         rows.append([InlineKeyboardButton(
             text=f"{mark} {pl['name'][:40]}",
-            callback_data=f"mus:toggle:{pl['name'][:40]}:{track_id}")])
+            callback_data=f"mus:toggle:{index}:{track_id}")])
     if has_similar:
         rows.append([InlineKeyboardButton(
             text="✨ Похожие из моих треков",
@@ -103,11 +119,27 @@ def _section(user: dict, role: str) -> str:
 
 
 @router.message(Command("music"))
-async def cmd_music(message: Message, user: dict, role: str) -> None:
+async def cmd_music(message: Message, user: dict, role: str, state) -> None:
     from .. import features
 
     if not features.enabled("music") and not features.enabled("music_search"):
         await message.answer("🎵 Музыка отключена.")
+        return
+    # При включённом внешнем каталоге /music открывает его; локальная
+    # библиотека доступна отдельной командой /mymusic и из каталога.
+    if features.enabled("music_search"):
+        from . import music_search
+        await music_search.cmd_catalog(message, user, state)
+        return
+    await message.answer(_section(user, role), reply_markup=_menu(user, role))
+
+
+@router.message(Command("mymusic"))
+async def cmd_mymusic(message: Message, user: dict, role: str) -> None:
+    from .. import features
+
+    if not features.enabled("music"):
+        await message.answer("🎵 Личная музыка отключена.")
         return
     await message.answer(_section(user, role), reply_markup=_menu(user, role))
 
@@ -116,20 +148,18 @@ async def cmd_music(message: Message, user: dict, role: str) -> None:
 async def menu(call, user: dict, role: str, state) -> None:
     from .. import features
 
-    if not features.enabled("music") and not features.enabled("music_search"):
-        await call.answer("Музыка отключена.", show_alert=True)
-        return
-    
-    # Если включён музыкальный каталог — перенаправляем на новый интерфейс
-    if features.enabled("music_search"):
-        from ..handlers import music_search
+    if features.enabled("music"):
+        await state.clear()
         await call.answer()
+        await safe_edit(call, _section(user, role), _menu(user, role))
+        return
+    # Локальная библиотека отключена, но каталог работает: старые кнопки
+    # «К моей музыке» не должны уводить в тупик.
+    if features.enabled("music_search"):
+        from . import music_search
         await music_search.catalog_menu(call, state)
         return
-    
-    # Иначе показываем старый локальный интерфейс
-    await call.answer()
-    await safe_edit(call, _section(user, role), _menu(user, role))
+    await call.answer("Музыка отключена.", show_alert=True)
 
 
 @router.message(F.audio)
@@ -137,7 +167,7 @@ async def take_track(message: Message, user: dict, role: str) -> None:
     """Аудиофайл сообщением — в хранилище."""
     from .. import features
 
-    if not features.enabled("music"):
+    if not (features.enabled("music") or features.enabled("music_search")):
         return  # не наш файл — пусть идёт дальше по цепочке
 
     audio = message.audio
@@ -181,17 +211,40 @@ async def take_track(message: Message, user: dict, role: str) -> None:
         await message.answer("❌ Не удалось скачать файл. Попробуйте ещё раз.")
         return
 
+    # Лимит мог измениться, пока скачивался файл (другой запрос или смена
+    # подписки): проверяем ещё раз перед записью, иначе трек окажется
+    # сверх квоты и займёт место на диске.
+    if len(music.tracks_of(user)) >= music.track_limit(user, role):
+        if subscription.active(user, role):
+            await message.answer("❌ Хранилище заполнено.")
+        else:
+            await message.answer(
+                f"🔒 Бесплатно — {music.FREE_TRACKS} треков. Подписка "
+                "расширяет хранилище до "
+                f"{music.SUBSCRIBED_TRACKS}.")
+        return
+
+    name = (audio.file_name or "Без названия").rsplit(".", 1)[0]
     tags = music.read_tags(payload)
     track_id = secrets_module.token_hex(8)
 
     where, cloud_note = await music.store(track_id, ext, payload)
 
-    name = (audio.file_name or "Без названия").rsplit(".", 1)[0]
-    music.add_track(user, track_id, name=name, ext=ext,
-                    size=len(payload),
-                    artist=tags.get("artist", ""),
-                    title=tags.get("title", ""),
-                    genre=tags.get("genre", ""))
+    if not music.add_track(user, track_id, name=name, ext=ext,
+                           size=len(payload),
+                           artist=tags.get("artist", ""),
+                           title=tags.get("title", ""),
+                           genre=tags.get("genre", "")):
+        try:
+            await music.forget_remote(track_id, ext)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            os.remove(music.local_path(track_id, ext))
+        except OSError:
+            pass
+        await message.answer("❌ Хранилище заполнено — трек не сохранён.")
+        return
     await storage.save(message.from_user.id)
 
     shown = tags.get("title") or name
@@ -267,7 +320,7 @@ async def remove(call) -> None:
         await storage.save(call.from_user.id)
         await safe_edit(call, "🗑 Трек удалён.", _menu(user, _role_of(call)))
     else:
-        await call.answer("Трек не найден.", show_alert=True)
+        await safe_edit(call, "Трек не найден.", _menu(user, _role_of(call)))
 
 
 @router.callback_query(F.data.startswith("mus:list"))
@@ -298,7 +351,7 @@ async def track_card(call, user: dict) -> None:
     track = next((t for t in music.tracks_of(user)
                   if t.get("id") == track_id), None)
     if track is None:
-        await call.answer("Трек не найден.", show_alert=True)
+        await safe_edit(call, "Трек не найден.", _menu(user, _role_of(call)))
         return
     artist = track.get("artist") or ""
     title = track.get("title") or track.get("name") or "Трек"
@@ -346,10 +399,10 @@ async def similar_tracks(call, user: dict) -> None:
             callback_data=f"mus:play:{t['id']}")])
     # Похожие можно добавить в существующий плейлист — продолжение
     # одним нажатием.
-    for pl in music.playlists_of(user):
+    for index, pl in enumerate(music.playlists_of(user)):
         rows.append([InlineKeyboardButton(
             text=f"➕ Все в «{pl['name'][:30]}»",
-            callback_data=f"mus:addsim:{track_id}:{pl['name'][:40]}")])
+            callback_data=f"mus:addsim:{track_id}:{index}")])
     rows.append([InlineKeyboardButton(
         text="◀️ К треку", callback_data=f"mus:track:{track_id}")])
     await safe_edit(
@@ -368,7 +421,10 @@ async def add_similar(call, user: dict) -> None:
     if len(parts) < 4:
         await call.answer("Запрос устарел.", show_alert=True)
         return
-    track_id, playlist = parts[2], parts[3]
+    track_id, playlist = parts[2], _playlist_name(user, parts[3])
+    if not playlist:
+        await call.answer("Плейлист не найден.", show_alert=True)
+        return
 
     found = music.similar(user, track_id)
     if not found:
@@ -431,7 +487,10 @@ async def compress(call, user: dict) -> None:
 @router.callback_query(F.data.startswith("mus:shuf:"))
 async def shuffle(call, user: dict) -> None:
     """Перемешать плейлист — порядок сохраняется."""
-    name = call.data.split(":", 2)[2]
+    name = _playlist_name(user, call.data.split(":", 2)[2])
+    if not name:
+        await call.answer("Плейлист не найден.", show_alert=True)
+        return
     await call.answer("Перемешано")
     tracks = music.shuffle_playlist(user, name)
     await storage.save(call.from_user.id)
@@ -444,8 +503,10 @@ async def shuffle(call, user: dict) -> None:
         rows.append([InlineKeyboardButton(
             text=f"🎲 {label[:50]}",
             callback_data=f"mus:play:{t['id']}")])
+    names = [pl.get("name") for pl in music.playlists_of(user)]
+    shuffle_idx = names.index(name) if name in names else name
     rows.append([InlineKeyboardButton(
-        text="🎲 Ещё раз", callback_data=f"mus:shuf:{name}")])
+        text="🎲 Ещё раз", callback_data=f"mus:shuf:{shuffle_idx}")])
     rows.append([InlineKeyboardButton(text="◀️ К музыке",
                                       callback_data="mus:menu")])
     await safe_edit(call, f"🎲 <b>«{name[:40]}» перемешан</b>",
@@ -454,12 +515,15 @@ async def shuffle(call, user: dict) -> None:
 
 @router.callback_query(F.data.startswith("mus:toggle:"))
 async def toggle(call, user: dict) -> None:
-    # mus:toggle:<плейлист>:<трек> — имя плейлиста без двоеточий
+    # mus:toggle:<индекс плейлиста>:<трек>
     parts = call.data.split(":", 3)
     if len(parts) < 4:
         await call.answer("Запрос устарел.", show_alert=True)
         return
-    playlist, track_id = parts[2], parts[3]
+    playlist, track_id = _playlist_name(user, parts[2]), parts[3]
+    if not playlist:
+        await call.answer("Плейлист не найден.", show_alert=True)
+        return
     result = music.toggle_in_playlist(user, playlist, track_id)
     if result is None:
         await call.answer("Плейлист не найден.", show_alert=True)
@@ -471,8 +535,11 @@ async def toggle(call, user: dict) -> None:
 
 @router.callback_query(F.data.startswith("mus:pl:"))
 async def playlist_view(call, user: dict) -> None:
-    name = call.data.split(":", 2)[2]
+    name = _playlist_name(user, call.data.split(":", 2)[2])
     await call.answer()
+    if not name:
+        await safe_edit(call, "Плейлист не найден.", _menu(user, _role_of(call)))
+        return
     tracks = music.playlist_tracks(user, name)
     if not tracks:
         await safe_edit(call, f"🎵 Плейлист «{name}» пуст.",
@@ -486,8 +553,10 @@ async def playlist_view(call, user: dict) -> None:
         rows.append([InlineKeyboardButton(
             text=f"🎵 {label[:50]}",
             callback_data=f"mus:play:{t['id']}")])
+    names = [pl.get("name") for pl in music.playlists_of(user)]
+    shuffle_idx = names.index(name) if name in names else name
     rows.append([InlineKeyboardButton(
-        text="🎲 Перемешать", callback_data=f"mus:shuf:{name}")])
+        text="🎲 Перемешать", callback_data=f"mus:shuf:{shuffle_idx}")])
     rows.append([InlineKeyboardButton(text="◀️ К музыке",
                                       callback_data="mus:menu")])
     await safe_edit(call, f"🎵 <b>Плейлист «{name[:40]}»</b>",
@@ -606,7 +675,11 @@ async def smart_menu(call) -> None:
 async def smart_build(call) -> None:
     # Индекс, а не само значение: жанр или имя артиста в callback_data
     # не влезут в 64 байта, а русские буквы занимают по два.
-    _prefix, _sm, letter, raw_index = call.data.split(":", 3)
+    parts = call.data.split(":", 3)
+    if len(parts) < 4:
+        await call.answer("Запрос устарел.", show_alert=True)
+        return
+    _prefix, _sm, letter, raw_index = parts
     kind = "genre" if letter == "g" else "artist"
     user = _user_of(call)
     choices = music.smart_choices(user, kind)

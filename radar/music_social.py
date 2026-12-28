@@ -14,11 +14,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import logging
 import secrets
 import time
+from contextlib import asynccontextmanager
 from typing import Any
 
-from . import music, storage
+from sqlalchemy import text
+
+from . import config, music, storage
+
+log = logging.getLogger("radar.music_social")
 
 PLAYLISTS_KEY = "music_playlists"
 LIKES_KEY = "music_likes"
@@ -31,6 +39,227 @@ MAX_PUBLIC_PLAYLISTS = 20
 MAX_PLAYLIST_TRACKS = 100
 
 _lock = asyncio.Lock()
+_lock_owner: int | None = None
+_lock_depth = 0
+# Идентификатор процесса и локальная серия: ключ блокировки не должен
+# совпасть у двух процессов, запущенных один за другим.
+_OWNER = f"{secrets.token_hex(8)}:{id(_lock)}"
+_ADVISORY_KEY = "music_meta_lock"
+_advisory_ttl = 30.0
+
+
+def _real_db() -> bool:
+    """Есть ли реальный AsyncEngine, а не подставка `stubcheck.Any`.
+
+    Офлайн-тесты ставят `stubcheck.install()`, который подменяет
+    `sqlalchemy` и `create_async_engine` заглушкой, и патчат только
+    `storage.meta_get`/`meta_set`. В этом режиме обращение к
+    `engine.session()` выбрасывает `TypeError: 'Any' object can't be
+    awaited`, поэтому критические секции работают через слой `storage`
+    и локальный `asyncio.Lock`. В продакшене (PostgreSQL/SQLite) :
+    настоящий движок, кросс-процессная блокировка и атомарный upsert.
+    """
+    import sqlalchemy
+
+    if not hasattr(sqlalchemy, "create_async_engine"):
+        return False
+    from .db import engine
+
+    active = getattr(engine, "_engine", None)
+    # `stubcheck.Any` отдаёт новый Any на ЛЮБОЙ __getattr__, поэтому
+    # hasattr(active, "sync_engine") у заглушки тоже True. Проверяем сам
+    # класс: у настоящего AsyncEngine это sqlalchemy.ext.asyncio.AsyncEngine,
+    # а в офлайн-тестах — stubcheck.Any.
+    if active is None or type(active).__module__ == "stubcheck":
+        return False
+    return hasattr(active, "sync_engine")
+
+
+@asynccontextmanager
+async def _advisory_session():
+    """Отдельная сессия для блокировок: не задевает настройки мета в repo.
+
+    Одна и та же сессия держит advisory до закрытия, а `repo.set_meta`
+    открывает свою — поэтому на PostgreSQL блокировка живёт только на
+    время критической секции и не утекает в пул соединений.
+    """
+    from .db import engine
+
+    async with engine.session() as active:
+        yield active
+
+
+@asynccontextmanager
+async def _db_session():
+    """Прямая сессия с реальным движком (без repo-обёрток)."""
+    from .db import engine
+
+    async with engine.session_factory()() as active:
+        try:
+            yield active
+            await active.commit()
+        except Exception:
+            await active.rollback()
+            raise
+
+
+def _advisory_digest(key: str) -> int:
+    """Хэш строкового ключа в int64 для pg_try_advisory_lock."""
+    return int.from_bytes(
+        hashlib.sha256(key.encode("utf-8")).digest()[:8], "big", signed=True
+    )
+
+
+async def _advisory_acquire(key: str, owner: str, ttl: float) -> bool:
+    """Занять кросс-процессную блокировку в таблице meta.
+
+    PostgreSQL: pg_try_advisory_lock живёт до закрытия соединения и
+    снимается самой БД при падении процесса. SQLite: строка-мьютекс
+    с TTL, чтобы зависший процесс не держал её вечно. Возвращает False,
+    если блокировку держит другой живой процесс.
+    """
+    if not _real_db():
+        return True
+    if config.is_sqlite():
+        now = time.monotonic()
+        async with _db_session() as active:
+            await active.execute(text(
+                "CREATE TABLE IF NOT EXISTS meta "
+                "(key VARCHAR(64) PRIMARY KEY, value JSON, updated_at DATETIME)"
+            ))
+            row = await active.execute(text("SELECT value FROM meta WHERE key = :key"),
+                                       {"key": key})
+            current = row.scalar_one_or_none()
+            if isinstance(current, dict):
+                holder = str(current.get("owner") or "")
+                held_at = float(current.get("at") or 0)
+                if holder and holder != owner and now - held_at < ttl:
+                    return False
+            payload = {"owner": owner, "at": now}
+            await active.execute(
+                text("INSERT INTO meta (key, value, updated_at) VALUES (:key, :value, CURRENT_TIMESTAMP) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+                     "updated_at = CURRENT_TIMESTAMP"),
+                {"key": key, "value": json.dumps(payload)},
+            )
+            return True
+
+    digest = _advisory_digest(key)
+    async with _advisory_session() as active:
+        row = await active.execute(text("SELECT pg_try_advisory_lock(:digest)"),
+                                   {"digest": digest})
+        return bool(row.scalar_one())
+
+
+async def _advisory_release(key: str, owner: str) -> None:
+    """Освободить блокировку, удерживаемую этим же процессом."""
+    if not _real_db():
+        return
+    if config.is_sqlite():
+        async with _db_session() as active:
+            row = await active.execute(text("SELECT value FROM meta WHERE key = :key"),
+                                       {"key": key})
+            current = row.scalar_one_or_none()
+            if isinstance(current, dict) and str(current.get("owner") or "") == owner:
+                await active.execute(text("DELETE FROM meta WHERE key = :key"), {"key": key})
+        return
+    digest = _advisory_digest(key)
+    async with _advisory_session() as active:
+        await active.execute(text("SELECT pg_advisory_unlock(:digest)"), {"digest": digest})
+
+
+class _meta_lock_ctx:
+    """Сериализует read-modify-write JSON в meta между процессами.
+
+    Локальный asyncio.Lock не защищает от второго процесса бота (и от
+    фоновых задач в другом event loop): два чтения и две записи одного
+    ключа теряли чужие изменения. Дополнительно берём блокировку на
+    уровне БД. Advisory на PostgreSQL снимается закрытием соединения
+    при выходе из `_advisory_session()`, поэтому отдельного монитора
+    отмены не нужно.
+    """
+
+    async def __aenter__(self) -> "_meta_lock_ctx":
+        global _lock_owner, _lock_depth
+        tid = id(asyncio.current_task())
+        if _lock_owner == tid:
+            _lock_depth += 1
+            return self
+        await _lock.acquire()
+        _lock_owner = tid
+        _lock_depth = 1
+        try:
+            if not await _advisory_acquire(_ADVISORY_KEY, _OWNER, _advisory_ttl):
+                raise RuntimeError("блокировка метаданных музыки занята другим процессом")
+        except Exception:
+            _lock_owner = None
+            _lock_depth = 0
+            _lock.release()
+            raise
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        global _lock_owner, _lock_depth
+        tid = id(asyncio.current_task())
+        if _lock_owner == tid and _lock_depth > 1:
+            _lock_depth -= 1
+            return
+        try:
+            await _advisory_release(_ADVISORY_KEY, _OWNER)
+        except Exception:
+            log.debug("Блокировка метаданных музыки не снята", exc_info=True)
+        finally:
+            _lock_owner = None
+            _lock_depth = 0
+            _lock.release()
+
+
+async def _write_meta(key: str, value: dict[str, Any], active=None) -> None:
+    if active is None:
+        await storage.meta_set(key, value)
+        return
+    await active.execute(
+        text("INSERT INTO meta (key, value, updated_at) VALUES (:key, :value, CURRENT_TIMESTAMP) "
+             "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+             "updated_at = CURRENT_TIMESTAMP"),
+        {"key": key, "value": json.dumps(value, ensure_ascii=False)
+         if config.is_sqlite() else value},
+    )
+
+
+async def _meta_update(key: str, update) -> Any:
+    """Атомарное обновление одного ключа JSON в ``meta``.
+
+    ``update`` получает текущее значение (dict или ``{}``) и возвращает
+    пару ``(новое хранилище, результат вызывающему)``. С реальной БД чтение
+    и запись идут в одной транзакции: два процесса не могут перезаписать
+    чужие поля. В офлайн-режиме (stubcheck) работаем через
+    `storage.meta_get`/`meta_set` под локальным `_meta_lock_ctx()`.
+    """
+    async def _run_update(current, active=None):
+        stored, result = update(current)
+        if isinstance(stored, dict):
+            await _write_meta(key, stored, active)
+        return result
+
+    if not _real_db():
+        async with _meta_lock_ctx():
+            current = await storage.meta_get(key, {}) or {}
+            return await _run_update(current if isinstance(current, dict) else {})
+
+    from .db import engine
+
+    async with _db_session() as active:
+        row = await active.execute(text("SELECT value FROM meta WHERE key = :key"),
+                                   {"key": key})
+        raw = row.scalar_one_or_none()
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raw = {}
+        current = raw if isinstance(raw, dict) else {}
+        return await _run_update(current, active)
 
 
 def history_of(user: dict, now: int | None = None) -> list[dict[str, Any]]:
@@ -145,7 +374,7 @@ async def _toggle_reaction(track_id: str, uid: str | int, like: bool) -> tuple[b
         return False, 0, 0
     primary_key = LIKES_KEY if like else DISLIKES_KEY
     other_key = DISLIKES_KEY if like else LIKES_KEY
-    async with _lock:
+    async with _meta_lock_ctx():
         primary = dict(await storage.meta_get(primary_key, {}) or {})
         other = dict(await storage.meta_get(other_key, {}) or {})
         users = _uids(primary.get(track_id))
@@ -157,8 +386,13 @@ async def _toggle_reaction(track_id: str, uid: str | int, like: bool) -> tuple[b
         primary[track_id] = users
         other_users = [item for item in _uids(other.get(track_id)) if item != uid]
         other[track_id] = other_users
-        await storage.meta_set(primary_key, primary)
-        await storage.meta_set(other_key, other)
+        if _real_db():
+            async with _db_session() as conn:
+                await _write_meta(primary_key, primary, conn)
+                await _write_meta(other_key, other, conn)
+        else:
+            await storage.meta_set(primary_key, primary)
+            await storage.meta_set(other_key, other)
     return active, (len(users) if like else len(other_users)), (len(other_users) if like else len(users))
 
 
@@ -174,17 +408,16 @@ async def register_view(track_id: str) -> int:
     track_id = str(track_id or "")[:80]
     if not track_id:
         return 0
-    async with _lock:
-        views = dict(await storage.meta_get(VIEWS_KEY, {}) or {})
+    def _inc(views):
         count = max(0, int(views.get(track_id) or 0)) + 1
-        views[track_id] = count
-        await storage.meta_set(VIEWS_KEY, views)
-        return count
+        return {**views, track_id: count}, count
+    return await _meta_update(VIEWS_KEY, _inc)
 
 
 async def top_tracks(limit: int = 20) -> list[dict[str, Any]]:
     catalog = await storage.meta_get("music_catalog", {})
     views = await storage.meta_get(VIEWS_KEY, {})
+    likes = await storage.meta_get(LIKES_KEY, {})
     result = []
     for track_id, raw in (catalog or {}).items():
         if not isinstance(raw, dict):
@@ -192,9 +425,11 @@ async def top_tracks(limit: int = 20) -> list[dict[str, Any]]:
         item = dict(raw)
         item["id"] = str(track_id)
         item["views"] = max(0, int((views or {}).get(track_id) or 0))
-        if item["views"] > 0:
+        item["likes"] = len(_uids((likes or {}).get(track_id)))
+        if item["views"] > 0 or item["likes"] > 0:
             result.append(item)
-    result.sort(key=lambda item: (item["views"], int(item.get("duration") or 0)), reverse=True)
+    result.sort(key=lambda item: (item["likes"], item["views"],
+                                  int(item.get("duration") or 0)), reverse=True)
     return result[:max(1, min(int(limit), 100))]
 
 
@@ -208,12 +443,19 @@ async def random_track() -> dict[str, Any] | None:
     return {**raw, "id": track_id}
 
 
+def _clean_track_id(value: Any) -> str:
+    """Единая нормализация ID трека: обрезаем до 80 символов, как в каталоге."""
+    return str(value or "").strip()[:80]
+
+
 def _clean_playlist(raw: dict[str, Any], playlist_id: str = "") -> dict[str, Any]:
     return {
         "id": str(raw.get("id") or playlist_id)[:16],
         "name": music.safe_title(str(raw.get("name") or "Плейлист")),
         "founder_id": str(raw.get("founder_id") or ""),
-        "tracks": list(dict.fromkeys(str(item) for item in (raw.get("tracks") or []) if item))[:MAX_PLAYLIST_TRACKS],
+        "tracks": list(dict.fromkeys(
+            tid for tid in (_clean_track_id(item) for item in (raw.get("tracks") or [])) if tid
+        ))[:MAX_PLAYLIST_TRACKS],
         "liked_by": _uids(raw.get("liked_by")),
         "views": max(0, int(raw.get("views") or 0)),
         "likes": len(_uids(raw.get("liked_by"))),
@@ -224,83 +466,107 @@ def _clean_playlist(raw: dict[str, Any], playlist_id: str = "") -> dict[str, Any
 
 async def create_public_playlist(uid: str | int, name: str, *, is_public: bool = True) -> dict[str, Any] | None:
     uid = str(uid)
-    async with _lock:
-        playlists = dict(await storage.meta_get(PLAYLISTS_KEY, {}) or {})
-        owned = [item for item in playlists.values()
-                 if isinstance(item, dict) and str(item.get("founder_id")) == uid]
-        if len(owned) >= MAX_PUBLIC_PLAYLISTS:
-            return None
-        playlist_id = secrets.token_hex(8)
-        item = _clean_playlist({
-            "id": playlist_id, "name": name, "founder_id": uid,
-            "is_public": is_public, "created": int(time.time()),
-        }, playlist_id)
-        playlists[playlist_id] = item
-        await storage.meta_set(PLAYLISTS_KEY, playlists)
-        return dict(item)
+    return await _apply_playlists(lambda playlists: _create_playlist(
+        playlists, uid, name, is_public=is_public
+    ))
+
+
+def _create_playlist(playlists: dict[str, Any], uid: str, name: str,
+                     *, is_public: bool = True) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Новый плейлист. Возвращает (всё хранилище, созданный плейлист или None)."""
+    owned = [item for item in playlists.values()
+             if isinstance(item, dict) and str(item.get("founder_id")) == uid]
+    if len(owned) >= MAX_PUBLIC_PLAYLISTS:
+        return playlists, None
+    playlist_id = secrets.token_hex(8)
+    item = _clean_playlist({
+        "id": playlist_id, "name": name, "founder_id": uid,
+        "is_public": is_public, "created": int(time.time()),
+    }, playlist_id)
+    return {**playlists, playlist_id: item}, dict(item)
+
+
+async def _apply_playlists(update) -> Any:
+    """Атомарное обновление плейлистов под кросс-процессной блокировкой."""
+    async with _meta_lock_ctx():
+        return await _meta_update(PLAYLISTS_KEY, update)
 
 
 async def toggle_public_track(playlist_id: str, uid: str | int, track_id: str) -> bool | None:
     uid = str(uid)
-    async with _lock:
-        playlists = dict(await storage.meta_get(PLAYLISTS_KEY, {}) or {})
-        raw = playlists.get(playlist_id)
-        if not isinstance(raw, dict) or str(raw.get("founder_id")) != uid:
-            return None
-        item = _clean_playlist(raw, playlist_id)
-        tracks = list(item["tracks"])
-        if track_id in tracks:
-            tracks.remove(track_id)
-            added = False
-        elif len(tracks) >= MAX_PLAYLIST_TRACKS:
-            return None
-        else:
-            tracks.append(track_id)
-            added = True
-        item["tracks"] = tracks
-        playlists[playlist_id] = item
-        await storage.meta_set(PLAYLISTS_KEY, playlists)
-        return added
+    track_id = _clean_track_id(track_id)
+    if not track_id:
+        return None
+    return await _apply_playlists(lambda playlists: _toggle_playlist_track(
+        playlists, playlist_id, uid, track_id
+    ))
+
+
+def _toggle_playlist_track(playlists: dict[str, Any], playlist_id: str,
+                           uid: str, track_id: str) -> tuple[dict[str, Any], bool | None]:
+    """Одно обновление JSON: вернуть (хранилище, добавлено/убрано/отказ)."""
+    raw = playlists.get(playlist_id)
+    if not isinstance(raw, dict) or str(raw.get("founder_id")) != uid:
+        return playlists, None
+    item = _clean_playlist(raw, playlist_id)
+    tracks = list(item["tracks"])
+    if track_id in tracks:
+        tracks.remove(track_id)
+        added = False
+    elif len(tracks) >= MAX_PLAYLIST_TRACKS:
+        return playlists, None
+    else:
+        tracks.append(track_id)
+        added = True
+    item["tracks"] = tracks
+    return {**playlists, playlist_id: item}, added
 
 
 async def public_playlist_view(playlist_id: str, viewer_id: str | int, *, count_view: bool = True) -> dict[str, Any] | None:
     viewer_id = str(viewer_id)
-    async with _lock:
-        playlists = dict(await storage.meta_get(PLAYLISTS_KEY, {}) or {})
-        raw = playlists.get(playlist_id)
-        if not isinstance(raw, dict):
-            return None
-        item = _clean_playlist(raw, playlist_id)
-        if not item["is_public"] and item["founder_id"] != viewer_id:
-            return None
-        if count_view and item["founder_id"] != viewer_id:
-            item["views"] += 1
-            playlists[playlist_id] = item
-            await storage.meta_set(PLAYLISTS_KEY, playlists)
-        return dict(item)
+    return await _apply_playlists(lambda playlists: _view_playlist(
+        playlists, playlist_id, viewer_id, count_view=count_view
+    ))
 
 
-async def toggle_playlist_like(playlist_id: str, uid: str | int) -> bool:
+def _view_playlist(playlists: dict[str, Any], playlist_id: str, viewer_id: str,
+                   *, count_view: bool) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    raw = playlists.get(playlist_id)
+    if not isinstance(raw, dict):
+        return playlists, None
+    item = _clean_playlist(raw, playlist_id)
+    if not item["is_public"] and item["founder_id"] != viewer_id:
+        return playlists, None
+    if count_view and item["founder_id"] != viewer_id:
+        item["views"] += 1
+        playlists = {**playlists, playlist_id: item}
+    return playlists, dict(item)
+
+
+async def toggle_playlist_like(playlist_id: str, uid: str | int) -> bool | None:
     uid = str(uid)
-    async with _lock:
-        playlists = dict(await storage.meta_get(PLAYLISTS_KEY, {}) or {})
-        raw = playlists.get(playlist_id)
-        if not isinstance(raw, dict):
-            return False
-        item = _clean_playlist(raw, playlist_id)
-        if not item["is_public"] and item["founder_id"] != uid:
-            return False
-        users = list(item["liked_by"])
-        active = uid not in users
-        if active:
-            users.append(uid)
-        else:
-            users.remove(uid)
-        item["liked_by"] = users
-        item["likes"] = len(users)
-        playlists[playlist_id] = item
-        await storage.meta_set(PLAYLISTS_KEY, playlists)
-        return active
+    return await _apply_playlists(lambda playlists: _like_playlist(
+        playlists, playlist_id, uid
+    ))
+
+
+def _like_playlist(playlists: dict[str, Any], playlist_id: str,
+                   uid: str) -> tuple[dict[str, Any], bool | None]:
+    raw = playlists.get(playlist_id)
+    if not isinstance(raw, dict):
+        return playlists, None
+    item = _clean_playlist(raw, playlist_id)
+    if not item["is_public"] and item["founder_id"] != uid:
+        return playlists, None
+    users = list(item["liked_by"])
+    active = uid not in users
+    if active:
+        users.append(uid)
+    else:
+        users.remove(uid)
+    item["liked_by"] = users
+    item["likes"] = len(users)
+    return {**playlists, playlist_id: item}, active
 
 
 async def user_playlists(uid: str | int) -> list[dict[str, Any]]:
@@ -321,28 +587,36 @@ async def top_playlists(limit: int = 20) -> list[dict[str, Any]]:
 
 
 async def delete_public_playlist(playlist_id: str, uid: str | int) -> bool:
-    async with _lock:
-        playlists = dict(await storage.meta_get(PLAYLISTS_KEY, {}) or {})
-        raw = playlists.get(playlist_id)
-        if not isinstance(raw, dict) or str(raw.get("founder_id")) != str(uid):
-            return False
-        playlists.pop(playlist_id, None)
-        await storage.meta_set(PLAYLISTS_KEY, playlists)
-        return True
+    return await _apply_playlists(lambda playlists: _delete_playlist(
+        playlists, playlist_id, str(uid)
+    ))
+
+
+def _delete_playlist(playlists: dict[str, Any], playlist_id: str,
+                     uid: str) -> tuple[dict[str, Any], bool]:
+    raw = playlists.get(playlist_id)
+    if not isinstance(raw, dict) or str(raw.get("founder_id")) != uid:
+        return playlists, False
+    rest = dict(playlists)
+    rest.pop(playlist_id, None)
+    return rest, True
 
 
 async def clear_public_playlist(playlist_id: str, uid: str | int) -> bool:
     """Убрать все треки из плейлиста (только владелец)."""
-    async with _lock:
-        playlists = dict(await storage.meta_get(PLAYLISTS_KEY, {}) or {})
-        raw = playlists.get(playlist_id)
-        if not isinstance(raw, dict) or str(raw.get("founder_id")) != str(uid):
-            return False
-        item = _clean_playlist(raw, playlist_id)
-        item["tracks"] = []
-        playlists[playlist_id] = item
-        await storage.meta_set(PLAYLISTS_KEY, playlists)
-        return True
+    return await _apply_playlists(lambda playlists: _clear_playlist(
+        playlists, playlist_id, str(uid)
+    ))
+
+
+def _clear_playlist(playlists: dict[str, Any], playlist_id: str,
+                    uid: str) -> tuple[dict[str, Any], bool]:
+    raw = playlists.get(playlist_id)
+    if not isinstance(raw, dict) or str(raw.get("founder_id")) != uid:
+        return playlists, False
+    item = _clean_playlist(raw, playlist_id)
+    item["tracks"] = []
+    return {**playlists, playlist_id: item}, True
 
 
 async def reaction_state(track_id: str, uid: str | int) -> dict[str, int]:

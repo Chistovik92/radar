@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from .models import Base
 
+POSTGRES_PREFIXES = ("postgresql+asyncpg://", "postgresql://", "postgres://")
+
 
 class Database:
     def __init__(self, url: str, echo: bool = False) -> None:
@@ -34,35 +36,42 @@ class Database:
                 cursor.close()
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
 
+    @property
+    def is_postgres(self) -> bool:
+        return self.url.startswith(POSTGRES_PREFIXES)
+
     async def create_schema(self) -> None:
         async with self.engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
         await self._add_missing_columns()
 
     async def _add_missing_columns(self) -> None:
-        """Дописывает новые столбцы через ALTER TABLE (для уже существующих баз).
+        """Дописывает новые столбцы в существующие таблицы.
 
         ``create_all`` создаёт только отсутствующие таблицы, но не столбцы.
         Колонка ``delivered`` появилась в 6.0.2 — на старой базе её нет, а
-        delivery_worker без неё не различит доставленные ответы.
+        delivery_worker без неё не различит доставленные ответы. Для SQLite
+        используется ``PRAGMA table_info``, для PostgreSQL — ``information_schema``.
         """
         from sqlalchemy import text
 
+        query = (
+            text("SELECT column_name FROM information_schema.columns "
+                 "WHERE table_name = 'ticket_messages'")
+            if self.is_postgres
+            else text("PRAGMA table_info(ticket_messages)")
+        )
         try:
             async with self.engine.begin() as connection:
-                columns = await connection.run_sync(
-                    lambda sync_conn: {
-                        row[1] for row in sync_conn.execute(
-                            text("PRAGMA table_info(ticket_messages)")
-                        ).fetchall()
-                    } if self.url.startswith("sqlite") else set()
-                )
-        except Exception:  # noqa: BLE001 — не-SQLite или таблицы ещё нет
+                rows = (await connection.execute(query)).fetchall()
+                columns = {row[0] if self.is_postgres else row[1] for row in rows}
+        except Exception:  # noqa: BLE001 — таблицы ещё нет или нет прав на инспекцию
             return
         if "delivered" not in columns:
             async with self.engine.begin() as connection:
+                default = "FALSE" if self.is_postgres else "0"
                 await connection.execute(
-                    text("ALTER TABLE ticket_messages ADD COLUMN delivered BOOLEAN NOT NULL DEFAULT 0")
+                    text(f"ALTER TABLE ticket_messages ADD COLUMN delivered BOOLEAN NOT NULL DEFAULT {default}")
                 )
 
     @asynccontextmanager

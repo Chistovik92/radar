@@ -76,6 +76,25 @@ def url_for(backend: str) -> str:
     raise TransferError(f"Незнакомый вид базы: «{backend}». Нужен sqlite или postgres.")
 
 
+def _canonical(url: str) -> str:
+    """Канонический адрес для проверки «источник == цель».
+
+    До 6.0.4 сравнивались сырые строки, поэтому один и тот же SQLite-файл
+    (относительный и абсолютный путь) или один PostgreSQL с разными
+    префиксами драйвера не считались совпадением — и при --replace
+    очищалась единственная база, из которой шло чтение.
+    """
+    text = (url or "").strip()
+    if text.startswith("sqlite"):
+        path = text.split(":///", 1)[-1]
+        return "sqlite:" + os.path.normcase(os.path.abspath(path))
+    for prefix in ("postgresql+asyncpg://", "postgresql+psycopg2://",
+                   "postgresql://", "postgres://"):
+        if text.startswith(prefix):
+            return "postgresql://" + text[len(prefix):]
+    return text
+
+
 def _engine(url: str) -> AsyncEngine:
     if url.startswith("sqlite"):
         return create_async_engine(url, connect_args={"timeout": 30})
@@ -119,7 +138,7 @@ async def counts(url: str) -> dict[str, int]:
 
 async def copy(source_url: str, target_url: str, *, replace: bool = False) -> dict[str, int]:
     """Перенести все данные. Возвращает {таблица: строк}."""
-    if source_url == target_url:
+    if _canonical(source_url) == _canonical(target_url):
         raise TransferError("Источник и цель — одна и та же база.")
     source, target = _engine(source_url), _engine(target_url)
     try:

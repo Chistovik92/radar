@@ -40,6 +40,7 @@ MANIFEST = [
     "radar/netcache.py",
     "radar/roles.py",
     "radar/ratelimit.py",
+    "radar/releases.py",
     "radar/matching.py",
     "radar/identity.py",
     "radar/features.py",
@@ -234,6 +235,11 @@ MANIFEST = [
     "multitool/linkcheck/analyze.py",
     "multitool/linkcheck/netcheck.py",
     "multitool/linkcheck/report.py",
+    "radar/supervisor.py",
+    "radar/startup.py",
+    "radar/handlers/media_helpers.py",
+    "radar/handlers/media_format.py",
+    "radar/web/panel_assets.py",
 ]
 
 def version() -> str:
@@ -275,6 +281,14 @@ def main() -> None:
     if "@@FILES@@" not in template:
         sys.exit("В шаблоне нет маркера @@FILES@@")
     result = template.replace("@@VERSION@@", current).replace("@@FILES@@", render_files())
+    # Встроенный restore.sh раньше поддерживался вручную в шаблоне и
+    # разошёлся с tools/restore.sh: на сервере появлялись два разных скрипта.
+    # Берём единственный источник правды — рабочий tools/restore.sh.
+    marker = "__RESTORE_SCRIPT__\nRADAR_RESTORE_EOF"
+    if marker not in result:
+        sys.exit("В шаблоне нет маркера встроенного restore.sh")
+    restore_body = (ROOT / "tools" / "restore.sh").read_text("utf-8").rstrip("\n")
+    result = result.replace(marker, restore_body + "\nRADAR_RESTORE_EOF", 1)
     # newline="\n" обязателен: без него write_text на Windows переводит
     # строки в CRLF, и рабочий install.sh перестаёт запускаться на
     # сервере (bash видит \r в shebang). В git файл нормализуется

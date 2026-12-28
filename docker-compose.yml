@@ -91,10 +91,11 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      SUPPORT_DB_FILE: data/support.db
-      SUPPORT_EXPORT_DIR: data/exports
+      SUPPORT_DB_FILE: data/support/support.db
+      SUPPORT_EXPORT_DIR: data/support/exports
     volumes:
       - ./data/support:/app/data
+      - ./.env:/app/.env:ro
     deploy:
       resources:
         limits:

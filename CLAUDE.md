@@ -175,7 +175,7 @@ for f in tests/test_*.py; do python3 -m unittest "tests.$(basename "$f" .py)" ||
    origin vX`, — и релиз на готовом теге выходит при следующем запуске.
 3. **Номер правится разом везде:** `radar/__init__.py`, `README.md`,
    `README.en.md`, `docs/STATUS.md` (строка в истории версий), список
-   `RELEASES` в `main.py` (оттуда администрация получает changelog)
+   `RELEASES` в `radar/releases.py` (оттуда администрация получает changelog)
    и этот файл. Установщик пересобирается после смены номера.
    За соблюдением следит `tools/lint_release.py` — без него `RELEASES`
    отстал на восемь выпусков, и после каждого обновления рассылалось

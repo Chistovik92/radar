@@ -635,6 +635,18 @@ class TestBackup(unittest.TestCase):
         self.assertIsNone(self.backup.find(".hidden"))
         self.assertIsNone(self.backup.find(""))
 
+    def test_find_rejects_foreign_names_and_symlinks(self):
+        """Выдаём только свои архивы, не произвольные файлы и не симлинки."""
+        path, _ = self.backup.create_sync("тест")
+        self.assertEqual(self.backup.find(path.name), path)
+        (self.backup.directory() / "secret.txt").write_text("x", encoding="utf-8")
+        self.assertIsNone(self.backup.find("secret.txt"))
+        self.assertIsNone(self.backup.find("radar-backup-6.0.4-20260101-000000.tar.gz"))
+        if os.name != "nt":  # симлинки на Windows требуют привилегий
+            link = self.backup.directory() / "radar-backup-6.0.4-20260101-000000.tar.gz"
+            link.symlink_to(path)
+            self.assertIsNone(self.backup.find(link.name))
+
     def test_create_makes_archive(self):
         path, error = self.backup.create_sync("тест")
         self.assertEqual(error, "")

@@ -52,7 +52,7 @@ Three rules that are not worked around:
    it is concerned. Since 5.0 the tag and the release are created by GitHub Actions
    (`.github/workflows/release.yml`) after green CI on `main`, when that
    number has not been released yet; the text comes from
-   `docs/releases/<version>.md`, or from `RELEASES` in `main.py` if there
+   `docs/releases/<version>.md`, or from `RELEASES` in `radar/releases.py` if there
    is no such file.
 3. **The number is updated everywhere at once:** `radar/__init__.py`,
    `README.md`, `README.en.md`, `docs/STATUS.md` (the version history row)
@@ -1113,11 +1113,12 @@ for signs of fraud.
    In 4.9.4.6 private posts are first attempted without cookies at
    all: YouTube clients ios/tv_embedded/web_safari (the web client
    from a datacenter address increasingly gets "Sign in to confirm
-   you're not a bot") and public post mirrors — ddinstagram and
-   fxtwitter — for images; on a login error the bot tries to fetch
-   the images itself. ⚠️ Mirrors are third-party services, the path
-   is not verified on a live server; cookies remain the last resort.
-   In 4.9.4.7 the clients became a cascade: cookieless clients failed
+   you're not a bot") and the public X mirror — fxtwitter — for
+   images; ddinstagram was removed in 4.9.9.2 (domain no longer exists).
+   On a login error the bot tries to fetch the images itself. ⚠️ The
+   mirror is a third-party service, the path is not verified on a live
+   server; cookies remain the last resort.
+   In 4.9.4.7 YouTube clients became a cascade: cookieless clients failed
    to open some videos ("video unavailable" on a working one), so
    after a miss yt-dlp's defaults take the next step, and the step
    that worked is remembered for the download. The link interception
@@ -1993,7 +1994,7 @@ personal data, the transaction limit is 10 000 ₽.
 
 ---
 
-## 6.0.0 — CMS, music and the support bot (two bots) 🔜 planned
+## 6.0.0 — CMS, music and the support bot (two bots) ✅ 22.11.2026
 
 A big update: a lightweight content-management engine (CMS) for the site, a
 public music catalog with search and social mechanics, a separate support-ticket
@@ -2025,6 +2026,58 @@ Full description — [PLAN_6_0_0.md](PLAN_6_0_0.md); part details — in
    `support_image`, its own `SUPPORT_*` in `.env`. `doctor.py` checks both.
 
 What used to sit under 6.0/6.5/7.0 is shifted to **7.0.0 / 7.5.0 / 8.0.0**.
+
+## 6.0.1 — RustDesk image back on `latest` ✅ 22.11.2026
+
+- The current RustDesk 1.1.16 release with the CVE-2026-30784 fix is pulled
+  automatically by new installs; existing ones update with `docker compose pull`.
+- Version 6.0.1 is aligned across all files.
+
+## 6.0.2 — music catalog like not_a_music, "Site" link and tickets in the panel ✅ 22.11.2026
+
+- The music catalog was brought in line with `not_a_music`: updated main menu,
+  ❤️/👎/👁 counters and the user's reaction state on the track card, per-item
+  removal and "clear history" in favourites/history, recent queries 🔁 on the
+  search screen.
+- A subscriber saves a catalog track into the personal library ("My tracks")
+  with one button (`mss:tolocal`); `/profile` shows local and social music
+  together (`_profile_music_body`).
+- The "Site" link in the web-panel header opens the landing page.
+- The "Support" section (`radar/web/support_tickets.py`) for moderator+ reads
+  and writes `support.db` directly; the background `delivery_worker` in
+  `support/main.py` delivers operator replies to authors in Telegram
+  (`delivered` column, ALTER TABLE on an existing database).
+- Version 6.0.2 is aligned across all files.
+
+## 6.0.3 — music catalog routing fixed ✅ 22.11.2026
+
+- The `music_search` flag is enabled by default (`default=True` in
+  `radar/features.py`).
+- The `mus:menu` handler in `radar/handlers/music.py` redirects to
+  `music_search.catalog_menu()` when the flag is on; `state` comes via DI.
+- The "🎵 Music" button in the main menu now opens the new catalog: 🏆 Top /
+  ⭐ Favourites / 🔍 Search / 🎵 Playlists / 🕘 History / 🎲 Random /
+  🏆 Top playlists / 👤 Profile / ℹ️ Help / ◀️ My music.
+- Version 6.0.3 is aligned across all files.
+
+## 6.0.4 — listening, local playlists and support role sync ✅ 22.11.2026
+
+- The catalog track card gained a "▶️ Listen" button and duration
+  (`track_card_text`). A track saved to "My tracks" remembers its catalog
+  `source` id (`radar/music.py::add_track`, `find_by_source`), so local
+  playlist buttons (`mss:localpl:`) appear right in the catalog and the save
+  button becomes "✅ Already in 'My tracks'".
+- "Share" sends an MP3 file once the track has been listened to (cached
+  `file_id`), otherwise it honestly says to listen in the bot first; an empty
+  public-playlist screen explains that a new playlist will be created.
+- Panel: `support_tickets.sync_role` + `repo.set_role_direct` sync the
+  operator's role from the main `radar` database into `support.db` when the
+  "Support" section opens (`SUPPORT_ADMIN_ID` is not downgraded), so moderators
+  see other people's tickets.
+- In the working tree, video-download monetization was additionally revoked:
+  `media_download` is on by default, the daily quota is removed and
+  `MEDIA_MIN_ROLE=user`; see [STATUS.md](STATUS.md).
+- Version 6.0.4 is aligned across all files.
 
 ---
 

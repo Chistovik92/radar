@@ -7,6 +7,7 @@ import Support from './pages/Support';
 import Downloads from './pages/Downloads';
 import Projects from './pages/Projects';
 import './styles.css';
+import './mobile.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

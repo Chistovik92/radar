@@ -24,7 +24,7 @@ STRINGS: dict[str, str] = {
     "menu.alerts": "⚙️ 通知",
     "menu.suggest": "📢 推荐信息源",
     "menu.invite": "🔗 邀请",
-    "menu.digest": "📰 新闻摘要",
+    "menu.digest": "📰 分支档案",
     "menu.sos": "🆘 SOS",
     "menu.assistant": "🧠 AI 助手",
     "menu.manage": "🛠 管理",
@@ -32,12 +32,13 @@ STRINGS: dict[str, str] = {
     "menu.history": "📖 历史",
     "menu.media": "🎬 下载视频",
     "menu.partners": "🤝 合作项目",
-    "menu.groups": "💬 我们的群聊",
-    "groups.title": "💬 <b>我们的群聊</b>",
-    "groups.hint": "点按群聊即可打开。部分群需要申请加入——由群管理员审批。",
-    "groups.empty": "暂时没有可加入的群聊。",
+    "menu.groups": "💬 神盾局频道",
+    "groups.title": "💬 <b>我们的频道</b>",
+    "groups.hint": "点按频道即可打开。部分频道需要申请加入——由频道管理员审批。",
+    "groups.empty": "暂时没有可加入的频道。",
     "menu.home": "🏠 主菜单",
     "menu.back": "◀️ 返回",
+    "menu.about": "🛡 神盾局档案 / 个人资料",
 
     # --- 链接检查 ---
     "linkcheck.off": "链接检查已关闭。",
@@ -53,11 +54,17 @@ STRINGS: dict[str, str] = {
     "linkcheck.section": "🔍 <b>链接检查</b>\n\n"
                          "分析地址是否有欺诈迹象：仿冒品牌的相似字符、"
                          "他人域名、跳转、域名年龄、Safe Browsing 名单。",
-    "menu.linkcheck": "🔍 检查链接",
+    "menu.linkcheck": "🔍 九头蛇链接扫描器",
     "menu.music": "🎵 音乐",
     "menu.sub_button": "💳 订阅 — 不限次数检查",
-    "help.cmd_linkcheck": "/check &lt;链接&gt; — 检查链接是否有诈骗迹象",
+    "help.cmd_linkcheck": "/check &lt;链接&gt; — 九头蛇扫描器：检查链接是否有诈骗迹象",
     "help.cmd_music": "/music — 音乐与播放列表",
+    "help.cmd_music": "/music — 音乐与播放列表",
+    "help.cmd_findmusic": "/findmusic &lt;关键词&gt; — 搜索音乐目录\n"
+                         "/catalog — 音乐目录",
+    "manage.subscription": "💳 订阅",
+    "settings.tz.label": "🕓 时区",
+    "help.cmd_music": "/mymusic — 我的音乐与播放列表",
 
     # --- VPN (5.0) ---
     "menu.vpn": "🔐 VPN",
@@ -244,7 +251,7 @@ STRINGS: dict[str, str] = {
     "media.quota.buy": "⭐️ 一个月不限量",
     "media.too_big": "文件超过上限。",
     "media.looking": "🔎 <b>正在查看链接…</b>",
-    "media.slow_probe": "❌ 网站在 90 秒内没有响应。",
+    "media.slow_probe": "❌ 网站在 120 秒内没有响应。",
     "media.pick_quality": "🎯 <b>请选择清晰度：</b>",
     "media.pick_note": "<i>发送上限为 {limit} MB。带 ⚠️ 的选项放不下。</i>",
     "media.btn_text": "📝 描述文字",
@@ -478,10 +485,10 @@ STRINGS: dict[str, str] = {
     "help.commands_title": "命令",
     "help.cmd_basic": "/menu — 菜单 - /id — 您的 ID 和角色 - /cancel — 重置输入",
     "help.cmd_partner": "/partner — 合作项目",
-    "help.cmd_assistant": "/ai &lt;问题&gt; — AI 助手 - /aireset — 清除上下文",
+    "help.cmd_assistant": "/ai &lt;问题&gt; — 佐拉分析：AI 助手 - /aireset — 清除上下文",
     "help.cmd_quota": "/quota — Gemini 配额使用情况",
     "help.cmd_admin1": "/stats — 系统统计 - /models — Gemini 模型",
-    "help.cmd_admin2": "/digest — 新闻摘要 - /sos — SOS 按钮",
+    "help.cmd_admin2": "/digest — 分支档案：新闻摘要 - /sos — SOS 按钮",
     "help.cmd_admin3": "/media — 通过链接下载视频 - /panel — 网页面板",
     "help.cmd_super1": (
         "/features — 系统功能\n"
@@ -495,6 +502,12 @@ STRINGS: dict[str, str] = {
 
     # --- 欢迎语与通用标题 ---
     "app.title": "雷达",
+    "shield.header": "神盾局 // 雷达城市情报处",
+    "shield.access": "许可等级",
+    "shield.codename": "天空母舰在线",
+    "shield.branch": "多元宇宙分支",
+    "help.protocols_title": "神盾局协议",
+    "help.protocols_note": "九头蛇从未沉睡：请按以下协议核查信息源与链接。",
     "greeting.assistant": (
         "🧠 <i>AI 助手已启用：直接在聊天中提问，"
         "或使用 /ai。</i>"
@@ -756,7 +769,7 @@ STRINGS: dict[str, str] = {
                    "剩余：频道 {channels}，订阅源 {feeds}。",
 
     # --- “管理”部分 ---
-    "manage.sources": "📡 信息源",
+    "manage.sources": "📡 信息源 / 神盾局频道",
     "manage.users": "👥 用户",
     "manage.stats": "📊 统计",
     "manage.metrics": "🩺 指标与健康状况",

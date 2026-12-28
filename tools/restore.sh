@@ -132,6 +132,11 @@ fi
 # кладут файлы базы россыпью в корень архива, без каталога data/.
 # До 4.8.2.2 restore.sh, как и установщик, молча их выбрасывал.
 found_db=false
+if [ -f "$STAGING/radar.db" ]; then
+    # Старый -wal/-shm в целевой папке нельзя оставлять: если в архиве
+    # консистентный снимок без WAL, SQLite приложит чужой WAL к новой базе.
+    rm -f "$APP_DIR/data/radar.db-wal" "$APP_DIR/data/radar.db-shm"
+fi
 for dbfile in radar.db radar.db-wal radar.db-shm db.json; do
     if [ -f "$STAGING/$dbfile" ]; then
         cp "$STAGING/$dbfile" "$APP_DIR/data/"
@@ -211,7 +216,9 @@ if [ "$BACKEND" = "postgres" ] && [ -f "$APP_DIR/data/restore-database.sql" ]; t
         sleep 2
     done
     if [ "$ready" = true ] \
-        && docker exec -i radar_db psql -U "$DB_USER" -d "$DB_NAME" \
+        && docker exec -i radar_db psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME" \
+               -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" >/dev/null 2>&1 \
+        && docker exec -i radar_db psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME" \
                < "$APP_DIR/data/restore-database.sql" >/dev/null 2>&1; then
         ok "Дамп базы залит"
         # Переименован, чтобы повторный запуск не заливал дамп поверх базы.
@@ -219,7 +226,9 @@ if [ "$BACKEND" = "postgres" ] && [ -f "$APP_DIR/data/restore-database.sql" ]; t
            "$APP_DIR/data/restore-database.sql.applied" 2>/dev/null || true
     else
         warn "Дамп не залился — сделайте это руками и перезапустите бота:"
-        printf "    docker exec -i radar_db psql -U %s %s < %s\n" \
+        printf "    docker exec -i radar_db psql -v ON_ERROR_STOP=1 -U %s -d %s -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'\n" \
+            "$DB_USER" "$DB_NAME"
+        printf "    docker exec -i radar_db psql -v ON_ERROR_STOP=1 -U %s -d %s < %s\n" \
             "$DB_USER" "$DB_NAME" "$APP_DIR/data/restore-database.sql"
         printf "    cd %s && docker compose restart radar\n" "$APP_DIR"
     fi

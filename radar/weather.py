@@ -423,7 +423,7 @@ async def deliver(
     отрисовалось, не ушло в Telegram. Молчания быть не должно.
     """
     from . import features, i18n
-    from .tg import send_html
+    from .tg import send_html, bot
 
     lang = i18n.language_of(user)
 
@@ -440,7 +440,11 @@ async def deliver(
         if wants_picture:
             from . import weather_image
 
-            picture = weather_image.render(data, title, lang)
+            try:
+                picture = weather_image.render(data, title, lang)
+            except Exception:  # noqa: BLE001
+                log.exception("Картинка погоды не отрисована, отправляю текстом")
+                picture = None
 
     from .identity import is_telegram
 
@@ -449,17 +453,21 @@ async def deliver(
         await send_html(chat_id, render(data, title, lang), markup)
         return
 
-    from aiogram.types import BufferedInputFile
+    # Невыполненный запрос или таймаут Telegram не должны ронять цикл
+    # рассылки: человеку всё равно уходит текстовая сводка (или отказ
+    # сервиса, если данные не получены).
+    if data.ok:
+        try:
+            from aiogram.types import BufferedInputFile
 
-    from .tg import bot
+            await bot.send_photo(
+                int(chat_id),
+                BufferedInputFile(picture, filename="weather.png"),
+                caption=title,
+                reply_markup=markup,
+            )
+            return
+        except Exception:  # noqa: BLE001
+            log.exception("Картинка погоды не ушла, отправляю текстом")
 
-    try:
-        await bot.send_photo(
-            int(chat_id),
-            BufferedInputFile(picture, filename="weather.png"),
-            caption=title,
-            reply_markup=markup,
-        )
-    except Exception:  # noqa: BLE001
-        log.exception("Картинка погоды не ушла, отправляю текстом")
-        await send_html(chat_id, render(data, title, lang), markup)
+    await send_html(chat_id, render(data, title, lang), markup)

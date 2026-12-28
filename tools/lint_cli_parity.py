@@ -60,6 +60,7 @@ BOT: dict[str, str] = {
     "digestprice": "cli:keys", "history": "cli:history",
     "media": "na:загрузка видео по ссылке человека; расход музыки — music usage", "metrics": "cli:metrics",
     "models": "cli:ai", "music": "cli:music",
+    "mymusic": "cli:music", "vpn": "cli:vpn",
     "findmusic": "na:интерактивный поиск и прослушивание музыки в Telegram (также /catalog)",
     "network": "cli:net", "partner": "cli:partners",
     "perf": "cli:perf", "provider": "cli:ai",
@@ -67,6 +68,10 @@ BOT: dict[str, str] = {
     "short": "cli:links", "sos": "na:тревога человека о собственной безопасности: послать её за него нельзя",
     "sub": "cli:subs", "subscription": "cli:subs",
     "warn": "cli:chats",
+    # Псевдонимы Command("...", "..."), раньше не попадавшие в проверку:
+    "ban": "cli:chats", "unban": "cli:chats", "mute": "cli:chats",
+    "modoff": "cli:chats", "partners": "cli:partners",
+    "catalog": "cli:music", "health": "cli:perf", "lang": "cli:users",
 }
 
 # --------------------------------------------------------------------------
@@ -127,6 +132,11 @@ PANEL: dict[str, str] = {
     "/support-tickets/{ticket_id}/reply": "na:тикет поддержки — ответ оператора",
     "/support-tickets/{ticket_id}/close": "na:тикет поддержки — закрытие",
     "/support-tickets/{ticket_id}/priority": "na:тикет поддержки — приоритет",
+    # Маршруты Mini App (radar/web/appapi.py): паритет проверяет весь radar/web/*.py.
+    "/api/v1/app/ping": "na:внутренний вызов Telegram Mini App",
+    "/api/v1/app/me": "na:личные данные в Telegram Mini App",
+    "/api/v1/app/link": "na:привязка аккаунта в Telegram Mini App",
+    "/api/v1/app/subscriptions": "na:подписки в Telegram Mini App",
 }
 
 
@@ -135,13 +145,20 @@ def found_bot() -> set[str]:
     paths = list((ROOT / "radar").rglob("*.py")) + [ROOT / "main.py"]
     for path in paths:
         text = path.read_text(encoding="utf-8")
-        names.update(re.findall(r'Command\("([a-z_0-9]+)"', text))
+        # Command("catalog", "музыка") — псевдонимы тоже команды бота;
+        # раньше бралось только первое имя, и 8 алиасов не проверялись.
+        for group in re.findall(r'Command\(([^)]*)\)', text):
+            names.update(re.findall(r'"([a-z_0-9]+)"', group))
     return names
 
 
 def found_panel() -> set[str]:
-    text = (ROOT / "radar" / "web" / "panel.py").read_text(encoding="utf-8")
-    return set(re.findall(r'web\.(?:get|post)\("(/[^"]*)"', text))
+    paths = list((ROOT / "radar" / "web").rglob("*.py"))
+    names: set[str] = set()
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        names.update(re.findall(r'web\.(?:get|post)\("(/[^"]*)"', text))
+    return names
 
 
 def cli_commands() -> set[str]:

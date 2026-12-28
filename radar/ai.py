@@ -545,6 +545,10 @@ async def _openai_chat(
     тот же путь: до этого свободный диалог умел говорить только с Gemini,
     и выбор провайдера в боте на него не влиял — человек переключал
     провайдера и не понимал, почему ничего не изменилось.
+
+    С 6.0.5 все OpenAI-провайдеры идут через общий лимитер, семафор,
+    таймаут `config.AI_TIMEOUT` и ретраи: раньше `_openai_batch` ходил
+    напрямую, минуя квоту, и расход фонового разбора не учитывался вовсе.
     """
     import aiohttp
 
@@ -581,23 +585,42 @@ async def _openai_chat(
     if json_mode and name in ("deepseek", "openai", "mistral"):
         payload["response_format"] = {"type": "json_object"}
 
-    timeout = aiohttp.ClientTimeout(total=90)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            f"{base}/chat/completions",
-            json=payload,
-            headers={"Authorization": f"Bearer {api_key}"},
-        ) as response:
-            body = await response.text()
-            if response.status != 200:
-                raise AIError(f"{info.title} HTTP {response.status}: {body[:200]}")
-            data = json.loads(body)
+    if not await limiter.try_acquire(priority=False):
+        raise QuotaExceeded("нет свободной квоты для фонового анализа")
 
-    for choice in data.get("choices") or []:
-        content = (choice.get("message") or {}).get("content")
-        if content:
-            return str(content)
-    raise AIError(f"{info.title}: пустой ответ")
+    timeout = aiohttp.ClientTimeout(total=max(30, config.AI_TIMEOUT + 10))
+    last: AIError | None = None
+    for attempt in range(3):
+        try:
+            async with _semaphore:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.post(
+                        f"{base}/chat/completions",
+                        json=payload,
+                        headers={"Authorization": f"Bearer {api_key}"},
+                    ) as response:
+                        body = await response.text()
+                        if response.status != 200:
+                            limiter.note_rejection()
+                            last = AIError(
+                                f"{info.title} HTTP {response.status}: {body[:200]}"
+                            )
+                            if response.status in (429, 500, 502, 503, 504):
+                                await asyncio.sleep(2 * (attempt + 1))
+                                continue
+                            raise last
+                        data = json.loads(body)
+            for choice in data.get("choices") or []:
+                content = (choice.get("message") or {}).get("content")
+                if content:
+                    return str(content)
+            last = AIError(f"{info.title}: пустой ответ")
+        except asyncio.TimeoutError:
+            last = AIError(f"Таймаут запроса к {info.title} ({config.AI_TIMEOUT} с).")
+        except (aiohttp.ClientError, json.JSONDecodeError) as exc:
+            last = AIError(f"{info.title}: {type(exc).__name__}: {exc}")
+        await asyncio.sleep(2 * (attempt + 1))
+    raise last or AIError(f"{info.title}: ответ не получен")
 
 
 async def _openai_batch(prompt: str, name: str = "") -> str:
@@ -843,11 +866,19 @@ async def summarize_topic(title: str, entries: Sequence[str]) -> str:
     отдельно кратно поднял бы расход квоты, а выигрыш в читаемости даёт
     именно объединение — сводка вместо списка обрывков.
 
+    Работает с любым выбранным провайдером, а не только с Gemini:
+    `generate()` сама маршрутизирует OpenAI-совместимые сервисы.
     priority=False: подборки не срочные, и при нехватке квоты они обязаны
     уступить место оповещениям об опасности. Пустая строка означает
     «пересказа нет» — вызывающий покажет исходный список.
     """
-    if not ENABLED or not entries:
+    if not entries:
+        return ""
+
+    from . import provider as provider_choice
+
+    active = provider_choice.all_infos().get(provider_choice.current())
+    if not ENABLED and (active is None or active.kind != provider_choice.KIND_OPENAI):
         return ""
 
     listing = "\n".join(f"- {text[:400]}" for text in entries[:12])

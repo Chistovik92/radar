@@ -35,7 +35,7 @@ from aiogram.types import (
     Message,
 )
 
-from .. import mediaquota, redeem, roles, storage, subscription
+from .. import redeem, roles, storage, subscription
 from ..states import Form
 from ..textutils import esc
 from ..tg import back_kb, safe_edit
@@ -79,8 +79,7 @@ def _text(user: dict[str, Any], role: str) -> str:
         esc(subscription.describe(user, role)), "",
         "<b>Что открыто по подписке:</b>",
         "• новостные подборки по всем тематикам;",
-        f"• загрузка видео без дневного предела "
-        f"(без подписки — {mediaquota.FREE_PER_DAY} в сутки).", "",
+        "• полная версия видео ссылкой (крупнее предела Telegram);", "",
         "<b>Оповещения об опасности бесплатны всегда</b> и от подписки "
         "не зависят — платной тревога не станет никогда.", "",
         "Раздельно эти части не продаются: подписка одна на бота.",
@@ -125,8 +124,9 @@ async def buy(call: CallbackQuery) -> None:
     await safe_edit(
         call,
         "⭐️ <b>Оформление подписки</b>\n\n"
-        "Оплата звёздами Telegram. Подписка открывает подборки и загрузку "
-        "видео без дневного предела — раздельно эти части не продаются.",
+        "Оплата звёздами Telegram. Подписка открывает все тематики "
+        "новостных подборок и полную версию крупного видео ссылкой — "
+        "загрузка видео без дневного предела доступна всем.",
         InlineKeyboardMarkup(inline_keyboard=rows),
     )
 
@@ -255,7 +255,7 @@ async def admin(call: CallbackQuery, role: str) -> None:
         f"Тарифы: {esc(plans)}\n"
         f"Пробный период: {subscription.TRIAL_DAYS} дней, один раз на человека.\n"
         f"{esc(codes)}\n\n"
-        "Подписка одна на бота: оплата открывает и подборки, и загрузку "
-        "видео без дневного предела.",
+        "Подписка одна на бота: открывает все тематики подборок и полную "
+        "версию крупного видео ссылкой. Загрузка видео без предела — всем.",
         InlineKeyboardMarkup(inline_keyboard=rows),
     )

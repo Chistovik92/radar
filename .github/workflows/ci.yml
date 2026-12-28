@@ -99,6 +99,21 @@ jobs:
       - name: Порядок функций в install.sh
         run: python tools/lint_shellorder.py
 
+      - name: Установщик: подстановки и словарь
+        run: python tools/lint_installer.py
+
+      - name: Манифест установщика покрывает все модули
+        run: python tools/lint_manifest.py
+
+      - name: Паритет консоли с ботом и панелью
+        run: python tools/lint_cli_parity.py
+
+      - name: Отсылки канона в четырёх зонах
+        run: python tools/lint_lore.py
+
+      - name: Согласованность номера версии
+        run: python tools/lint_release.py
+
       - name: Синтаксис bash
         run: bash -n install.sh && bash -n tools/install.template.sh
 

@@ -738,6 +738,7 @@ def _render_page(title: str, subtitle: str, content: str) -> str:
 def render_privacy_page() -> str:
     return _render_page(
         "Политика конфиденциальности",
+        "ДОКУМЕНТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА: ВСЕ АГЕНТЫ · "
         "Сбор, использование и защита информации пользователей сервиса",
         PRIVACY_CONTENT,
     )
@@ -746,6 +747,7 @@ def render_privacy_page() -> str:
 def render_terms_page() -> str:
     return _render_page(
         "Пользовательское соглашение",
+        "ДОКУМЕНТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА: ВСЕ АГЕНТЫ · "
         "Правила использования, бесплатные и платные функции, ограничения ответственности",
         _with_plans(TERMS_CONTENT),
     )

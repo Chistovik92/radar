@@ -5,11 +5,11 @@
 за которым никто не следит, соблюдается ровно до первой спешки —
 и именно это произошло.
 
-**Поломка, ради которой написана проверка.** Список `RELEASES` в `main.py`
-остановился на 4.7.5.2, а `build_changelog` берёт из него два верхних
-выпуска. В результате после каждого обновления администрация получала одно
-и то же сообщение про 4.7.5.2 — при том что заголовок показывал настоящую
-версию. То есть сообщение не просто устарело, оно вводило в заблуждение:
+**Поломка, ради которой написана проверка.** Список `RELEASES` в
+`radar/releases.py` (раньше — в `main.py`) остановился на 4.7.5.2,
+а `build_changelog` берёт из него два верхних выпуска. В результате
+после каждого обновления администрация получала одно и то же сообщение
+про 4.7.5.2 — при том что заголовок показывал настоящую версию. То есть сообщение не просто устарело, оно вводило в заблуждение:
 «v4.7.10», а под ним изменения полугодовой давности. Продержалось это
 восемь выпусков, потому что проверять было нечем.
 
@@ -53,25 +53,28 @@ def current_version() -> str:
 
 
 def latest_release() -> str:
-    """Верхняя запись RELEASES из main.py.
+    """Верхняя запись RELEASES из radar/releases.py (или main.py в старых ветках).
 
-    Разбираем через ast, а не импортом: main.py тянет за собой aiogram
+    Разбираем через ast, а не импортом: модуль тянет за собой aiogram
     и всё остальное, а проверка должна работать на голом Python.
     """
-    source = (ROOT / "main.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    for node in tree.body:
-        targets = node.targets if isinstance(node, ast.Assign) else (
-            [node.target] if isinstance(node, ast.AnnAssign) else []
-        )
-        if not any(getattr(item, "id", "") == "RELEASES" for item in targets):
+    for name in ("radar/releases.py", "main.py"):
+        path = ROOT / name
+        if not path.exists():
             continue
-        value = node.value
-        if not isinstance(value, (ast.List, ast.Tuple)) or not value.elts:
-            return ""
-        first = value.elts[0]
-        if isinstance(first, ast.Tuple) and first.elts:
-            return str(ast.literal_eval(first.elts[0]))
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            targets = node.targets if isinstance(node, ast.Assign) else (
+                [node.target] if isinstance(node, ast.AnnAssign) else []
+            )
+            if not any(getattr(item, "id", "") == "RELEASES" for item in targets):
+                continue
+            value = node.value
+            if not isinstance(value, (ast.List, ast.Tuple)) or not value.elts:
+                return ""
+            first = value.elts[0]
+            if isinstance(first, ast.Tuple) and first.elts:
+                return str(ast.literal_eval(first.elts[0]))
     return ""
 
 
@@ -81,10 +84,10 @@ def main() -> int:
 
     top = latest_release()
     if not top:
-        problems.append("main.py: список RELEASES пуст или не разобран")
+        problems.append("radar/releases.py: список RELEASES пуст или не разобран")
     elif top != version:
         problems.append(
-            f"main.py: верхняя запись RELEASES — {top}, а версия {version}.\n"
+            f"radar/releases.py: верхняя запись RELEASES — {top}, а версия {version}.\n"
             f"      Администрация получит changelog от {top} с заголовком "
             f"«v{version}» — сообщение будет вводить в заблуждение.\n"
             f"      Добавьте запись про {version} в начало RELEASES."
@@ -105,6 +108,23 @@ def main() -> int:
         # В STATUS строка истории выделяется жирным для текущей версии.
         if needle not in text and f"| **{version}** |" not in text:
             problems.append(f"{name}: {complaint} ({version})")
+
+    if problems:
+        print(f"Версия {version} проставлена не везде:\n")
+        for item in problems:
+            print(f"  {item}")
+        print()
+        return 1
+
+    # Если старый RELEASES остался в main.py, два источника релизов рассинхронятся.
+    stale_tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+    for node in stale_tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else (
+            [node.target] if isinstance(node, ast.AnnAssign) else []
+        )
+        if any(getattr(item, "id", "") == "RELEASES" for item in targets):
+            problems.append("main.py: остался RELEASES — оставьте единственный источник radar/releases.py")
+            break
 
     if problems:
         print(f"Версия {version} проставлена не везде:\n")

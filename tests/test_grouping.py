@@ -15,7 +15,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from radar.matching import Analysis, plan_alerts  # noqa: E402
+from radar.matching import Analysis, plan_alerts, plan_alerts_detailed  # noqa: E402
+from radar import quiet  # noqa: E402
+from datetime import datetime  # noqa: E402
 
 ALL_ON = {"jkh": True, "bpla": True, "mchs": True, "whitelist": True}
 
@@ -133,6 +135,19 @@ class TestGrouping(unittest.TestCase):
         self.assertTrue(
             messages[0][1].splitlines()[2].startswith("📍 <b>Совпавшие локации:</b>")
         )
+
+    def test_quiet_hours_check_message_not_batch(self):
+        """Чужая срочная тревога в батче не отменяет тихие часы для ЖКХ."""
+        locations = [loc("Чапаева, 12", 51.5330, 46.0340)]
+        # БПЛА в другом городе не совпадает с локациями пользователя,
+        # но раньше его категория попадала в общий набор категорий батча.
+        analyses = [military("Москва"), utility("улица Чапаева", ["12"])]
+        messages, cats, events = plan_alerts_detailed(locations, ALL_ON, analyses)
+        utility_text = next(text for kind, text in messages if kind == "utility")
+        user = {"quiet_from": "23:00", "quiet_to": "07:00"}
+        moment = datetime(2026, 1, 1, 3, 0)
+        self.assertTrue(quiet.should_hold(cats[utility_text], user, moment))
+        self.assertIn(analyses[1], events[utility_text])
 
 
 if __name__ == "__main__":

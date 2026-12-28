@@ -25,7 +25,7 @@ STRINGS: dict[str, str] = {
     "menu.alerts": "⚙️ هشدارها",
     "menu.suggest": "📢 پیشنهاد منبع",
     "menu.invite": "🔗 دعوت",
-    "menu.digest": "📰 خلاصه‌های خبری",
+    "menu.digest": "📰 بایگانی شاخه‌ها",
     "menu.sos": "🆘 SOS",
     "menu.assistant": "🧠 دستیار هوش مصنوعی",
     "menu.manage": "🛠 مدیریت",
@@ -33,13 +33,14 @@ STRINGS: dict[str, str] = {
     "menu.history": "📖 تاریخچه",
     "menu.media": "🎬 دانلود ویدیو",
     "menu.partners": "🤝 پروژه‌های همکار",
-    "menu.groups": "💬 گفتگوهای ما",
-    "groups.title": "💬 <b>گفتگوهای ما</b>",
-    "groups.hint": "برای باز کردن، روی گفتگو بزنید. پذیرش در برخی با درخواست "
-                   "است و مدیران گفتگو آن را تأیید می‌کنند.",
-    "groups.empty": "هنوز گفتگویی برای پیوستن نیست.",
+    "menu.groups": "💬 کانال‌های SHIELD",
+    "groups.title": "💬 <b>کانال‌های ما</b>",
+    "groups.hint": "برای باز کردن، روی کانال بزنید. پذیرش در برخی با درخواست "
+                   "است و مدیران کانال آن را تأیید می‌کنند.",
+    "groups.empty": "هنوز کانالی برای پیوستن نیست.",
     "menu.home": "🏠 منوی اصلی",
     "menu.back": "◀️ بازگشت",
+    "menu.about": "🛡 پرونده/نمایه SHIELD",
 
     # --- بررسی پیوند ---
     "linkcheck.off": "بررسی پیوند غیرفعال است.",
@@ -56,11 +57,17 @@ STRINGS: dict[str, str] = {
                          "نشانی را از نظر نشانه‌های کلاهبرداری تحلیل می‌کند: "
                          "نویسه‌های شبیه برند، دامنهٔ بیگانه، "
                          "تغییر مسیر، سن دامنه و فهرست‌های Safe Browsing.",
-    "menu.linkcheck": "🔍 بررسی پیوند",
+    "menu.linkcheck": "🔍 اسکنر پیوند هیدرا",
     "menu.music": "🎵 موسیقی",
     "menu.sub_button": "💳 اشتراک — بررسی نامحدود",
-    "help.cmd_linkcheck": "/check &lt;پیوند&gt; — بررسی پیوند از نظر نشانه‌های کلاهبرداری",
+    "help.cmd_linkcheck": "/check &lt;پیوند&gt; — اسکنر هیدرا: بررسی پیوند از نظر نشانه‌های کلاهبرداری",
     "help.cmd_music": "/music — موسیقی و فهرست‌های پخش",
+    "help.cmd_music": "/music — موسیقی و فهرست‌های پخش",
+    "help.cmd_findmusic": "/findmusic &lt;جستجو&gt; — جستجو در کاتالوگ موسیقی\n"
+                         "/catalog — کاتالوگ موسیقی",
+    "manage.subscription": "💳 اشتراک",
+    "settings.tz.label": "🕓 منطقهٔ زمانی",
+    "help.cmd_music": "/mymusic — موسیقی و فهرست‌های پخش من",
 
     # --- VPN (5.0) ---
     "menu.vpn": "🔐 VPN",
@@ -250,7 +257,7 @@ STRINGS: dict[str, str] = {
     "media.quota.buy": "⭐️ نامحدود برای یک ماه",
     "media.too_big": "فایل از سقف بزرگ‌تر است.",
     "media.looking": "🔎 <b>در حال بررسی پیوند…</b>",
-    "media.slow_probe": "❌ سایت در ۹۰ ثانیه پاسخ نداد.",
+    "media.slow_probe": "❌ سایت در ۱۲۰ ثانیه پاسخ نداد.",
     "media.pick_quality": "🎯 <b>کیفیت را انتخاب کنید:</b>",
     "media.pick_note": "<i>سقف ارسال {limit} مگابایت است. گزینه‌های دارای ⚠️ جا نمی‌شوند.</i>",
     "media.btn_text": "📝 متن توضیحات",
@@ -486,10 +493,10 @@ STRINGS: dict[str, str] = {
     "help.commands_title": "دستورها",
     "help.cmd_basic": "/menu — منو - /id — شناسه و نقش شما - /cancel — بازنشانی ورودی",
     "help.cmd_partner": "/partner — پروژهٔ همکار",
-    "help.cmd_assistant": "/ai &lt;پرسش&gt; — دستیار هوش مصنوعی - /aireset — پاک کردن زمینه",
+    "help.cmd_assistant": "/ai &lt;پرسش&gt; — تحلیل زولا: دستیار هوش مصنوعی - /aireset — پاک کردن زمینه",
     "help.cmd_quota": "/quota — مصرف سهمیهٔ Gemini",
     "help.cmd_admin1": "/stats — آمار سامانه - /models — مدل‌های Gemini",
-    "help.cmd_admin2": "/digest — خلاصه‌های خبری - /sos — دکمهٔ SOS",
+    "help.cmd_admin2": "/digest — بایگانی شاخه‌ها: خلاصه‌های خبری - /sos — دکمهٔ SOS",
     "help.cmd_admin3": "/media — دانلود ویدیو با پیوند - /panel — پنل وب",
     "help.cmd_super1": (
         "/features — امکانات سامانه\n"
@@ -503,6 +510,12 @@ STRINGS: dict[str, str] = {
 
     # --- خوشامد و عنوان‌های عمومی ---
     "app.title": "رادار",
+    "shield.header": "SHIELD // رادار اطلاعات شهری",
+    "shield.access": "سطح دسترسی",
+    "shield.codename": "هلی‌کریر آنلاین",
+    "shield.branch": "شاخهٔ چندجهانی",
+    "help.protocols_title": "پروتکل‌های SHIELD",
+    "help.protocols_note": "هیدرا هرگز نمی‌خوابد: منابع و پیوندها را با پروتکل‌های زیر بررسی کنید.",
     "greeting.assistant": (
         "🧠 <i>دستیار هوش مصنوعی فعال است: پرسش خود را در گفتگو بنویسید "
         "یا از /ai استفاده کنید.</i>"
@@ -771,7 +784,7 @@ STRINGS: dict[str, str] = {
                    "باقی‌مانده: کانال {channels}، خوراک {feeds}.",
 
     # --- بخش «مدیریت» ---
-    "manage.sources": "📡 منابع",
+    "manage.sources": "📡 منابع / کانال‌های SHIELD",
     "manage.users": "👥 کاربران",
     "manage.stats": "📊 آمار",
     "manage.metrics": "🩺 سنجه‌ها و سلامت",

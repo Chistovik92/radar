@@ -61,7 +61,7 @@ EN_STRINGS: dict[str, str] = {
     "menu.alerts": "⚙️ Notifications",
     "menu.suggest": "📢 Suggest a source",
     "menu.invite": "🔗 Invite",
-    "menu.digest": "📰 News digests",
+    "menu.digest": "📰 Branch archive",
     "menu.sos": "🆘 SOS",
     "menu.assistant": "🧠 AI assistant",
     "menu.manage": "🛠 Management",
@@ -69,11 +69,11 @@ EN_STRINGS: dict[str, str] = {
     "menu.history": "📖 History",
     "menu.media": "🎬 Download video",
     "menu.partners": "🤝 Partner projects",
-    "menu.groups": "💬 Our chats",
-    "groups.title": "💬 <b>Our chats</b>",
-    "groups.hint": "Tap a chat to open it. Some of them admit by request — "
-                   "the chat administrators approve it.",
-    "groups.empty": "There are no chats to join yet.",
+    "menu.groups": "💬 S.H.I.E.L.D. channels",
+    "groups.title": "💬 <b>Our channels</b>",
+    "groups.hint": "Tap a channel to open it. Some of them admit by request — "
+                   "the channel administrators approve it.",
+    "groups.empty": "There are no channels to join yet.",
     "menu.home": "🏠 Main menu",
     "menu.back": "◀️ Back",
 
@@ -93,11 +93,15 @@ EN_STRINGS: dict[str, str] = {
                          "Analyses an address for fraud signs: homoglyphs "
                          "imitating a brand, someone else's domain, "
                          "redirects, domain age, Safe Browsing lists.",
-    "menu.linkcheck": "🔍 Check a link",
+    "menu.linkcheck": "🔍 H.Y.D.R.A. link scanner",
     "menu.music": "🎵 Music",
     "menu.sub_button": "💳 Subscription — unlimited checks",
-    "help.cmd_linkcheck": "/check &lt;link&gt; — check a link for scam signs",
-    "help.cmd_music": "/music — music and playlists",
+    "help.cmd_linkcheck": "/check &lt;link&gt; — H.Y.D.R.A. SCANNER: check a link for scam signs",
+    "help.cmd_music": "/mymusic — my music and playlists",
+    "help.cmd_findmusic": "/findmusic &lt;query&gt; — search the music catalog\n"
+                         "/catalog — music catalog",
+    "manage.subscription": "💳 Subscription",
+    "settings.tz.label": "🕓 Time zone",
 
     # --- VPN (5.0) ---
     "menu.vpn": "🔐 VPN",
@@ -288,7 +292,7 @@ EN_STRINGS: dict[str, str] = {
     "media.quota.buy": "⭐️ Unlimited for a month",
     "media.too_big": "The file is larger than the limit.",
     "media.looking": "🔎 <b>Looking at the link…</b>",
-    "media.slow_probe": "❌ The site did not answer within 90 seconds.",
+    "media.slow_probe": "❌ The site did not answer within 120 seconds.",
     "media.pick_quality": "🎯 <b>Choose a quality:</b>",
     "media.pick_note": "<i>Sending limit is {limit} MB. Options marked ⚠️ will not fit.</i>",
     "media.btn_text": "📝 Description text",
@@ -525,10 +529,10 @@ EN_STRINGS: dict[str, str] = {
     "help.commands_title": "Commands",
     "help.cmd_basic": "/menu — menu - /id — your ID and role - /cancel — reset input",
     "help.cmd_partner": "/partner — partner project",
-    "help.cmd_assistant": "/ai &lt;question&gt; — AI assistant - /aireset — clear context",
+    "help.cmd_assistant": "/ai &lt;question&gt; — ZOLA ANALYTICS: AI assistant - /aireset — clear context",
     "help.cmd_quota": "/quota — Gemini quota usage",
     "help.cmd_admin1": "/stats — system statistics - /models — Gemini models",
-    "help.cmd_admin2": "/digest — news digests - /sos — SOS button",
+    "help.cmd_admin2": "/digest — BRANCH ARCHIVE: news digests - /sos — SOS button",
     "help.cmd_admin3": "/media — download video by link - /panel — web panel",
     "help.cmd_super1": (
         "/features — system features\n"
@@ -542,6 +546,12 @@ EN_STRINGS: dict[str, str] = {
 
     # --- приветствие и общие подписи ---
     "app.title": "Radar",
+    "shield.header": "S.H.I.E.L.D. // RADAR CITY INTELLIGENCE",
+    "shield.access": "CLEARANCE",
+    "shield.codename": "HELICARRIER ONLINE",
+    "shield.branch": "MULTIVERSE BRANCH",
+    "help.protocols_title": "S.H.I.E.L.D. PROTOCOLS",
+    "help.protocols_note": "H.Y.D.R.A. never sleeps: verify sources and links with the protocols below.",
     "greeting.assistant": (
         "🧠 <i>The AI assistant is active: write a question in the chat "
         "or use /ai.</i>"
@@ -810,7 +820,7 @@ EN_STRINGS: dict[str, str] = {
                    "Left: channels {channels}, feeds {feeds}.",
 
     # --- раздел «Управление» ---
-    "manage.sources": "📡 Sources",
+    "manage.sources": "📡 Sources / S.H.I.E.L.D. channels",
     "manage.users": "👥 Users",
     "manage.stats": "📊 Statistics",
     "manage.metrics": "🩺 Metrics and health",

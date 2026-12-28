@@ -301,8 +301,30 @@ class NewerReleaseOfferTests(unittest.TestCase):
         import shutil
         import subprocess
 
-        if shutil.which("bash") is None:
+        bash = shutil.which("bash")
+        # На Windows system32\bash.EXE (WSL-мост) теряет подстановку
+        # локальных функций; Git Bash работает корректно — предпочитаем его,
+        # чтобы тест реально проверял логику, а не пропускался.
+        if os.name == "nt":
+            for candidate in (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files (x86)\Git\bin\bash.exe",
+            ):
+                if os.path.isfile(candidate):
+                    bash = candidate
+                    break
+        if bash is None:
             self.skipTest("нет bash")
+        # На Windows shutil.which("bash") может дать WSL-мост из system32,
+        # в котором `x="$(local_func)"` теряет значение. Проверяем именно
+        # среду до запуска сценария: иначе тест «проходит» на пустом выводе,
+        # а настоящая ошибка установщика остаётся незамеченной.
+        probe = subprocess.run(
+            [bash, "-c", 'f(){ echo ok; }; x="$(f)"; printf "%s" "$x"'],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15,
+        )
+        if probe.returncode != 0 or probe.stdout.strip() != "ok":
+            self.skipTest(f"bash не поддерживает подстановку локальных функций: {bash}")
         with open(os.path.join(ROOT, "tools", "install.template.sh"), encoding="utf-8") as handle:
             template = handle.read()
         functions = []
@@ -311,8 +333,11 @@ class NewerReleaseOfferTests(unittest.TestCase):
             end = template.index("\n}\n", start) + 3
             functions.append(template[start:end])
         code = "\n".join(functions) + '\nt(){ echo "[$1]"; }\n' + script
-        return subprocess.run(["bash", "-c", code], capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=20).stdout
+        result = subprocess.run([bash, "-c", code], capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("command not found", result.stderr, result.stderr)
+        return result.stdout
 
     def test_old_installer_offers_latest(self):
         out = self.run_bash(

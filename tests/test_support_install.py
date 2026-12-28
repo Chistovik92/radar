@@ -21,6 +21,22 @@ def read(name: str) -> str:
 
 
 class SupportInstallTests(unittest.TestCase):
+    def test_panel_and_bot_share_one_support_db_path(self) -> None:
+        """Панель и support_container обязаны читать один и тот же файл БД."""
+        compose = read("docker-compose.yml")
+        service = compose.split("  support:\n", 1)[1].split("\n  #", 1)[0]
+        self.assertIn("SUPPORT_DB_FILE: data/support/support.db", service)
+        self.assertIn("./data/support:/app/data", service)
+        panel = read("radar/web/support_tickets.py")
+        self.assertIn('"data/support/support.db"', panel)
+        settings = read("support/core/config.py")
+        self.assertIn('"data/support/support.db"', settings)
+        self.assertEqual(
+            panel.count('"data/support/support.db"'),
+            2,
+            "и _support_url(), и available() должны использовать общий путь",
+        )
+
     def test_compose_service_is_separate_and_has_no_host_access(self) -> None:
         compose = read("docker-compose.yml")
         service = compose.split("  support:\n", 1)[1].split("\n  #", 1)[0]
@@ -28,6 +44,8 @@ class SupportInstallTests(unittest.TestCase):
         self.assertIn("container_name: support_container", service)
         self.assertIn("image: support_image", service)
         self.assertIn("./data/support:/app/data", service)
+        self.assertIn("./.env:/app/.env:ro", service)
+        self.assertIn("SUPPORT_DB_FILE: data/support/support.db", service)
         self.assertIn("SUPPORT_AI: ${SUPPORT_AI:-0}", service)
         self.assertNotIn("ports:", service)
         self.assertNotIn("docker.sock", service)

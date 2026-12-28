@@ -133,7 +133,10 @@ def role_of(uid: int | str) -> str | None:
 
 def register(uid: int | str, username: str = "") -> dict[str, Any]:
     user = repo.default_user(USER, username)
-    DB["users"][str(uid)] = user
+    # Ключ обязан быть нормализованным: «vk.5» и «vk:5» — один профиль.
+    # Раньше здесь стоял str(uid), и такой пользователь был невидим
+    # для get_user()/save() до перезапуска процесса.
+    DB["users"][_key(uid)] = user
     return user
 
 

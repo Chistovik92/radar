@@ -89,7 +89,7 @@ async def _render(lang: str = i18n.DEFAULT) -> tuple[str, InlineKeyboardMarkup]:
     return "\n".join(lines).strip(), _list_keyboard(projects, lang)
 
 
-@router.message(Command("partner", "vpn", "partners"))
+@router.message(Command("partner", "partners"))
 async def cmd_partners(message: Message, user: dict) -> None:
     if not features.enabled("partners"):
         # Пока раздел выключен, работает прежняя одиночная кнопка —
@@ -103,7 +103,8 @@ async def cmd_partners(message: Message, user: dict) -> None:
 
 
 @router.callback_query(F.data == "menu:partners")
-async def menu_partners(call: CallbackQuery, user: dict) -> None:
+async def menu_partners(call: CallbackQuery, user: dict, state) -> None:
+    await state.clear()
     await call.answer()
     text, markup = await _render(i18n.language_of(user))
     await safe_edit(call, text, markup)

@@ -197,9 +197,10 @@ function ServerBody({ node, hydra, reducedMotion, assimilation }: BodyProps) {
         <meshBasicMaterial color={node.accent} blending={THREE.AdditiveBlending} />
       </mesh>
       <Html position={[0, node.size + 0.36, 0]} center distanceFactor={15} zIndexRange={[5, 0]}>
-        <div className="orbital-label">
+        <div className={`orbital-label ${hydra ? 'orbital-label-hydra' : ''}`}>
           <span>{node.name}</span>
           <small>{node.feature}</small>
+          <em>{hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : `Щ.И.Т. УРОВЕНЬ ${node.kind === 'station' ? 7 : node.kind === 'archive' ? 5 : 3}`}</em>
         </div>
       </Html>
     </group>

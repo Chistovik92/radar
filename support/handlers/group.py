@@ -15,7 +15,10 @@ from aiogram.types import Message
 from ..core.attachments import describe, from_message
 from ..core.classify import KnowledgeBase
 from ..core.config import Settings
-from ..db.repo import SupportRepository, TicketClosed, ticket_number
+from ..db.repo import (
+    ActiveLimitReached, SpamLimitReached, SupportRepository, TicketClosed,
+    UserBlocked, ticket_number,
+)
 from .common import deliver_export, notify_message, rating_keyboard, safe
 
 router = Router(name="support_group")
@@ -59,41 +62,64 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
     text = describe(attachment) if attachment else (message.text or message.caption or "").strip()
     if not text or text.startswith("/"):
         return
+    thread_id = message.message_thread_id
     user = await repo.get_or_create_user(
         message.from_user.id, message.from_user.username or "",
         (message.from_user.language_code or "ru")[:2], config.admin_id,
     )
-    thread_id = message.message_thread_id
+    if user.blocked:
+        await safe(message.answer("Ваш доступ к поддержке заблокирован.",
+                                  message_thread_id=thread_id), where="блокировка в группе")
+        return
     ticket = await repo.by_topic(message.chat.id, thread_id, user.external_id) if thread_id else None
     if ticket is None:
         # Существующий чужой топик не превращается в новый тикет и не раскрывается.
         if thread_id:
             existing = await repo.by_topic_any(message.chat.id, thread_id)
             if existing is not None:
-                await message.answer("Тикет не найден.", message_thread_id=thread_id)
+                await safe(message.answer("Тикет не найден.", message_thread_id=thread_id),
+                           where="чужой топик")
                 return
         category = await knowledge.category(text)
-        ticket = await repo.create_ticket(
-            user.external_id, subject=text, category=category,
-            group_id=config.group_id, thread_id=thread_id,
-        )
-        if not thread_id:
-            topic = await message.bot.create_forum_topic(
-                chat_id=config.group_id, name=f"{ticket_number(ticket)} Поддержка",
+        try:
+            ticket = await repo.create_ticket(
+                user.external_id, subject=text, category=category,
+                group_id=config.group_id, thread_id=thread_id,
             )
-            thread_id = topic.message_thread_id
-            ticket = await repo.attach_topic(ticket.id, config.group_id, thread_id)
-        await message.bot.send_message(
+        except UserBlocked:
+            await safe(message.answer("Ваш доступ к поддержке заблокирован.",
+                                      message_thread_id=thread_id), where="блокировка в группе")
+            return
+        except ActiveLimitReached:
+            await safe(message.answer("Достигнут лимит активных обращений.",
+                                      message_thread_id=thread_id), where="лимит тикетов в группе")
+            return
+        if not thread_id:
+            topic = await safe(message.bot.create_forum_topic(
+                chat_id=config.group_id, name=f"{ticket_number(ticket)} Поддержка",
+            ), where="создание форум-топика")
+            thread_id = getattr(topic, "message_thread_id", None)
+            if thread_id:
+                ticket = await repo.attach_topic(ticket.id, config.group_id, thread_id)
+        # Первое сообщение уже сохранено как subject тикета — дублировать его
+        # в новый топик нельзя, иначе пользователь видит текст дважды.
+        await safe(message.bot.send_message(
             config.group_id, f"Обращение {ticket_number(ticket)} создано.",
             message_thread_id=thread_id,
-        )
+        ), where="уведомление о новом обращении")
+        return
     try:
         result = await repo.add_message(
             ticket.id, user.external_id, text,
             "attachment" if attachment else "text", attachment,
         )
+    except (UserBlocked, SpamLimitReached):
+        await safe(message.answer("Сообщение отклонено.", message_thread_id=thread_id),
+                   where="антиспам в группе")
+        return
     except TicketClosed:
-        await message.answer("Тикет закрыт.", message_thread_id=thread_id)
+        await safe(message.answer("Тикет закрыт.", message_thread_id=thread_id),
+                   where="закрытый тикет в группе")
         return
     if result is not None:
         ticket, stored = result

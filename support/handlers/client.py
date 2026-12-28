@@ -15,14 +15,19 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 
 from ..core.attachments import describe, from_message
+from ..core import roles
 from ..core.classify import KnowledgeBase, classify
 from ..core.config import Settings
 from ..db.models import Ticket
-from ..db.repo import SupportRepository, TicketClosed, ticket_number
+from ..db.repo import (
+    ActiveLimitReached, MAX_ACTIVE_TICKETS, SpamLimitReached, SupportRepository,
+    TicketClosed, UserBlocked, ticket_number,
+)
 from ..i18n import t
 from .common import (
     deliver_export, new_ticket_keyboard, notify_message, rating_keyboard, safe, ticket_line,
 )
+from . import operator
 
 router = Router(name="support_client")
 
@@ -47,7 +52,14 @@ async def create(message: Message, repo: SupportRepository, config: Settings, ac
         user = await repo.get_or_create_user(
             actor.id, actor.username or "", (actor.language_code or "ru")[:2], config.admin_id,
         )
-    ticket = await repo.create_ticket(user.external_id)
+    try:
+        ticket = await repo.create_ticket(user.external_id)
+    except UserBlocked:
+        await message.answer(t("blocked", user.lang))
+        return None
+    except ActiveLimitReached:
+        await message.answer(t("limit", user.lang, limit=MAX_ACTIVE_TICKETS))
+        return None
     await message.answer(t("created", user.lang, number=ticket_number(ticket)))
     return ticket
 
@@ -74,6 +86,11 @@ async def tickets(message: Message, repo: SupportRepository, config: Settings) -
 @router.message(F.chat.type == "private", Command("open"))
 async def open_ticket(message: Message, repo: SupportRepository, config: Settings) -> None:
     user = await _user(repo, message, config)
+    if user.blocked:
+        await message.answer(t("blocked", user.lang))
+        return
+    if await operator.open_ticket_history(message, repo, config, actor=user):
+        return
     parts = (message.text or "").split(maxsplit=1)
     ticket = await repo.set_active(parts[1], user.external_id) if len(parts) == 2 else None
     if ticket is None:
@@ -93,6 +110,9 @@ async def close_ticket(message: Message, repo: SupportRepository, config: Settin
     parts = (message.text or "").split(maxsplit=1)
     ticket = await repo.active_ticket(user.external_id) if len(parts) == 1 else await repo.get_ticket(parts[1], user.external_id)
     if ticket is None:
+        await message.answer(t("not_found", user.lang))
+        return
+    if not roles.is_moderator(user.role) and ticket.author_id != user.id:
         await message.answer(t("not_found", user.lang))
         return
     ticket = await repo.close_ticket(ticket.id, user.external_id)
@@ -131,6 +151,9 @@ async def rate(query: CallbackQuery, repo: SupportRepository) -> None:
 async def dialogue(message: Message, repo: SupportRepository, config: Settings,
                    knowledge: KnowledgeBase) -> None:
     user = await _user(repo, message, config)
+    if user.blocked:
+        await message.answer(t("blocked", user.lang))
+        return
     ticket = await repo.active_ticket(user.external_id)
     if ticket is None or ticket.status == "closed":
         text = message.text or message.caption or ""
@@ -152,6 +175,12 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
             ticket.id, user.external_id, text,
             "attachment" if attachment else "text", attachment,
         )
+    except UserBlocked:
+        await message.answer(t("blocked", user.lang))
+        return
+    except SpamLimitReached:
+        await message.answer(t("spam", user.lang))
+        return
     except TicketClosed:
         await message.answer("Тикет уже закрыт. Создайте новый: /support")
         return
