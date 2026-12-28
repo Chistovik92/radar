@@ -71,6 +71,11 @@ DL_WORKERS = _env_int("YTDLP_DL_WORKERS", 3)
 DL_CHUNK = _env_int("YTDLP_DL_CHUNK", 1_048_576, 1024)
 DL_RETRIES = _env_int("YTDLP_DL_RETRIES", 3)
 MAX_DOWNLOAD_BYTES = _env_int("MUSIC_SEARCH_MAX_MB", 50) * 1024 * 1024
+# Жёсткий потолок на один синхронный вызов yt-dlp в executor: без него
+# зависший поток продолжает жить даже после отмены внешней корутины.
+DOWNLOAD_TIMEOUT = float(_env_int("YTDLP_DOWNLOAD_TIMEOUT", 180, 5))
+# Сколько ждать отменённый executor-поток, прежде чем перестать за него цепляться.
+YTDLP_THREAD_GRACE = float(_env_int("YTDLP_THREAD_GRACE", 15, 1))
 
 
 class AudioBuffer(io.BytesIO):
@@ -662,8 +667,8 @@ class MusicSearchClient:
             "no_warnings": False,
             "ignoreerrors": True,
             "logger": _DiagLogger(quiet),
-            "socket_timeout": 15,
-            "retries": 3,
+            "socket_timeout": min(15, max(1, int(DOWNLOAD_TIMEOUT / 4))),
+            "retries": min(DL_RETRIES, 3),
             "skip_download": True,
             "lazy_extractors": True,
             "nocheckcertificate": True,
@@ -941,15 +946,50 @@ class MusicSearchClient:
             result["duration"] = result["duration"] or duration_hint
         return result
 
+    @staticmethod
+    async def _bounded_executor(
+        loop: asyncio.AbstractEventLoop,
+        func: Callable[[], Any],
+        timeout: float,
+        grace: float,
+        state: dict[str, Any] | None = None,
+    ) -> Any:
+        """Выполнить синхронную функцию в executor с жёстким таймаутом.
+
+        Отмена корутины не останавливает поток ``run_in_executor``. Поэтому
+        по истечении ``timeout`` выставляем флаг отмены для progress_hooks,
+        даём потоку ``grace`` секунд на корректный выход и только затем
+        отменяем future и поднимаем ``TrackUnavailable("TIMEOUT")``.
+        """
+        future = loop.run_in_executor(None, func)
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+        except (TimeoutError, asyncio.TimeoutError):
+            if state is not None:
+                state["cancel"] = True
+            try:
+                await asyncio.wait_for(asyncio.shield(future), timeout=grace)
+            except (TimeoutError, asyncio.TimeoutError, asyncio.CancelledError):
+                pass
+            raise TrackUnavailable("TIMEOUT") from None
+        finally:
+            if not future.done():
+                future.cancel()
+
     async def _download_with_ytdlp(
         self,
         info: dict[str, Any],
         progress_cb: Callable[[int, int], Awaitable[Any]] | None = None,
     ) -> io.BytesIO:
         tmpdir = tempfile.mkdtemp(prefix="radar_music_")
-        state = {"done": 0, "total": int(info.get("filesize") or 0)}
+        state: dict[str, Any] = {
+            "done": 0, "total": int(info.get("filesize") or 0),
+            "cancel": False, "poller_done": False,
+        }
 
         def hook(status: dict[str, Any]) -> None:
+            if state["cancel"]:
+                raise TrackUnavailable("TIMEOUT")
             if status.get("status") == "downloading":
                 state["done"] = int(status.get("downloaded_bytes") or 0)
                 state["total"] = int(
@@ -959,13 +999,18 @@ class MusicSearchClient:
                 state["done"] = state["total"] or state["done"]
 
         async def poll() -> None:
-            while True:
-                if progress_cb:
-                    try:
-                        await progress_cb(state["done"], state["total"])
-                    except Exception:
-                        pass
-                await asyncio.sleep(0.4)
+            try:
+                while True:
+                    if state["cancel"]:
+                        return
+                    if progress_cb:
+                        try:
+                            await progress_cb(state["done"], state["total"])
+                        except Exception:
+                            pass
+                    await asyncio.sleep(0.4)
+            finally:
+                state["poller_done"] = True
 
         page = str(info.get("page") or info.get("url") or "")
         format_id = str(info.get("format_id") or "")
@@ -993,7 +1038,18 @@ class MusicSearchClient:
 
                 poller = loop.create_task(poll())
                 try:
-                    code = await loop.run_in_executor(None, download)
+                    code = await self._bounded_executor(
+                        loop, download, DOWNLOAD_TIMEOUT, YTDLP_THREAD_GRACE, state
+                    )
+                except TrackUnavailable as exc:
+                    if str(exc) == "TIMEOUT":
+                        state["cancel"] = True
+                        raise
+                    last_error = exc
+                    continue
+                except asyncio.CancelledError:
+                    state["cancel"] = True
+                    raise
                 except Exception as exc:
                     last_error = exc
                     continue

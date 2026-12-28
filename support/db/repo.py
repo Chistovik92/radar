@@ -235,6 +235,14 @@ class SupportRepository:
             query = query.order_by(Ticket.updated_at.desc()).limit(max(1, min(limit, 200)))
             return list((await active.scalars(query)).all())
 
+    async def topic_for_ticket(self, ticket_id: int) -> tuple[int, int] | None:
+        """Возвращает (group_id, thread_id) тикета вне сессии (для фоновых воркеров)."""
+        async with self.db.session() as active:
+            row = await active.get(Ticket, ticket_id)
+            if row is None or not row.group_id or not row.thread_id:
+                return None
+            return row.group_id, row.thread_id
+
     async def by_topic_any(self, group_id: int, thread_id: int) -> Ticket | None:
         """Технический lookup для группы; чтение содержимого всё равно требует доступа."""
         async with self.db.session() as active:
@@ -472,6 +480,15 @@ class SupportRepository:
             return list((await active.scalars(select(User).where(User.role.in_(
                 [roles.MODERATOR, roles.ADMIN, roles.SUPERADMIN]
             )))).all())
+
+    async def author_external_id(self, ticket_id: int) -> int | None:
+        """Telegram ID автора тикета вне сессии (для уведомлений о закрытии)."""
+        async with self.db.session() as active:
+            ticket = await active.get(Ticket, ticket_id)
+            if ticket is None:
+                return None
+            author = await active.get(User, ticket.author_id)
+            return author.external_id if author else None
 
     async def pending_deliveries(self, limit: int = 50) -> list[tuple[Ticket, User, TicketMessage]]:
         """Ответы операторов, которые ещё не доставлены автору в Telegram.

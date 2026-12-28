@@ -158,14 +158,27 @@ class SharedRecipe(unittest.TestCase):
 
     def test_fail_closed_when_sum_missing(self) -> None:
         for script, url in (
-            (updater.SCRIPT, "$RADAR_RAW_BASE/$tag/install.sh.sha256"),
-            (wipe.SCRIPT, "$RADAR_RAW_BASE/$tag/tools/uninstall.sh.sha256"),
+            (updater.SCRIPT, "$RADAR_ASSET_BASE/$tag/install.sh.sha256"),
+            (wipe.SCRIPT, "$RADAR_ASSET_BASE/$tag/tools/uninstall.sh.sha256"),
         ):
             with self.subTest(url=url):
                 self.assertIn(url, script)
                 self.assertIn("непроверенный скрипт не запускаю", script)
                 self.assertIn("sha256sum", script)
                 self.assertIn("[0-9a-f]{64}", script)
+
+    def test_checksums_come_from_release_assets_not_raw_tree(self) -> None:
+        # release.yml публикует .sha256 ассетами релиза, а не файлами git-дерева:
+        # raw.githubusercontent.com на них отдаёт 404, поэтому чексуммы берём
+        # с /releases/download/<tag>/..., а сам скрипт — с raw-пути.
+        for script in (updater.SCRIPT, wipe.SCRIPT):
+            self.assertIn("RADAR_ASSET_BASE", script)
+            self.assertNotIn("$RADAR_RAW_BASE/$tag/", script.split("verify_sha256")[-1])
+        self.assertIn("/releases/download", updater.ASSET_BASE)
+        self.assertIn("RADAR_ASSET_BASE=",
+                      Path(updater.__file__).read_text(encoding="utf-8"))
+        self.assertIn("RADAR_ASSET_BASE=",
+                      Path(wipe.__file__).read_text(encoding="utf-8"))
 
 
 class ScriptExecution(unittest.TestCase):
@@ -211,6 +224,7 @@ class ScriptExecution(unittest.TestCase):
             env["RADAR_TEST_BIN"] = to_posix(bindir)
             env["RADAR_RELEASES_LATEST"] = "http://mock/releases/latest"
             env["RADAR_RAW_BASE"] = "http://mock"
+            env["RADAR_ASSET_BASE"] = "http://mock/assets"
             env["RADAR_HOST_DIR"] = posix
             env["RADAR_HOME"] = posix
             env["MOCK_TAG"] = tag

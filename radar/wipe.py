@@ -63,7 +63,7 @@ if ! curl -fsSL --max-time 60 -o /tmp/uninstall.sh \
     exit 1
 fi
 if ! verify_sha256 /tmp/uninstall.sh \
-        "$RADAR_RAW_BASE/$tag/tools/uninstall.sh.sha256"; then
+        "$RADAR_ASSET_BASE/$tag/tools/uninstall.sh.sha256"; then
     rm -f /tmp/uninstall.sh
     exit 1
 fi
@@ -114,6 +114,7 @@ async def start(actor: str) -> tuple[bool, str]:
             f"RADAR_HOST_DIR={directory}",
             f"RADAR_RELEASES_LATEST={updater.RELEASES_LATEST}",
             f"RADAR_RAW_BASE={updater.RAW_BASE}",
+            f"RADAR_ASSET_BASE={updater.ASSET_BASE}",
             "HOME=/root",
         ],
         "WorkingDir": directory,

@@ -189,7 +189,7 @@ class SiteHttp(unittest.TestCase):
         with mock.patch.object(auth, "csrf_valid", return_value=False):
             with self.assertRaises(REAL_WEB.HTTPFound) as ctx:
                 self._call("site_save", self._request("/site/home", {"csrf": "bad"}))
-        self.assertTrue(ctx.exception.location.startswith("/site/home?err="))
+        self.assertTrue(ctx.exception.location.startswith("/?err="))
 
     def test_reset_single_field_and_block(self):
         data = self._form("home")
@@ -224,6 +224,18 @@ class SiteHttp(unittest.TestCase):
                 "csrf": "tok", "reset_field": "capabilities.99"}))
         self.assertIn("/site/home?err=", ctx.exception.location)
         self.assertIn("/site/home?err=" + quote("Неизвестный блок"), ctx.exception.location)
+
+
+    def test_security_headers_enable_hsts_only_under_https(self):
+        """HSTS из _security_headers включается по WEB_HTTPS, а не никогда."""
+        from radar.web import panel as panel_module
+        with mock.patch.object(panel_module.config, "WEB_HTTPS", False):
+            headers = panel_module._security_headers()
+        self.assertNotIn("Strict-Transport-Security", headers)
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        with mock.patch.object(panel_module.config, "WEB_HTTPS", True):
+            headers = panel_module._security_headers()
+        self.assertIn("max-age=", headers["Strict-Transport-Security"])
 
 
 if __name__ == "__main__":

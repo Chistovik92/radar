@@ -59,7 +59,7 @@ export default function RadarScene(props: SceneProps) {
         <Scene {...props} />
       </Canvas>
       <div className="scene-branch-stamp" aria-hidden="true">
-        ВАРИАНТ РАДАРА #6.0.4 · MULTIVERSE BRANCH · {props.hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'Щ.И.Т. // КВАДЖЕТ-КАНАЛ'}
+        ВАРИАНТ РАДАРА #6.0.5 · MULTIVERSE BRANCH · {props.hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'Щ.И.Т. // КВАДЖЕТ-КАНАЛ'}
       </div>
     </>
   );

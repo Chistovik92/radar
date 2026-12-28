@@ -26,8 +26,7 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from .. import config, features, roles, shortener, storage
-from .. import secrets as secrets_module
+from .. import config, features, roles, secrets as secrets_module, shortener, storage
 from . import auth, landing, panel_assets, public_pages, widgets
 from .panel_assets import (  # noqa: F401
     LIVE_SCRIPT,
@@ -35,9 +34,13 @@ from .panel_assets import (  # noqa: F401
     THEME_SCRIPT,
     THEME_STYLE,
     THEME_TOGGLE,
-    panel_headers,
-    panel_headers as _security_headers,
+    panel_headers as _security_headers_base,
 )
+
+
+def _security_headers(**kwargs) -> dict[str, str]:
+    """Заголовки ответов панели с учётом WEB_HTTPS (HSTS только за HTTPS)."""
+    return _security_headers_base(https=config.WEB_HTTPS, **kwargs)
 
 log = logging.getLogger("radar.web")
 
@@ -188,7 +191,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -196,7 +199,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.0.4 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.0.5 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -775,7 +778,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -997,7 +1000,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.0.4 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.0.5 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -1289,7 +1292,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.0.4.</p></div>'
+        'ваш вариант Мультивселенной #6.0.5.</p></div>'
     )
 
 
@@ -2580,7 +2583,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'
@@ -3077,7 +3080,11 @@ async def create_app() -> Any:
         if not auth.csrf_valid(session, data.get("csrf", "")):
             audit.record(session.user_key, "форма отклонена", request.path)
             parent = _PARENT_PAGE.get(request.path.strip("/"))
-            target = parent[1] if parent else request.path
+            # POST-маршруты (/site/{page}, /api/* и др.) не имеют записи в
+            # _PARENT_PAGE: редирект на сам POST-путь дал бы браузеру 405
+            # вместо страницы с сообщением. Возвращаем на главную, где баннер
+            # с ошибкой виден и откуда есть ссылки на все разделы.
+            target = parent[1] if parent else "/"
             raise web.HTTPFound(target + "?err=Форма устарела, откройте страницу заново "
                                 "(СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7: КОД_17 не подтверждён)")
         return session, data

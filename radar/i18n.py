@@ -850,6 +850,232 @@ EN_STRINGS: dict[str, str] = {
     "settings.tz.title": "🕓 <b>Time zone</b>",
     "settings.tz.prompt": "Offsets are counted from UTC. Quiet hours, the weather "
                           "time and digest delivery all follow the zone you pick here.",
+
+    # --- музыка: личная библиотека ---
+    "mus.find_in_catalog": "🔍 Find a track in the catalog",
+    "mus.my_tracks": "▶️ My tracks",
+    "mus.new_playlist": "➕ New playlist",
+    "mus.smart": "🎛 Build a mix",
+    "mus.play": "▶️ Play",
+    "mus.similar_btn": "✨ Similar from my tracks",
+    "mus.compress_btn": "🗜 Compress without audible loss",
+    "mus.delete": "🗑 Delete",
+    "mus.to_music": "◀️ To music",
+    "mus.to_track": "◀️ To the track",
+    "mus.section": (
+        "🎵 <b>Music</b>\n\n"
+        "{describe}\n\n"
+        "Send an audio file as a message — it will appear in your tracks.\n"
+        "Formats: mp3, m4a, ogg, opus, flac, wav; up to {max_mb} MB.\n\n"
+        "<i>Files you upload are available only to you. The external catalog "
+        "and its public playlists are a separate section.</i>"
+    ),
+    "mus.disabled": "🎵 Music is disabled.",
+    "mus.personal_disabled": "🎵 Personal music is disabled.",
+    "mus.off_alert": "Music is disabled.",
+    "mus.bad_format": "❌ Format not supported. The Telegram player understands: "
+                      "{exts}.",
+    "mus.too_big": "❌ The file is larger than {max_mb} MB — too big for a song "
+                   "in a messenger.",
+    "mus.storage_full": "❌ Storage is full.",
+    "mus.free_limit": "🔒 Free — {free} tracks. A subscription expands storage "
+                      "to {subscribed}.",
+    "mus.download_failed": "❌ Could not download the file. Try again.",
+    "mus.untitled": "Untitled",
+    "mus.not_saved": "❌ Storage is full — the track was not saved.",
+    "mus.added": "✅ Track added: <b>{label}</b>",
+    "mus.in_cloud": "<i>Stored in the cloud.</i>",
+    "mus.cloud_fallback": "<i>⚠️ Could not upload to the cloud ({note}) — "
+                          "stored on the device.</i>",
+    "mus.track_not_found": "Track not found.",
+    "mus.file_lost": "Track file is lost — upload it again.",
+    "mus.track": "Track",
+    "mus.deleted": "🗑 Track deleted.",
+    "mus.my_tracks_title": "🎵 <b>My tracks</b>",
+    "mus.size_line": "\nSize: {size}",
+    "mus.file_line": "File: {name}{ext}",
+    "mus.no_similar": "No similar tracks: too few tags or tracks.",
+    "mus.similar_head": "based on the track",
+    "mus.add_all_similar": "➕ All to «{name}»",
+    "mus.similar_title": "✨ <b>Similar to «{head}»</b>\n"
+                         "<i>Matched by tags of your tracks — no external services.</i>",
+    "mus.stale": "Request is outdated.",
+    "mus.playlist_not_found": "Playlist not found.",
+    "mus.no_similar_short": "No similar tracks found.",
+    "mus.added_count": "Added: {n}",
+    "mus.compressing": "🗜 <b>Compressing the track…</b>\n"
+                       "<i>Takes a couple of minutes, alerts arrive as usual.</i>",
+    "mus.complaint": "ℹ️ {text}.",
+    "mus.compressed": "✅ Track compressed: now {size}{saved}.\n"
+                      "Quality — opus at the source bitrate: no audible difference.",
+    "mus.compressed_was": ", was {size}",
+    "mus.shuffled_alert": "Shuffled",
+    "mus.shuffle_again": "🎲 Again",
+    "mus.shuffled_title": "🎲 <b>«{name}» shuffled</b>",
+    "mus.added_to_playlist": "Added to playlist.",
+    "mus.removed_from_playlist": "Removed from playlist.",
+    "mus.playlist_empty": "🎵 Playlist «{name}» is empty.",
+    "mus.shuffle": "🎲 Shuffle",
+    "mus.playlist_title": "🎵 <b>Playlist «{name}»</b>",
+    "mus.new_playlist_prompt": "➕ <b>New playlist</b>\n\n"
+                               "Send its name in one message.\n"
+                               "<i>/cancel — cancel.</i>",
+    "mus.cancel": "◀️ Cancel",
+    "mus.create_failed": "❌ Failed: playlist limit reached or the name is taken.",
+    "mus.created": "✅ Playlist «{name}» created.",
+    "mus.smart_title": "🎛 <b>Build a mix</b>\n\n"
+                       "A playlist will be built from your tracks with this genre "
+                       "or artist. Pressing again rebuilds it — new tracks are added.",
+    "mus.list_changed": "The list has changed — open it again.",
+    "mus.smart_alert": "Mix «{name}» built.",
+    "mus.smart_done": "✅ Mix «{name}» built.\n\n{describe}",
+
+    # --- музыка: внешний каталог ---
+    "msc.top": "🏆 Top",
+    "msc.favorites": "⭐ Favorites",
+    "msc.search": "🔍 Search",
+    "msc.playlists": "🎵 Playlists",
+    "msc.playlists_count": "🎵 Playlists ({n})",
+    "msc.history": "🕘 History",
+    "msc.random": "🎲 Random",
+    "msc.top_playlists": "🏆 Top playlists",
+    "msc.profile": "👤 Profile",
+    "msc.help": "ℹ️ Help",
+    "msc.to_my_music": "◀️ To my music",
+    "msc.catalog": "◀️ Catalog",
+    "msc.back": "◀️ Back",
+    "msc.cancel": "◀️ Cancel",
+    "msc.menu_text": (
+        "🎧 <b>Music catalog</b>\n\n"
+        "Search free SoundCloud recordings; YouTube is used as a fallback. "
+        "Tap a track to listen to it in Telegram."
+    ),
+    "msc.track_unavailable": "🎵 <b>Track unavailable</b>",
+    "msc.listen": "▶️ Listen",
+    "msc.remove_fav": "⭐ Remove",
+    "msc.add_fav": "⭐ Add to favorites",
+    "msc.add_playlist": "➕ To playlist",
+    "msc.local_playlist": "{mark} «{name}» (my tracks)",
+    "msc.already_local": "✅ Already in «My tracks»",
+    "msc.save_local": "💾 Save to my tracks",
+    "msc.listen_next": "▶️ Listen to next",
+    "msc.share": "✈️ Share",
+    "msc.page": "Page {page}",
+    "msc.catalog_unavailable": "❌ The catalog is unavailable right now. "
+                               "Try again a little later.",
+    "msc.not_found": "😔 Nothing found for «{query}».",
+    "msc.disabled_admin": "🎧 Music search is disabled by the administrator.",
+    "msc.disabled_alert": "Music search is disabled.",
+    "msc.new_query": "✏️ New query",
+    "msc.search_prompt": "🔍 <b>Search</b>\n\n"
+                         "Tap a recent query or enter a new one.",
+    "msc.stale_query": "The query is outdated — enter a new one.",
+    "msc.type_query": "🔍 Enter the artist and the track title:",
+    "msc.query_cancelled": "Search cancelled.",
+    "msc.enter_query": "Enter the search text.",
+    "msc.stale_retry": "The query is outdated. Search for a track again.",
+    "msc.last_track": "This is the last track in the results.",
+    "msc.meta_stale": "Metadata is outdated, try searching again.",
+    "msc.track_not_found": "Track not found. Try searching again.",
+    "msc.picking_audio": "⏳ Picking an audio track…",
+    "msc.slow_download": "⏱ The download took too long. Try again later.",
+    "msc.download_failed": "❌ Could not get a full free recording. "
+                           "Possible DRM, a premium preview or a source restriction.",
+    "msc.subscription_only": "Saving to your personal library requires a subscription.",
+    "msc.storage_full": "Storage is full ({n} tracks).",
+    "msc.saving": "Saving…",
+    "msc.saving_local": "⏳ Saving the track to your personal library…",
+    "msc.save_failed": "❌ Could not save: the source is unavailable.",
+    "msc.not_saved": "❌ Storage is full — the track was not saved.",
+    "msc.saved_local": "✅ Saved to «My tracks»: <b>{label}</b>\n{describe}",
+    "msc.save_first": "First save the track to «My tracks».",
+    "msc.favorites_title": "⭐ <b>Favorites</b> ({n})\n\n{empty}",
+    "msc.empty": "Nothing here yet.",
+    "msc.play_all": "▶️ Play all",
+    "msc.removed_fav": "Removed from favorites",
+    "msc.clear_history": "🗑 Clear history",
+    "msc.history_title": "🕘 <b>History of the last 30 days</b> ({n})\n\n{empty}",
+    "msc.removed_history": "Removed from history",
+    "msc.history_cleared": "History cleared",
+    "msc.stale_list": "The list is outdated — open it again.",
+    "msc.catalog_empty": "The catalog is empty — run a search first.",
+    "msc.privacy": "📄 Privacy policy",
+    "msc.terms": "📄 Terms of use",
+    "msc.about": (
+        "ℹ️ <b>About the catalog</b>\n\n"
+        "Sources: free public recordings from SoundCloud and YouTube. "
+        "DRM, SoundCloud Go+ and short previews cannot be downloaded.\n\n"
+        "The bot stores only Telegram file_id, titles, links and your settings. "
+        "Audio files are not kept on the server permanently. History is deleted "
+        "after 30 days. Use the content in line with the source rules and "
+        "Radar's terms of use."
+    ),
+    "msc.inline_desc": "Listen to the track in the bot — then it will be sent as a file",
+    "msc.inline_hint": (
+        "To send this track as an MP3 file, first listen to it in the bot "
+        "(the «Listen» button), then «Share» will send the file."
+    ),
+    "msc.listen_in_bot": "▶️ Listen in the bot",
+    "msc.inline_playlist_desc": "Playlist · {count} tracks · 👍 {likes}",
+    "msc.inline_playlist_text": "🎶 <b>{name}</b>\nMusic catalog playlist",
+    "msc.open_playlist": "🎶 Open playlist",
+    "msc.switch_pm": "Find music",
+    "msc.search_head": "🔍 <b>{query}</b>",
+    "msc.playlist_header": "🎶 <b>{name}</b>",
+
+    # --- музыка: соцмеханика каталога ---
+    "mss.like_on": "Liked",
+    "mss.like_off": "Like removed",
+    "mss.dislike_on": "Disliked",
+    "mss.dislike_off": "Dislike removed",
+    "mss.fav_limit": "Favorites limit: {n}.",
+    "mss.fav_on": "Added to favorites",
+    "mss.new_playlist": "➕ New playlist",
+    "mss.choose_playlist": "Choose a playlist:",
+    "mss.no_playlists": "You have no playlists yet. Enter a name — the playlist "
+                        "will be created and the track added to it right away.",
+    "mss.no_access": "No access or the playlist is full.",
+    "mss.track_added": "Track added",
+    "mss.track_removed": "Track removed",
+    "mss.my_playlists": "📚 <b>My playlists</b>",
+    "mss.public_playlists": "🏆 Public playlists",
+    "mss.ask_name": "Enter the name of the new public playlist (up to 60 characters):",
+    "mss.create_cancelled": "Playlist creation cancelled.",
+    "mss.limit_reached": "❌ Playlist limit reached.",
+    "mss.created": "✅ Playlist «{name}» created.",
+    "mss.unavailable": "Playlist unavailable.",
+    "mss.prev": "◀️ Previous",
+    "mss.next": "Next ▶️",
+    "mss.clear_playlist": "🗑 Clear playlist",
+    "mss.delete_playlist": "🗑 Delete playlist",
+    "mss.playlist_line": "Tracks: {count} · 👁 {views} · 👍 {likes}",
+    "mss.no_tracks": "No available tracks yet.",
+    "mss.playlist_empty": "There are no tracks in the playlist.",
+    "mss.owner_remove": "Only the owner can remove a track.",
+    "mss.track_removed_from": "Track removed from playlist",
+    "mss.track_added_to": "Track added to playlist",
+    "mss.owner_clear": "Only the owner can clear the playlist.",
+    "mss.cleared": "Playlist cleared",
+    "mss.owner_delete": "Only the owner can delete the playlist.",
+    "mss.deleted": "Playlist deleted",
+    "mss.deleted_msg": "🗑 Playlist deleted.",
+    "mss.top_tracks": "🏆 <b>Top tracks</b>\n\n{empty}",
+    "mss.no_plays": "No plays yet.",
+    "mss.top_playlists": "🏆 <b>Public playlists</b>",
+    "mss.profile": "👤 <b>Music profile</b>\n\n"
+                   "Played: {played}\nLikes: {likes}\n"
+                   "Favorites: {saved}\nPlaylists: {playlists}\n"
+                   "Visibility: {visibility}\nAbout: {about}",
+    "mss.hidden": "hidden",
+    "mss.visible": "visible",
+    "mss.not_filled": "not filled",
+    "mss.edit_about": "✏️ About",
+    "mss.show_profile": "🙈 Show profile",
+    "mss.hide_profile": "🙈 Hide profile",
+    "mss.saved": "Setting saved",
+    "mss.ask_about": "Enter your «About» text (up to 500 characters):",
+    "mss.about_cancelled": "Profile update cancelled.",
+    "mss.about_updated": "✅ Profile updated.",
 }
 
 # Таблицы остальных языков лежат в отдельных файлах: словарь каждого — сотни

@@ -58,7 +58,11 @@ def render_dialogue(data: dict[str, Any]) -> str:
             icon, name = "👤", _name(sender)
         else:
             icon, name = "🛡", _name(sender)
-        lines.append(f"[{_time(message.get('created_at'))}] {icon} {name}: {message.get('body', '')}")
+        body = message.get("body", "")
+        file_id = message.get("attachment_file_id") or ""
+        if message.get("kind") == "attachment" and file_id and file_id not in body:
+            body = f"{body} (file_id: {file_id})".strip()
+        lines.append(f"[{_time(message.get('created_at'))}] {icon} {name}: {body}")
     return "\n".join(lines).rstrip() + "\n"
 
 

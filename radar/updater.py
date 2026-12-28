@@ -57,6 +57,9 @@ MARKER = Path("data/update.started")
 
 RELEASES_LATEST = "https://api.github.com/repos/Chistovik92/radar/releases/latest"
 RAW_BASE = "https://raw.githubusercontent.com/Chistovik92/radar"
+# Контрольные суммы публикуются ассетами релиза (release.yml), а не файлами
+# в git-дереве: raw.githubusercontent.com отдаёт на них 404.
+ASSET_BASE = "https://github.com/Chistovik92/radar/releases/download"
 
 # Тег выпуска попадает в URL скачивания ($RADAR_RAW_BASE/<tag>/...), поэтому
 # проверяем его до интерполяции: косая черта, «..» и лишние символы не пройдут.
@@ -185,7 +188,7 @@ if ! curl -fsSL --max-time 120 -o install.sh.new "$RADAR_RAW_BASE/$tag/install.s
     say "ОШИБКА: не удалось скачать установщик $tag"
     exit 1
 fi
-if ! verify_sha256 install.sh.new "$RADAR_RAW_BASE/$tag/install.sh.sha256"; then
+if ! verify_sha256 install.sh.new "$RADAR_ASSET_BASE/$tag/install.sh.sha256"; then
     rm -f install.sh.new
     exit 1
 fi
@@ -331,6 +334,7 @@ async def start(actor: str) -> tuple[bool, str]:
             f"RADAR_HOME={directory}",
             f"RADAR_RELEASES_LATEST={RELEASES_LATEST}",
             f"RADAR_RAW_BASE={RAW_BASE}",
+            f"RADAR_ASSET_BASE={ASSET_BASE}",
             # Установщик понимает обе переменные: вопросов не задаёт,
             # «бегущие» полосы в журнал не пишет.
             "RADAR_ASKED=1",

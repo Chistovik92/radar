@@ -22,6 +22,7 @@ from .db.engine import Database
 from .db.repo import SupportRepository, ticket_number
 from .handlers import client, group, operator
 from .handlers.common import notify_message, safe
+from .i18n import t
 
 log = logging.getLogger("support")
 
@@ -60,12 +61,15 @@ async def sla_worker(repo: SupportRepository, bot: Bot, config: Settings) -> Non
             if overdue:
                 moderators = await repo.moderators()
                 for ticket in overdue:
-                    text = f"⚠️ SLA {ticket_number(ticket)} просрочен; приоритет high."
+                    number = ticket_number(ticket)
+                    text = t("sla_overdue", "ru", number=number)
                     for moderator in moderators:
                         await safe(bot.send_message(moderator.external_id, text), where="SLA-уведомление")
-                    if ticket.group_id and ticket.thread_id:
+                    topic = await repo.topic_for_ticket(ticket.id)
+                    if topic:
+                        group_id, thread_id = topic
                         await safe(bot.send_message(
-                            ticket.group_id, text, message_thread_id=ticket.thread_id
+                            group_id, text, message_thread_id=thread_id
                         ), where="SLA в топик")
         except asyncio.CancelledError:
             raise

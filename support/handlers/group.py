@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -20,6 +22,12 @@ from ..db.repo import (
     UserBlocked, ticket_number,
 )
 from .common import deliver_export, notify_message, rating_keyboard, safe
+from ..i18n import t
+
+
+def _lang(user: Any, default: str = "ru") -> str:
+    return getattr(user, "lang", default) or default
+
 
 router = Router(name="support_group")
 
@@ -31,11 +39,12 @@ async def close_topic(message: Message, repo: SupportRepository, config: Setting
     user = await repo.get_or_create_user(message.from_user.id, superadmin_id=config.admin_id)
     ticket = await repo.by_topic(message.chat.id, message.message_thread_id, user.external_id)
     if ticket is None:
-        await message.answer("Тикет не найден.")
+        await message.answer(t("not_found", _lang(user)), message_thread_id=message.message_thread_id)
         return
     ticket = await repo.close_ticket(ticket.id, user.external_id)
     await safe(message.answer(
-        f"Обращение {ticket_number(ticket)} закрыто.", message_thread_id=message.message_thread_id,
+        t("topic_closed", _lang(user), number=ticket_number(ticket)),
+        message_thread_id=message.message_thread_id,
     ), where="подтверждение закрытия топика")
     await deliver_export(
         message.bot, repo, ticket, user.external_id, config.export_dir,
@@ -43,10 +52,11 @@ async def close_topic(message: Message, repo: SupportRepository, config: Setting
     )
     data = await repo.export_data(ticket.id, user.external_id)
     author_id = (data or {}).get("author", {}).get("external_id")
+    author = await repo.get_user(author_id) if author_id and hasattr(repo, "get_user") else None
     if author_id:
         await safe(message.bot.send_message(
-            author_id, f"Обращение {ticket_number(ticket)} закрыто. Оцените ответ:",
-            reply_markup=rating_keyboard(ticket),
+            author_id, t("closed", _lang(author), number=ticket_number(ticket)),
+            reply_markup=rating_keyboard(ticket, _lang(author)),
         ), where="оценка после закрытия топика")
         await deliver_export(
             message.bot, repo, ticket, user.external_id, config.export_dir, author_id,
@@ -68,7 +78,7 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         (message.from_user.language_code or "ru")[:2], config.admin_id,
     )
     if user.blocked:
-        await safe(message.answer("Ваш доступ к поддержке заблокирован.",
+        await safe(message.answer(t("blocked", _lang(user)),
                                   message_thread_id=thread_id), where="блокировка в группе")
         return
     ticket = await repo.by_topic(message.chat.id, thread_id, user.external_id) if thread_id else None
@@ -77,7 +87,7 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         if thread_id:
             existing = await repo.by_topic_any(message.chat.id, thread_id)
             if existing is not None:
-                await safe(message.answer("Тикет не найден.", message_thread_id=thread_id),
+                await safe(message.answer(t("not_found", _lang(user)), message_thread_id=thread_id),
                            where="чужой топик")
                 return
         category = await knowledge.category(text)
@@ -87,11 +97,11 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
                 group_id=config.group_id, thread_id=thread_id,
             )
         except UserBlocked:
-            await safe(message.answer("Ваш доступ к поддержке заблокирован.",
+            await safe(message.answer(t("blocked", _lang(user)),
                                       message_thread_id=thread_id), where="блокировка в группе")
             return
         except ActiveLimitReached:
-            await safe(message.answer("Достигнут лимит активных обращений.",
+            await safe(message.answer(t("topic_limit", _lang(user)),
                                       message_thread_id=thread_id), where="лимит тикетов в группе")
             return
         if not thread_id:
@@ -104,7 +114,7 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         # Первое сообщение уже сохранено как subject тикета — дублировать его
         # в новый топик нельзя, иначе пользователь видит текст дважды.
         await safe(message.bot.send_message(
-            config.group_id, f"Обращение {ticket_number(ticket)} создано.",
+            config.group_id, t("topic_created", _lang(user), number=ticket_number(ticket)),
             message_thread_id=thread_id,
         ), where="уведомление о новом обращении")
         return
@@ -114,11 +124,11 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
             "attachment" if attachment else "text", attachment,
         )
     except (UserBlocked, SpamLimitReached):
-        await safe(message.answer("Сообщение отклонено.", message_thread_id=thread_id),
+        await safe(message.answer(t("topic_rejected", _lang(user)), message_thread_id=thread_id),
                    where="антиспам в группе")
         return
     except TicketClosed:
-        await safe(message.answer("Тикет закрыт.", message_thread_id=thread_id),
+        await safe(message.answer(t("topic_ticket_closed", _lang(user)), message_thread_id=thread_id),
                    where="закрытый тикет в группе")
         return
     if result is not None:

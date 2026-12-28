@@ -2081,6 +2081,36 @@ What used to sit under 6.0/6.5/7.0 is shifted to **7.0.0 / 7.5.0 / 8.0.0**.
 
 ---
 
+## 6.0.5 — second audit: security, updates, music and support ✅ 29.12.2026
+
+- **Update security:** `radar/updater.py` and `radar/wipe.py` fetch a separate
+  `.sha256` release asset and verify SHA256 **before** `bash -n` and execution
+  (Fail Closed: on missing/mismatched checksum the script is deleted); the tag
+  is validated against `^v?[0-9]+(\.[0-9]+)*$` before URL interpolation.
+  `.github/workflows/release.yml` uploads `install.sh.sha256` and
+  `tools/uninstall.sh.sha256` as release assets.
+- **Panel security:** security headers (CSP, `X-Frame-Options: DENY`,
+  `Referrer-Policy`, `X-Content-Type-Options: nosniff`, HSTS) moved to
+  `radar/web/panel_assets.py`; XSS in chat posts closed via `HTMLParser` in
+  `radar/chatpost.py`.
+- **Music:** pagination of saved tracks and history, `msc:next` queues for
+  tops/saved/history/random, storage quota re-check after download, atomic
+  metadata updates (cross-process lock in real DB, local reentrant lock in
+  offline tests), synchronous `yt-dlp` timeout, user-facing strings moved to
+  `radar/i18n.py`.
+- **Support bot:** single `data/support/support.db` path, `/block`/`/unblock`,
+  active-ticket limit, anti-spam, `/sla` and `/stats`, `/open` for operators,
+  Gemini model validation at startup, `tools/doctor.py` checks both containers.
+- **Infrastructure and code:** `install.sh` P1 (`pg_wait_ready`,
+  `sqlite_snapshot`, `--remove-orphans`), monitoring/AI P1, decomposition of
+  `main.py` into `radar/supervisor.py`/`radar/startup.py`,
+  `radar/handlers/media.py` and `radar/web/panel_assets.py`, unified
+  `tools/run_checks.py` (12 checks) in CI. Releases are published from `main`
+  only.
+- Version 6.0.5 is aligned across all files.
+
+---
+
 ## 7.0.0 — MAX ⚠️ written from the documentation
 
 1. **The adapter was rewritten against the actual API** in 4.9.9.4. In 4.2

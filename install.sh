@@ -7,7 +7,7 @@
 # --------------------------------------------------------------------------
 
 #
-# Система «Радар» v6.0.4 — автономный установщик.
+# Система «Радар» v6.0.5 — автономный установщик.
 #
 #   Надёжный способ — сначала скачать, потом запустить:
 #     curl -fsSLo radar-install.sh https://raw.githubusercontent.com/Chistovik92/radar/main/install.sh
@@ -47,7 +47,7 @@ radar_installer_main() {
 
 set -Eeuo pipefail
 
-VERSION="6.0.4"
+VERSION="6.0.5"
 APP_DIR="${RADAR_HOME:-$HOME/radar_bot}"
 IMAGE_NAME="${RADAR_IMAGE:-radar_image}"
 CONTAINER_NAME="${RADAR_CONTAINER:-radar_container}"
@@ -1138,6 +1138,7 @@ warn() {
 
 RELEASES_API="https://api.github.com/repos/Chistovik92/radar/releases"
 RAW_BASE="https://raw.githubusercontent.com/Chistovik92/radar"
+ASSET_BASE="https://github.com/Chistovik92/radar/releases/download"
 
 fetch_versions() {
     # Разбор tag_name через sed, а не PCRE: в Alpine/busybox grep
@@ -1401,8 +1402,25 @@ make_backup() {       # make_backup <причина>
             sqlite_snapshot "$APP_DIR/data/radar.db" "$staging/data" \
                 || warn "Снимок SQLite не удался — база в копии может быть неполной"
         fi
+        # С 6.0.5 БД поддержки лежит в data/support/support.db (отдельный
+        # том support_container), а find -maxdepth 1 её не видит. Копируем
+        # консистентным снимком, чтобы тикеты не пропали при восстановлении.
+        # Путь берём из .env: на 6.0.4 он мог быть кастомным в корне ./data.
+        support_backup="$(get_env_value SUPPORT_DB_FILE)"
+        : "${support_backup:=data/support.db}"
+        case "$support_backup" in
+            data/*) ;;
+            *) support_backup="data/support.db" ;;
+        esac
+        if [ -f "$APP_DIR/$support_backup" ]; then
+            sqlite_snapshot "$APP_DIR/$support_backup" "$staging/data" \
+                || warn "Снимок support.db не удался — тикеты в копии могут быть неполными"
+        fi
         find "$APP_DIR/data" -maxdepth 1 -type f \
             ! -name 'radar.db' ! -name 'radar.db-wal' ! -name 'radar.db-shm' \
+            ! -name "$(basename "$support_backup")" \
+            ! -name "$(basename "$support_backup")-wal" \
+            ! -name "$(basename "$support_backup")-shm" \
             -exec cp {} "$staging/data/" \; 2>/dev/null || true
     fi
 
@@ -1641,6 +1659,23 @@ make_snapshot() {
     elif [ -f "$APP_DIR/data/db.json" ]; then
         items="$items data/db.json"
     fi
+    # Тикеты поддержки тоже обязаны пережить откат. В 6.0.4 БД лежала в
+    # $SUPPORT_DB_FILE (по умолчанию data/support.db), в 6.0.5 — в
+    # data/support/support.db; путь берём из .env, а не захардкоживаем.
+    support_db="$(get_env_value SUPPORT_DB_FILE)"
+    : "${support_db:=data/support.db}"
+    case "$support_db" in
+        data/*) ;;
+        *) support_db="data/support.db" ;;
+    esac
+    if [ -f "$APP_DIR/$support_db" ]; then
+        sqlite_snapshot "$APP_DIR/$support_db" "$APP_DIR/data/.snapshot-support" \
+            || warn "Снимок support.db не удался"
+        for suffix in "" "-wal" "-shm"; do
+            [ -e "$APP_DIR/data/.snapshot-support/$(basename "$support_db")$suffix" ] \
+                && items="$items data/.snapshot-support/$(basename "$support_db")$suffix"
+        done
+    fi
     if [ -d "$APP_DIR/data/postgres" ]; then
         local dump db_user db_name
         db_user="$(get_env_value DB_USER)"; : "${db_user:=radar}"
@@ -1672,7 +1707,16 @@ make_snapshot() {
             [ -f "$APP_DIR/data/.snapshot-sqlite/$entry" ] \
                 && mv -f "$APP_DIR/data/.snapshot-sqlite/$entry" "$APP_DIR/data/$entry"
         done
-        rm -rf "$APP_DIR/data/.snapshot-sqlite" "$APP_DIR/data/postgres-dump.sql" 2>/dev/null || true
+        # support.db из снимка возвращаем на исходный путь, который был
+        # записан в .env до обновления (в 6.0.4 — data/support.db).
+        local support_base="${support_db##*/}"
+        for suffix in "" "-wal" "-shm"; do
+            [ -f "$APP_DIR/data/.snapshot-support/$support_base$suffix" ] \
+                && mv -f "$APP_DIR/data/.snapshot-support/$support_base$suffix" \
+                       "$APP_DIR/$support_db$suffix"
+        done
+        rm -rf "$APP_DIR/data/.snapshot-sqlite" "$APP_DIR/data/.snapshot-support" \
+               "$APP_DIR/data/postgres-dump.sql" 2>/dev/null || true
         # Оставляем последние 5 снимков
         ls -1t "$dir"/rollback-*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f || true
     else
@@ -1742,6 +1786,41 @@ do_rollback() {       # do_rollback [путь к снимку]
         return 1
     fi
     spinner_stop "Файлы и база восстановлены"
+
+    # При откате на 6.0.4 снимок возвращает .env со старым SUPPORT_DB_FILE,
+    # а база тикетов лежит в data/support/support.db: кладём её на место,
+    # иначе support_container 6.0.4 откроет пустую базу. Снимки 6.0.5+
+    # несут консистентную копию support.db в data/.snapshot-support/.
+    support_db="$(get_env_value SUPPORT_DB_FILE)"
+    : "${support_db:=data/support.db}"
+    case "$support_db" in
+        data/*) ;;
+        *) support_db="data/support.db" ;;
+    esac
+    support_base="${support_db##*/}"
+    if [ -d "$APP_DIR/data/.snapshot-support" ]; then
+        mkdir -p "$(dirname "$APP_DIR/$support_db")"
+        for suffix in "" "-wal" "-shm"; do
+            if [ -f "$APP_DIR/data/.snapshot-support/$support_base$suffix" ] \
+                && [ ! -e "$APP_DIR/$support_db$suffix" ]; then
+                mv -f "$APP_DIR/data/.snapshot-support/$support_base$suffix" \
+                      "$APP_DIR/$support_db$suffix" \
+                    || warn "Не удалось восстановить support.db из снимка"
+            fi
+        done
+        rm -rf "$APP_DIR/data/.snapshot-support" 2>/dev/null || true
+    elif [ "$support_db" = "data/support.db" ] \
+        && [ ! -f "$APP_DIR/data/support.db" ] \
+        && [ -f "$APP_DIR/data/support/support.db" ]; then
+        mkdir -p "$APP_DIR/data"
+        for suffix in "" "-wal" "-shm"; do
+            if [ -f "$APP_DIR/data/support/support.db$suffix" ] \
+                && [ ! -e "$APP_DIR/data/support.db$suffix" ]; then
+                mv "$APP_DIR/data/support/support.db$suffix" "$APP_DIR/data/support.db$suffix" \
+                    || warn "Не удалось вернуть support.db на прежний путь"
+            fi
+        done
+    fi
 
     info "Пересобираю образ прежней версии"
     if ! (cd "$APP_DIR" && run $COMPOSE build); then
@@ -1946,6 +2025,27 @@ if [ -n "$TARGET_VERSION" ] && [ "$TARGET_VERSION" != "main" ]; then
         die "$(t version_download_failed)"
     fi
 
+    # Перед передачей управления сверяем SHA256 по .sha256 ассету того же
+    # выпуска (Fail Closed): bash -n ловит только синтаксис, но не подмену.
+    # Для старых выпусков без ассета отказываемся — выполнять непроверенный
+    # скрипт из сети нельзя.
+    sums="$(curl -fsSL --max-time 60 \
+            "$ASSET_BASE/$TARGET_VERSION/install.sh.sha256" 2>/dev/null)" \
+        || sums=""
+    expected="$(printf '%s\n' "$sums" \
+        | sed -n 's/^\([0-9a-fA-F]\{64\}\)[[:space:]].*/\1/p' | head -n 1 \
+        | tr 'A-F' 'a-f')"
+    if ! printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$' \
+        || ! command -v sha256sum >/dev/null 2>&1; then
+        rm -f "$NEW_INSTALLER"
+        die "$(t version_broken)"
+    fi
+    actual="$(sha256sum "$NEW_INSTALLER" | sed -n 's/^\([0-9a-f]\{64\}\).*/\1/p')"
+    if [ "$actual" != "$expected" ]; then
+        rm -f "$NEW_INSTALLER"
+        die "$(t version_broken)"
+    fi
+
     # Скачанное — тоже bash-скрипт, и он может быть повреждён при передаче.
     if ! bash -n "$NEW_INSTALLER" 2>/dev/null; then
         rm -f "$NEW_INSTALLER"
@@ -2110,6 +2210,10 @@ unpack_migration() {   # unpack_migration <архив>
         # снимка без WAL/SHM SQLite приложит старый журнал к новой базе.
         if [ -f "$staging/data/radar.db" ]; then
             rm -f "$APP_DIR/data/radar.db-wal" "$APP_DIR/data/radar.db-shm"
+        fi
+        if [ -f "$staging/data/support/support.db" ]; then
+            mkdir -p "$APP_DIR/data/support"
+            rm -f "$APP_DIR/data/support/support.db-wal" "$APP_DIR/data/support/support.db-shm"
         fi
         cp -r "$staging/data/." "$APP_DIR/data/" 2>/dev/null || true
         ok "$(t restore_data)"
@@ -3700,7 +3804,7 @@ cat > "radar/__init__.py" <<'RADAR_FILE_08'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-__version__ = "6.0.4"
+__version__ = "6.0.5"
 __author__ = "SecretHero"
 __license__ = "GPL-3.0"
 __url__ = "https://github.com/Chistovik92/radar"
@@ -4689,6 +4793,10 @@ from radar import config
 # «Из прошлых версий» дописывались друг к другу и дублировались, а название
 # базы было вписано жестко — при переходе на SQLite оно стало враньем.
 RELEASES: list[tuple[str, list[str]]] = [
+    ("6.0.5", [
+        "🛡 <b>Укрепление безопасности, диагностики и обновлений.</b> Проверка SHA256 при обновлении и удалении из панели с отказом от непроверенного скрипта (Fail Closed), публикация контрольных сумм в релизе, валидация тега, защитные HTTP-заголовки панели, закрытие XSS в публикациях чатов, улучшения установщика и диагностики обоих контейнеров.",
+        "🎵 <b>Музыка и поддержка: доработки по итогам аудита.</b> Пагинация избранного и истории, очереди прослушивания, атомарность метаданных, повторная проверка лимита хранилища; в боте поддержки — проверка блокировок, лимит активных тикетов, антиспам, SLA-отчёт, /open для оператора и проверка модели Gemini при старте.",
+    ]),
     ("6.0.4", [
         "🎵 <b>Прослушивание, плейлисты и честный шаринг в музыкальном каталоге.</b> В карточке трека появилась кнопка «▶️ Слушать» и длительность. Сохранённый в «Мои треки» трек связывается с каталогом — его можно добавлять в локальные плейлисты прямо из каталога. «Поделиться» отправляет MP3-файл, если трек уже прослушан, иначе честно объясняет, что сначала нужно прослушать его в боте.",
         "🛎 <b>Синхронизация ролей операторов поддержки в панели.</b> Роль модератора теперь автоматически переносится из основной базы в базу поддержки при открытии раздела «Поддержка», поэтому операторы видят все обращения, а не только свои.",
@@ -15172,6 +15280,232 @@ EN_STRINGS: dict[str, str] = {
     "settings.tz.title": "🕓 <b>Time zone</b>",
     "settings.tz.prompt": "Offsets are counted from UTC. Quiet hours, the weather "
                           "time and digest delivery all follow the zone you pick here.",
+
+    # --- музыка: личная библиотека ---
+    "mus.find_in_catalog": "🔍 Find a track in the catalog",
+    "mus.my_tracks": "▶️ My tracks",
+    "mus.new_playlist": "➕ New playlist",
+    "mus.smart": "🎛 Build a mix",
+    "mus.play": "▶️ Play",
+    "mus.similar_btn": "✨ Similar from my tracks",
+    "mus.compress_btn": "🗜 Compress without audible loss",
+    "mus.delete": "🗑 Delete",
+    "mus.to_music": "◀️ To music",
+    "mus.to_track": "◀️ To the track",
+    "mus.section": (
+        "🎵 <b>Music</b>\n\n"
+        "{describe}\n\n"
+        "Send an audio file as a message — it will appear in your tracks.\n"
+        "Formats: mp3, m4a, ogg, opus, flac, wav; up to {max_mb} MB.\n\n"
+        "<i>Files you upload are available only to you. The external catalog "
+        "and its public playlists are a separate section.</i>"
+    ),
+    "mus.disabled": "🎵 Music is disabled.",
+    "mus.personal_disabled": "🎵 Personal music is disabled.",
+    "mus.off_alert": "Music is disabled.",
+    "mus.bad_format": "❌ Format not supported. The Telegram player understands: "
+                      "{exts}.",
+    "mus.too_big": "❌ The file is larger than {max_mb} MB — too big for a song "
+                   "in a messenger.",
+    "mus.storage_full": "❌ Storage is full.",
+    "mus.free_limit": "🔒 Free — {free} tracks. A subscription expands storage "
+                      "to {subscribed}.",
+    "mus.download_failed": "❌ Could not download the file. Try again.",
+    "mus.untitled": "Untitled",
+    "mus.not_saved": "❌ Storage is full — the track was not saved.",
+    "mus.added": "✅ Track added: <b>{label}</b>",
+    "mus.in_cloud": "<i>Stored in the cloud.</i>",
+    "mus.cloud_fallback": "<i>⚠️ Could not upload to the cloud ({note}) — "
+                          "stored on the device.</i>",
+    "mus.track_not_found": "Track not found.",
+    "mus.file_lost": "Track file is lost — upload it again.",
+    "mus.track": "Track",
+    "mus.deleted": "🗑 Track deleted.",
+    "mus.my_tracks_title": "🎵 <b>My tracks</b>",
+    "mus.size_line": "\nSize: {size}",
+    "mus.file_line": "File: {name}{ext}",
+    "mus.no_similar": "No similar tracks: too few tags or tracks.",
+    "mus.similar_head": "based on the track",
+    "mus.add_all_similar": "➕ All to «{name}»",
+    "mus.similar_title": "✨ <b>Similar to «{head}»</b>\n"
+                         "<i>Matched by tags of your tracks — no external services.</i>",
+    "mus.stale": "Request is outdated.",
+    "mus.playlist_not_found": "Playlist not found.",
+    "mus.no_similar_short": "No similar tracks found.",
+    "mus.added_count": "Added: {n}",
+    "mus.compressing": "🗜 <b>Compressing the track…</b>\n"
+                       "<i>Takes a couple of minutes, alerts arrive as usual.</i>",
+    "mus.complaint": "ℹ️ {text}.",
+    "mus.compressed": "✅ Track compressed: now {size}{saved}.\n"
+                      "Quality — opus at the source bitrate: no audible difference.",
+    "mus.compressed_was": ", was {size}",
+    "mus.shuffled_alert": "Shuffled",
+    "mus.shuffle_again": "🎲 Again",
+    "mus.shuffled_title": "🎲 <b>«{name}» shuffled</b>",
+    "mus.added_to_playlist": "Added to playlist.",
+    "mus.removed_from_playlist": "Removed from playlist.",
+    "mus.playlist_empty": "🎵 Playlist «{name}» is empty.",
+    "mus.shuffle": "🎲 Shuffle",
+    "mus.playlist_title": "🎵 <b>Playlist «{name}»</b>",
+    "mus.new_playlist_prompt": "➕ <b>New playlist</b>\n\n"
+                               "Send its name in one message.\n"
+                               "<i>/cancel — cancel.</i>",
+    "mus.cancel": "◀️ Cancel",
+    "mus.create_failed": "❌ Failed: playlist limit reached or the name is taken.",
+    "mus.created": "✅ Playlist «{name}» created.",
+    "mus.smart_title": "🎛 <b>Build a mix</b>\n\n"
+                       "A playlist will be built from your tracks with this genre "
+                       "or artist. Pressing again rebuilds it — new tracks are added.",
+    "mus.list_changed": "The list has changed — open it again.",
+    "mus.smart_alert": "Mix «{name}» built.",
+    "mus.smart_done": "✅ Mix «{name}» built.\n\n{describe}",
+
+    # --- музыка: внешний каталог ---
+    "msc.top": "🏆 Top",
+    "msc.favorites": "⭐ Favorites",
+    "msc.search": "🔍 Search",
+    "msc.playlists": "🎵 Playlists",
+    "msc.playlists_count": "🎵 Playlists ({n})",
+    "msc.history": "🕘 History",
+    "msc.random": "🎲 Random",
+    "msc.top_playlists": "🏆 Top playlists",
+    "msc.profile": "👤 Profile",
+    "msc.help": "ℹ️ Help",
+    "msc.to_my_music": "◀️ To my music",
+    "msc.catalog": "◀️ Catalog",
+    "msc.back": "◀️ Back",
+    "msc.cancel": "◀️ Cancel",
+    "msc.menu_text": (
+        "🎧 <b>Music catalog</b>\n\n"
+        "Search free SoundCloud recordings; YouTube is used as a fallback. "
+        "Tap a track to listen to it in Telegram."
+    ),
+    "msc.track_unavailable": "🎵 <b>Track unavailable</b>",
+    "msc.listen": "▶️ Listen",
+    "msc.remove_fav": "⭐ Remove",
+    "msc.add_fav": "⭐ Add to favorites",
+    "msc.add_playlist": "➕ To playlist",
+    "msc.local_playlist": "{mark} «{name}» (my tracks)",
+    "msc.already_local": "✅ Already in «My tracks»",
+    "msc.save_local": "💾 Save to my tracks",
+    "msc.listen_next": "▶️ Listen to next",
+    "msc.share": "✈️ Share",
+    "msc.page": "Page {page}",
+    "msc.catalog_unavailable": "❌ The catalog is unavailable right now. "
+                               "Try again a little later.",
+    "msc.not_found": "😔 Nothing found for «{query}».",
+    "msc.disabled_admin": "🎧 Music search is disabled by the administrator.",
+    "msc.disabled_alert": "Music search is disabled.",
+    "msc.new_query": "✏️ New query",
+    "msc.search_prompt": "🔍 <b>Search</b>\n\n"
+                         "Tap a recent query or enter a new one.",
+    "msc.stale_query": "The query is outdated — enter a new one.",
+    "msc.type_query": "🔍 Enter the artist and the track title:",
+    "msc.query_cancelled": "Search cancelled.",
+    "msc.enter_query": "Enter the search text.",
+    "msc.stale_retry": "The query is outdated. Search for a track again.",
+    "msc.last_track": "This is the last track in the results.",
+    "msc.meta_stale": "Metadata is outdated, try searching again.",
+    "msc.track_not_found": "Track not found. Try searching again.",
+    "msc.picking_audio": "⏳ Picking an audio track…",
+    "msc.slow_download": "⏱ The download took too long. Try again later.",
+    "msc.download_failed": "❌ Could not get a full free recording. "
+                           "Possible DRM, a premium preview or a source restriction.",
+    "msc.subscription_only": "Saving to your personal library requires a subscription.",
+    "msc.storage_full": "Storage is full ({n} tracks).",
+    "msc.saving": "Saving…",
+    "msc.saving_local": "⏳ Saving the track to your personal library…",
+    "msc.save_failed": "❌ Could not save: the source is unavailable.",
+    "msc.not_saved": "❌ Storage is full — the track was not saved.",
+    "msc.saved_local": "✅ Saved to «My tracks»: <b>{label}</b>\n{describe}",
+    "msc.save_first": "First save the track to «My tracks».",
+    "msc.favorites_title": "⭐ <b>Favorites</b> ({n})\n\n{empty}",
+    "msc.empty": "Nothing here yet.",
+    "msc.play_all": "▶️ Play all",
+    "msc.removed_fav": "Removed from favorites",
+    "msc.clear_history": "🗑 Clear history",
+    "msc.history_title": "🕘 <b>History of the last 30 days</b> ({n})\n\n{empty}",
+    "msc.removed_history": "Removed from history",
+    "msc.history_cleared": "History cleared",
+    "msc.stale_list": "The list is outdated — open it again.",
+    "msc.catalog_empty": "The catalog is empty — run a search first.",
+    "msc.privacy": "📄 Privacy policy",
+    "msc.terms": "📄 Terms of use",
+    "msc.about": (
+        "ℹ️ <b>About the catalog</b>\n\n"
+        "Sources: free public recordings from SoundCloud and YouTube. "
+        "DRM, SoundCloud Go+ and short previews cannot be downloaded.\n\n"
+        "The bot stores only Telegram file_id, titles, links and your settings. "
+        "Audio files are not kept on the server permanently. History is deleted "
+        "after 30 days. Use the content in line with the source rules and "
+        "Radar's terms of use."
+    ),
+    "msc.inline_desc": "Listen to the track in the bot — then it will be sent as a file",
+    "msc.inline_hint": (
+        "To send this track as an MP3 file, first listen to it in the bot "
+        "(the «Listen» button), then «Share» will send the file."
+    ),
+    "msc.listen_in_bot": "▶️ Listen in the bot",
+    "msc.inline_playlist_desc": "Playlist · {count} tracks · 👍 {likes}",
+    "msc.inline_playlist_text": "🎶 <b>{name}</b>\nMusic catalog playlist",
+    "msc.open_playlist": "🎶 Open playlist",
+    "msc.switch_pm": "Find music",
+    "msc.search_head": "🔍 <b>{query}</b>",
+    "msc.playlist_header": "🎶 <b>{name}</b>",
+
+    # --- музыка: соцмеханика каталога ---
+    "mss.like_on": "Liked",
+    "mss.like_off": "Like removed",
+    "mss.dislike_on": "Disliked",
+    "mss.dislike_off": "Dislike removed",
+    "mss.fav_limit": "Favorites limit: {n}.",
+    "mss.fav_on": "Added to favorites",
+    "mss.new_playlist": "➕ New playlist",
+    "mss.choose_playlist": "Choose a playlist:",
+    "mss.no_playlists": "You have no playlists yet. Enter a name — the playlist "
+                        "will be created and the track added to it right away.",
+    "mss.no_access": "No access or the playlist is full.",
+    "mss.track_added": "Track added",
+    "mss.track_removed": "Track removed",
+    "mss.my_playlists": "📚 <b>My playlists</b>",
+    "mss.public_playlists": "🏆 Public playlists",
+    "mss.ask_name": "Enter the name of the new public playlist (up to 60 characters):",
+    "mss.create_cancelled": "Playlist creation cancelled.",
+    "mss.limit_reached": "❌ Playlist limit reached.",
+    "mss.created": "✅ Playlist «{name}» created.",
+    "mss.unavailable": "Playlist unavailable.",
+    "mss.prev": "◀️ Previous",
+    "mss.next": "Next ▶️",
+    "mss.clear_playlist": "🗑 Clear playlist",
+    "mss.delete_playlist": "🗑 Delete playlist",
+    "mss.playlist_line": "Tracks: {count} · 👁 {views} · 👍 {likes}",
+    "mss.no_tracks": "No available tracks yet.",
+    "mss.playlist_empty": "There are no tracks in the playlist.",
+    "mss.owner_remove": "Only the owner can remove a track.",
+    "mss.track_removed_from": "Track removed from playlist",
+    "mss.track_added_to": "Track added to playlist",
+    "mss.owner_clear": "Only the owner can clear the playlist.",
+    "mss.cleared": "Playlist cleared",
+    "mss.owner_delete": "Only the owner can delete the playlist.",
+    "mss.deleted": "Playlist deleted",
+    "mss.deleted_msg": "🗑 Playlist deleted.",
+    "mss.top_tracks": "🏆 <b>Top tracks</b>\n\n{empty}",
+    "mss.no_plays": "No plays yet.",
+    "mss.top_playlists": "🏆 <b>Public playlists</b>",
+    "mss.profile": "👤 <b>Music profile</b>\n\n"
+                   "Played: {played}\nLikes: {likes}\n"
+                   "Favorites: {saved}\nPlaylists: {playlists}\n"
+                   "Visibility: {visibility}\nAbout: {about}",
+    "mss.hidden": "hidden",
+    "mss.visible": "visible",
+    "mss.not_filled": "not filled",
+    "mss.edit_about": "✏️ About",
+    "mss.show_profile": "🙈 Show profile",
+    "mss.hide_profile": "🙈 Hide profile",
+    "mss.saved": "Setting saved",
+    "mss.ask_about": "Enter your «About» text (up to 500 characters):",
+    "mss.about_cancelled": "Profile update cancelled.",
+    "mss.about_updated": "✅ Profile updated.",
 }
 
 # Таблицы остальных языков лежат в отдельных файлах: словарь каждого — сотни
@@ -16127,6 +16461,216 @@ STRINGS: dict[str, str] = {
     "settings.tz.title": "🕓 <b>منطقهٔ زمانی</b>",
     "settings.tz.prompt": "اختلاف‌ها از UTC محاسبه می‌شوند. ساعت‌های آرام، زمان آب‌وهوا "
                           "و ارسال خلاصه‌ها طبق منطقه‌ای که اینجا انتخاب می‌کنید است.",
+
+    # --- ??????: ?????? ?????????? ---
+    "mus.find_in_catalog": "🔍 پیدا کردن آهنگ در فهرست",
+    "mus.my_tracks": "▶️ آهنگ‌های من",
+    "mus.new_playlist": "➕ فهرست پخش تازه",
+    "mus.smart": "🎛 ساخت گلچین",
+    "mus.play": "▶️ پخش",
+    "mus.similar_btn": "✨ مشابه از آهنگ‌های من",
+    "mus.compress_btn": "🗜 فشرده‌سازی بدون افت کیفیت شنیداری",
+    "mus.delete": "🗑 حذف",
+    "mus.to_music": "◀️ به موسیقی",
+    "mus.to_track": "◀️ به آهنگ",
+    "mus.section": (
+        "🎵 <b>موسیقی</b>\n\n{describe}\n\n"
+        "یک پرونده صوتی را به‌صورت پیام بفرستید — به آهنگ‌های شما اضافه می‌شود.\n"
+        "قالب‌ها: mp3, m4a, ogg, opus, flac, wav؛ حداکثر {max_mb} مگابایت.\n\n"
+        "<i>پرونده‌های بارگذاری‌شده فقط برای شما در دسترس‌اند. فهرست بیرونی "
+        "و فهرست‌های پخش عمومی آن بخشی جداگانه است.</i>"
+    ),
+    "mus.disabled": "🎵 موسیقی غیرفعال است.",
+    "mus.personal_disabled": "🎵 موسیقی شخصی غیرفعال است.",
+    "mus.off_alert": "موسیقی غیرفعال است.",
+    "mus.bad_format": "❌ قالب پشتیبانی نمی‌شود. پخش‌کننده تلگرام می‌فهمد: {exts}.",
+    "mus.too_big": "❌ پرونده بزرگ‌تر از {max_mb} مگابایت است — برای یک آهنگ در پیام‌رسان زیادی بزرگ است.",
+    "mus.storage_full": "❌ فضای ذخیره‌سازی پر است.",
+    "mus.free_limit": "🔒 رایگان — {free} آهنگ. اشتراک فضا را تا {subscribed} گسترش می‌دهد.",
+    "mus.download_failed": "❌ بارگیری پرونده ممکن نشد. دوباره تلاش کنید.",
+    "mus.untitled": "بی‌عنوان",
+    "mus.not_saved": "❌ فضای ذخیره‌سازی پر است — آهنگ ذخیره نشد.",
+    "mus.added": "✅ آهنگ اضافه شد: <b>{label}</b>",
+    "mus.in_cloud": "<i>در ابر ذخیره می‌شود.</i>",
+    "mus.cloud_fallback": "<i>⚠️ به ابر بارگذاری نشد ({note}) — روی دستگاه ذخیره شد.</i>",
+    "mus.track_not_found": "آهنگ یافت نشد.",
+    "mus.file_lost": "پرونده آهنگ گم شده — دوباره بارگذاری کنید.",
+    "mus.track": "آهنگ",
+    "mus.deleted": "🗑 آهنگ حذف شد.",
+    "mus.my_tracks_title": "🎵 <b>آهنگ‌های من</b>",
+    "mus.size_line": "\nحجم: {size}",
+    "mus.file_line": "پرونده: {name}{ext}",
+    "mus.no_similar": "آهنگ مشابهی یافت نشد: برچسب یا آهنگ کم است.",
+    "mus.similar_head": "بر اساس آهنگ",
+    "mus.add_all_similar": "➕ همه به «{name}»",
+    "mus.similar_title": "✨ <b>مشابه «{head}»</b>\n"
+                        "<i>بر اساس برچسب‌های آهنگ‌های شما — بدون سرویس بیرونی.</i>",
+    "mus.stale": "درخواست منسوخ شده است.",
+    "mus.playlist_not_found": "فهرست پخش یافت نشد.",
+    "mus.no_similar_short": "آهنگ مشابهی یافت نشد.",
+    "mus.added_count": "اضافه شد: {n}",
+    "mus.compressing": "🗜 <b>در حال فشرده‌سازی آهنگ…</b>\n"
+                       "<i>چند دقیقه طول می‌کشد، هشدارها مثل همیشه می‌رسند.</i>",
+    "mus.complaint": "ℹ️ {text}.",
+    "mus.compressed": "✅ آهنگ فشرده شد: اکنون {size}{saved}.\n"
+                      "کیفیت — opus با نرخ بیت منبع: از نظر شنیداری تفاوتی ندارد.",
+    "mus.compressed_was": "، پیش‌تر {size}",
+    "mus.shuffled_alert": "به‌هم‌ریخته شد",
+    "mus.shuffle_again": "🎲 دوباره",
+    "mus.shuffled_title": "🎲 <b>«{name}» به‌هم‌ریخته شد</b>",
+    "mus.added_to_playlist": "به فهرست پخش اضافه شد.",
+    "mus.removed_from_playlist": "از فهرست پخش حذف شد.",
+    "mus.playlist_empty": "🎵 فهرست پخش «{name}» خالی است.",
+    "mus.shuffle": "🎲 به‌هم‌ریختن",
+    "mus.playlist_title": "🎵 <b>فهرست پخش «{name}»</b>",
+    "mus.new_playlist_prompt": "➕ <b>فهرست پخش جدید</b>\n\n"
+                               "نام آن را در یک پیام بفرستید.\n"
+                               "<i>/cancel — لغو.</i>",
+    "mus.cancel": "◀️ لغو",
+    "mus.create_failed": "❌ ممکن نشد: به محدودیت فهرست‌های پخش رسیدید یا نام تکراری است.",
+    "mus.created": "✅ فهرست پخش «{name}» ساخته شد.",
+    "mus.smart_title": "🎛 <b>ساخت گلچین</b>\n\n"
+                       "فهرست پخش از آهنگ‌های شما با آن ژانر یا هنرمند ساخته می‌شود. "
+                       "فشار دوباره آن را بازسازی می‌کند — آهنگ‌های تازه اضافه می‌شوند.",
+    "mus.list_changed": "فهرست تغییر کرده — دوباره باز کنید.",
+    "mus.smart_alert": "گلچین «{name}» ساخته شد.",
+    "mus.smart_done": "✅ گلچین «{name}» ساخته شد.\n\n{describe}",
+
+    "msc.top": "🏆 برترین‌ها",
+    "msc.favorites": "⭐ علاقه‌مندی‌ها",
+    "msc.search": "🔍 جستجو",
+    "msc.playlists": "🎵 فهرست‌های پخش",
+    "msc.playlists_count": "🎵 فهرست‌های پخش ({n})",
+    "msc.history": "🕘 تاریخچه",
+    "msc.random": "🎲 تصادفی",
+    "msc.top_playlists": "🏆 برترین فهرست‌های پخش",
+    "msc.profile": "👤 نمایه",
+    "msc.help": "ℹ️ راهنما",
+    "msc.to_my_music": "◀️ به موسیقی من",
+    "msc.catalog": "◀️ فهرست",
+    "msc.back": "◀️ بازگشت",
+    "msc.cancel": "◀️ لغو",
+    "msc.menu_text": "🎧 <b>فهرست موسیقی</b>\n\n"
+                     "ضبط‌های رایگان SoundCloud را جستجو کنید؛ در صورت نبود، از YouTube استفاده می‌شود. "
+                     "برای شنیدن در تلگرام روی آهنگ بزنید.",
+    "msc.track_unavailable": "🎵 <b>آهنگ در دسترس نیست</b>",
+    "msc.listen": "▶️ شنیدن",
+    "msc.remove_fav": "⭐ حذف",
+    "msc.add_fav": "⭐ به علاقه‌مندی‌ها",
+    "msc.add_playlist": "➕ به فهرست پخش",
+    "msc.local_playlist": "{mark} «{name}» (آهنگ‌های من)",
+    "msc.already_local": "✅ قبلاً در «آهنگ‌های من» است",
+    "msc.save_local": "💾 ذخیره در آهنگ‌های من",
+    "msc.listen_next": "▶️ شنیدن بعدی",
+    "msc.share": "✈️ اشتراک‌گذاری",
+    "msc.page": "صفحه {page}",
+    "msc.catalog_unavailable": "❌ فهرست اکنون در دسترس نیست. کمی بعد دوباره تلاش کنید.",
+    "msc.not_found": "😔 برای «{query}» چیزی یافت نشد.",
+    "msc.disabled_admin": "🎧 جستجوی موسیقی توسط مدیر غیرفعال شده است.",
+    "msc.disabled_alert": "جستجوی موسیقی غیرفعال است.",
+    "msc.new_query": "✏️ جستجوی تازه",
+    "msc.search_prompt": "🔍 <b>جستجو</b>\n\nیک جستجوی اخیر را بزنید یا تازه‌ای وارد کنید.",
+    "msc.stale_query": "درخواست منسوخ است — تازه‌ای وارد کنید.",
+    "msc.type_query": "🔍 نام هنرمند و عنوان آهنگ را وارد کنید:",
+    "msc.query_cancelled": "جستجو لغو شد.",
+    "msc.enter_query": "متن جستجو را وارد کنید.",
+    "msc.stale_retry": "درخواست منسوخ است. دوباره آهنگ را جستجو کنید.",
+    "msc.last_track": "این آخرین آهنگ در نتایج است.",
+    "msc.meta_stale": "فراداده منسوخ است، دوباره جستجو کنید.",
+    "msc.track_not_found": "آهنگ یافت نشد. دوباره جستجو کنید.",
+    "msc.picking_audio": "⏳ در حال انتخاب مسیر صوتی…",
+    "msc.slow_download": "⏱ بارگیری خیلی طول کشید. بعداً تلاش کنید.",
+    "msc.download_failed": "❌ ضبط کامل رایگان به دست نیامد. "
+                           "ممکن است DRM، پیش‌نمایش ویژه یا محدودیت منبع باشد.",
+    "msc.subscription_only": "ذخیره در کتابخانه شخصی فقط با اشتراک است.",
+    "msc.storage_full": "فضای ذخیره‌سازی پر است ({n} آهنگ).",
+    "msc.saving": "در حال ذخیره…",
+    "msc.saving_local": "⏳ در حال ذخیره آهنگ در کتابخانه شخصی…",
+    "msc.save_failed": "❌ ذخیره ممکن نشد: منبع در دسترس نیست.",
+    "msc.not_saved": "❌ فضای ذخیره‌سازی پر است — آهنگ ذخیره نشد.",
+    "msc.saved_local": "✅ در «آهنگ‌های من» ذخیره شد: <b>{label}</b>\n{describe}",
+    "msc.save_first": "ابتدا آهنگ را در «آهنگ‌های من» ذخیره کنید.",
+    "msc.favorites_title": "⭐ <b>علاقه‌مندی‌ها</b> ({n})\n\n{empty}",
+    "msc.empty": "هنوز چیزی اینجا نیست.",
+    "msc.play_all": "▶️ پخش همه",
+    "msc.removed_fav": "از علاقه‌مندی‌ها حذف شد",
+    "msc.clear_history": "🗑 پاک کردن تاریخچه",
+    "msc.history_title": "🕘 <b>تاریخچه ۳۰ روز اخیر</b> ({n})\n\n{empty}",
+    "msc.removed_history": "از تاریخچه حذف شد",
+    "msc.history_cleared": "تاریخچه پاک شد",
+    "msc.stale_list": "فهرست منسوخ است — دوباره باز کنید.",
+    "msc.catalog_empty": "فهرست خالی است — ابتدا جستجو کنید.",
+    "msc.privacy": "📄 سیاست حفظ حریم خصوصی",
+    "msc.terms": "📄 شرایط استفاده",
+    "msc.about": "ℹ️ <b>درباره فهرست</b>\n\n"
+                 "منابع: ضبط‌های رایگان عمومی SoundCloud و YouTube. "
+                 "DRM، SoundCloud Go+ و پیش‌نمایش‌های کوتاه بارگیری نمی‌شوند.\n\n"
+                 "ربات فقط Telegram file_id، عناوین، پیوندها و تنظیمات شما را نگه می‌دارد. "
+                 "پرونده‌های صوتی دائمی روی سرور ذخیره نمی‌شوند. تاریخچه پس از ۳۰ روز حذف می‌شود. "
+                 "از محتوا مطابق قواعد منبع و شرایط استفاده «رادار» بهره ببرید.",
+    "msc.inline_desc": "آهنگ را در ربات بشنوید — سپس به‌صورت پرونده ارسال می‌شود",
+    "msc.inline_hint": "برای ارسال این آهنگ به‌صورت پرونده MP3، ابتدا آن را در ربات "
+                       "(دکمه «شنیدن») بشنوید، سپس «اشتراک‌گذاری» پرونده را می‌فرستد.",
+    "msc.listen_in_bot": "▶️ شنیدن در ربات",
+    "msc.inline_playlist_desc": "فهرست پخش · {count} آهنگ · 👍 {likes}",
+    "msc.inline_playlist_text": "🎶 <b>{name}</b>\nفهرست پخش موسیقی",
+    "msc.open_playlist": "🎶 باز کردن فهرست پخش",
+    "msc.switch_pm": "یافتن موسیقی",
+    "msc.search_head": "🔍 <b>جستجو: {query}</b>",
+    "msc.playlist_header": "🎶 <b>فهرست پخش «{name}»</b>",
+
+    "mss.like_on": "پسندیده شد",
+    "mss.like_off": "پسند حذف شد",
+    "mss.dislike_on": "نپسندیده شد",
+    "mss.dislike_off": "نپسندیدن حذف شد",
+    "mss.fav_limit": "محدودیت علاقه‌مندی‌ها: {n}.",
+    "mss.fav_on": "به علاقه‌مندی‌ها اضافه شد",
+    "mss.new_playlist": "➕ فهرست پخش جدید",
+    "mss.choose_playlist": "فهرست پخش را انتخاب کنید:",
+    "mss.no_playlists": "هنوز فهرست پخشی ندارید. نامی وارد کنید — فهرست ساخته شده "
+                        "و آهنگ بلافاصله به آن اضافه می‌شود.",
+    "mss.no_access": "دسترسی نیست یا فهرست پخش پر است.",
+    "mss.track_added": "آهنگ اضافه شد",
+    "mss.track_removed": "آهنگ حذف شد",
+    "mss.my_playlists": "📚 <b>فهرست‌های پخش من</b>",
+    "mss.public_playlists": "🏆 فهرست‌های پخش عمومی",
+    "mss.ask_name": "نام فهرست پخش عمومی تازه را وارد کنید (تا ۶۰ نویسه):",
+    "mss.create_cancelled": "ساخت فهرست پخش لغو شد.",
+    "mss.limit_reached": "❌ به محدودیت فهرست‌های پخش رسیدید.",
+    "mss.created": "✅ فهرست پخش «{name}» ساخته شد.",
+    "mss.unavailable": "فهرست پخش در دسترس نیست.",
+    "mss.prev": "◀️ قبلی",
+    "mss.next": "بعدی ▶️",
+    "mss.clear_playlist": "🗑 پاک کردن فهرست پخش",
+    "mss.delete_playlist": "🗑 حذف فهرست پخش",
+    "mss.playlist_line": "آهنگ‌ها: {count} · 👁 {views} · 👍 {likes}",
+    "mss.no_tracks": "هنوز آهنگ در دسترسی نیست.",
+    "mss.playlist_empty": "در فهرست پخش آهنگی نیست.",
+    "mss.owner_remove": "تنها صاحب می‌تواند آهنگ را حذف کند.",
+    "mss.track_removed_from": "آهنگ از فهرست پخش حذف شد",
+    "mss.track_added_to": "آهنگ به فهرست پخش اضافه شد",
+    "mss.owner_clear": "تنها صاحب می‌تواند فهرست پخش را پاک کند.",
+    "mss.cleared": "فهرست پخش پاک شد",
+    "mss.owner_delete": "تنها صاحب می‌تواند فهرست پخش را حذف کند.",
+    "mss.deleted": "فهرست پخش حذف شد",
+    "mss.deleted_msg": "🗑 فهرست پخش حذف شد.",
+    "mss.top_tracks": "🏆 <b>برترین آهنگ‌ها</b>\n\n{empty}",
+    "mss.no_plays": "هنوز پخشی نیست.",
+    "mss.top_playlists": "🏆 <b>فهرست‌های پخش عمومی</b>",
+    "mss.profile": "👤 <b>نمایه موسیقی</b>\n\n"
+                   "پخش‌شده: {played}\nپسندها: {likes}\n"
+                   "علاقه‌مندی‌ها: {saved}\nفهرست‌های پخش: {playlists}\n"
+                   "دیدرس: {visibility}\nدرباره: {about}",
+    "mss.hidden": "پنهان",
+    "mss.visible": "آشکار",
+    "mss.not_filled": "پر نشده",
+    "mss.edit_about": "✏️ درباره",
+    "mss.show_profile": "🙈 نمایش نمایه",
+    "mss.hide_profile": "🙈 پنهان کردن نمایه",
+    "mss.saved": "تنظیم ذخیره شد",
+    "mss.ask_about": "متن «درباره» خود را وارد کنید (تا ۵۰۰ نویسه):",
+    "mss.about_cancelled": "به‌روزرسانی نمایه لغو شد.",
+    "mss.about_updated": "✅ نمایه به‌روزرسانی شد.",
 }
 RADAR_FILE_38
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/i18n_uk.py"
@@ -16950,6 +17494,217 @@ STRINGS: dict[str, str] = {
     "settings.tz.title": "🕓 <b>Часовий пояс</b>",
     "settings.tz.prompt": "Відлік іде від UTC. За обраним поясом рахуються тихі години, "
                           "час погоди та доставка добірок.",
+
+    # --- ??????: ?????? ?????????? ---
+    "mus.find_in_catalog": "🔍 Знайти трек у каталозі",
+    "mus.my_tracks": "▶️ Мої треки",
+    "mus.new_playlist": "➕ Новий плейлист",
+    "mus.smart": "🎛 Зібрати підбірку",
+    "mus.play": "▶️ Грати",
+    "mus.similar_btn": "✨ Схожі з моїх треків",
+    "mus.compress_btn": "🗜 Стиснути без втрати якості на слух",
+    "mus.delete": "🗑 Видалити",
+    "mus.to_music": "◀️ До музики",
+    "mus.to_track": "◀️ До треку",
+    "mus.section": (
+        "🎵 <b>Музика</b>\n\n{describe}\n\n"
+        "Надішліть аудіофайл повідомленням — він з'явиться у ваших треках.\n"
+        "Формати: mp3, m4a, ogg, opus, flac, wav; до {max_mb} МБ.\n\n"
+        "<i>Завантажені вами файли доступні лише вам. Зовнішній каталог "
+        "та його публічні плейлисти — окремий розділ.</i>"
+    ),
+    "mus.disabled": "🎵 Музику вимкнено.",
+    "mus.personal_disabled": "🎵 Особисту музику вимкнено.",
+    "mus.off_alert": "Музику вимкнено.",
+    "mus.bad_format": "❌ Формат не підтримується. Плеєр Telegram розуміє: {exts}.",
+    "mus.too_big": "❌ Файл більший за {max_mb} МБ — це вже не пісня в месенджері.",
+    "mus.storage_full": "❌ Сховище заповнено.",
+    "mus.free_limit": "🔒 Безкоштовно — {free} треків. Підписка розширює сховище до {subscribed}.",
+    "mus.download_failed": "❌ Не вдалося завантажити файл. Спробуйте ще раз.",
+    "mus.untitled": "Без назви",
+    "mus.not_saved": "❌ Сховище заповнено — трек не збережено.",
+    "mus.added": "✅ Трек додано: <b>{label}</b>",
+    "mus.in_cloud": "<i>Зберігається в хмарі.</i>",
+    "mus.cloud_fallback": "<i>⚠️ До хмари не пішов ({note}) — зберігається на пристрої.</i>",
+    "mus.track_not_found": "Трек не знайдено.",
+    "mus.file_lost": "Файл треку втрачено — завантажте знову.",
+    "mus.track": "Трек",
+    "mus.deleted": "🗑 Трек видалено.",
+    "mus.my_tracks_title": "🎵 <b>Мої треки</b>",
+    "mus.size_line": "\nВага: {size}",
+    "mus.file_line": "Файл: {name}{ext}",
+    "mus.no_similar": "Схожих не знайшлося: мало тегів або треків.",
+    "mus.similar_head": "за треком",
+    "mus.add_all_similar": "➕ Усі в «{name}»",
+    "mus.similar_title": "✨ <b>Схожі на «{head}»</b>\n"
+                        "<i>Підбір за тегами ваших треків — без зовнішніх сервісів.</i>",
+    "mus.stale": "Запит застарів.",
+    "mus.playlist_not_found": "Плейлист не знайдено.",
+    "mus.no_similar_short": "Схожих не знайшлося.",
+    "mus.added_count": "Додано: {n}",
+    "mus.compressing": "🗜 <b>Стискаю трек…</b>\n"
+                       "<i>Займає до пари хвилин, сповіщення йдуть як зазвичай.</i>",
+    "mus.complaint": "ℹ️ {text}.",
+    "mus.compressed": "✅ Трек стиснуто: тепер {size}{saved}.\n"
+                      "Якість — opus при бітрейті джерела: на слух різниці немає.",
+    "mus.compressed_was": ", було {size}",
+    "mus.shuffled_alert": "Перемішано",
+    "mus.shuffle_again": "🎲 Ще раз",
+    "mus.shuffled_title": "🎲 <b>«{name}» перемішано</b>",
+    "mus.added_to_playlist": "Додано до плейлиста.",
+    "mus.removed_from_playlist": "Прибрано з плейлиста.",
+    "mus.playlist_empty": "🎵 Плейлист «{name}» порожній.",
+    "mus.shuffle": "🎲 Перемішати",
+    "mus.playlist_title": "🎵 <b>Плейлист «{name}»</b>",
+    "mus.new_playlist_prompt": "➕ <b>Новий плейлист</b>\n\n"
+                               "Надішліть назву одним повідомленням.\n"
+                               "<i>/cancel — скасувати.</i>",
+    "mus.cancel": "◀️ Скасувати",
+    "mus.create_failed": "❌ Не вийшло: ліміт плейлистів або назва вже зайнята.",
+    "mus.created": "✅ Плейлист «{name}» створено.",
+    "mus.smart_title": "🎛 <b>Зібрати підбірку</b>\n\n"
+                       "Плейлист збереться з ваших треків із цим жанром або виконавцем. "
+                       "Повторне натискання перезбере його — нові треки додадуться.",
+    "mus.list_changed": "Список змінився — відкрийте знову.",
+    "mus.smart_alert": "Підбірку «{name}» зібрано.",
+    "mus.smart_done": "✅ Підбірку «{name}» зібрано.\n\n{describe}",
+
+    "msc.top": "🏆 Топ",
+    "msc.favorites": "⭐ Обране",
+    "msc.search": "🔍 Пошук",
+    "msc.playlists": "🎵 Плейлисти",
+    "msc.playlists_count": "🎵 Плейлисти ({n})",
+    "msc.history": "🕘 Історія",
+    "msc.random": "🎲 Випадковий",
+    "msc.top_playlists": "🏆 Топ плейлистів",
+    "msc.profile": "👤 Профіль",
+    "msc.help": "ℹ️ Допомога",
+    "msc.to_my_music": "◀️ До моєї музики",
+    "msc.catalog": "◀️ Каталог",
+    "msc.back": "◀️ Назад",
+    "msc.cancel": "◀️ Скасувати",
+    "msc.menu_text": "🎧 <b>Музичний каталог</b>\n\n"
+                     "Шукайте безкоштовні записи SoundCloud; за недоступності "
+                     "використовується YouTube. Натисніть трек, щоб прослухати його в Telegram.",
+    "msc.track_unavailable": "🎵 <b>Трек недоступний</b>",
+    "msc.listen": "▶️ Слухати",
+    "msc.remove_fav": "⭐ Прибрати",
+    "msc.add_fav": "⭐ В обране",
+    "msc.add_playlist": "➕ До плейлиста",
+    "msc.local_playlist": "{mark} «{name}» (мої треки)",
+    "msc.already_local": "✅ Вже в «Моїх треках»",
+    "msc.save_local": "💾 Зберегти в мої треки",
+    "msc.listen_next": "▶️ Слухати далі",
+    "msc.share": "✈️ Поділитися",
+    "msc.page": "Стор. {page}",
+    "msc.catalog_unavailable": "❌ Каталог зараз недоступний. Спробуйте трохи пізніше.",
+    "msc.not_found": "😔 За запитом «{query}» нічого не знайдено.",
+    "msc.disabled_admin": "🎧 Пошук музики вимкнено адміністратором.",
+    "msc.disabled_alert": "Пошук музики вимкнено.",
+    "msc.new_query": "✏️ Новий запит",
+    "msc.search_prompt": "🔍 <b>Пошук</b>\n\nНатисніть недавній запит або введіть новий.",
+    "msc.stale_query": "Запит застарів — введіть новий.",
+    "msc.type_query": "🔍 Введіть виконавця та назву треку:",
+    "msc.query_cancelled": "Пошук скасовано.",
+    "msc.enter_query": "Введіть текст запиту.",
+    "msc.stale_retry": "Запит застарів. Знайдіть трек ще раз.",
+    "msc.last_track": "Це останній трек у видачі.",
+    "msc.meta_stale": "Метадані застаріли, повторіть пошук.",
+    "msc.track_not_found": "Трек не знайдено. Повторіть пошук.",
+    "msc.picking_audio": "⏳ Підбираю аудіодоріжку…",
+    "msc.slow_download": "⏱ Завантаження тривало занадто довго. Спробуйте пізніше.",
+    "msc.download_failed": "❌ Не вдалося отримати повноцінний безкоштовний запис. "
+                           "Можливі DRM, преміум-прев'ю або обмеження джерела.",
+    "msc.subscription_only": "Збереження в особисту бібліотеку — лише за підпискою.",
+    "msc.storage_full": "Сховище заповнено ({n} треків).",
+    "msc.saving": "Зберігаю…",
+    "msc.saving_local": "⏳ Зберігаю трек в особисту бібліотеку…",
+    "msc.save_failed": "❌ Не вдалося зберегти: джерело недоступне.",
+    "msc.not_saved": "❌ Сховище заповнено — трек не збережено.",
+    "msc.saved_local": "✅ Збережено в «Мої треки»: <b>{label}</b>\n{describe}",
+    "msc.save_first": "Спочатку збережіть трек у «Мої треки».",
+    "msc.favorites_title": "⭐ <b>Обране</b> ({n})\n\n{empty}",
+    "msc.empty": "Поки порожньо.",
+    "msc.play_all": "▶️ Слухати все",
+    "msc.removed_fav": "Прибрано з обраного",
+    "msc.clear_history": "🗑 Очистити історію",
+    "msc.history_title": "🕘 <b>Історія за 30 днів</b> ({n})\n\n{empty}",
+    "msc.removed_history": "Прибрано з історії",
+    "msc.history_cleared": "Історію очищено",
+    "msc.stale_list": "Список застарів — відкрийте його знову.",
+    "msc.catalog_empty": "Каталог поки порожній — спочатку виконайте пошук.",
+    "msc.privacy": "📄 Політика конфіденційності",
+    "msc.terms": "📄 Користувацька угода",
+    "msc.about": "ℹ️ <b>Про каталог</b>\n\n"
+                 "Джерела: безкоштовні загальнодоступні записи SoundCloud та YouTube. "
+                 "DRM, SoundCloud Go+ і короткі прев'ю не завантажуються.\n\n"
+                 "Бот зберігає лише Telegram file_id, назви, посилання та ваші налаштування. "
+                 "Аудіофайли на сервері постійно не зберігаються. Історію видаляють "
+                 "через 30 днів. Використовуйте контент за правилами джерела та "
+                 "користувацькою угодою «Радара».",
+    "msc.inline_desc": "Прослухайте трек у боті — тоді він надішлеться файлом",
+    "msc.inline_hint": "Щоб надіслати цей трек MP3-файлом, спочатку прослухайте його "
+                       "у боті (кнопка «Слухати»), після чого «Поділитися» надішле файл.",
+    "msc.listen_in_bot": "▶️ Слухати в боті",
+    "msc.inline_playlist_desc": "Плейлист · {count} треків · 👍 {likes}",
+    "msc.inline_playlist_text": "🎶 <b>{name}</b>\nПлейлист музичного каталогу",
+    "msc.open_playlist": "🎶 Відкрити плейлист",
+    "msc.switch_pm": "Знайти музику",
+    "msc.search_head": "🔍 <b>Пошук: {query}</b>",
+    "msc.playlist_header": "🎶 <b>Плейлист «{name}»</b>",
+
+    "mss.like_on": "Позначено лайком",
+    "mss.like_off": "Лайк прибрано",
+    "mss.dislike_on": "Позначено дизлайком",
+    "mss.dislike_off": "Дизлайк прибрано",
+    "mss.fav_limit": "Ліміт обраного: {n}.",
+    "mss.fav_on": "Додано до обраного",
+    "mss.new_playlist": "➕ Новий плейлист",
+    "mss.choose_playlist": "Оберіть плейлист:",
+    "mss.no_playlists": "У вас ще немає плейлистів. Введіть назву — плейлист "
+                        "буде створено й трек одразу до нього додано.",
+    "mss.no_access": "Немає доступу або плейлист заповнено.",
+    "mss.track_added": "Трек додано",
+    "mss.track_removed": "Трек видалено",
+    "mss.my_playlists": "📚 <b>Мої плейлисти</b>",
+    "mss.public_playlists": "🏆 Публічні плейлисти",
+    "mss.ask_name": "Введіть назву нового публічного плейлиста (до 60 символів):",
+    "mss.create_cancelled": "Створення плейлиста скасовано.",
+    "mss.limit_reached": "❌ Досягнуто ліміту плейлистів.",
+    "mss.created": "✅ Плейлист «{name}» створено.",
+    "mss.unavailable": "Плейлист недоступний.",
+    "mss.prev": "◀️ Попередній",
+    "mss.next": "Наступний ▶️",
+    "mss.clear_playlist": "🗑 Очистити плейлист",
+    "mss.delete_playlist": "🗑 Видалити плейлист",
+    "mss.playlist_line": "Треків: {count} · 👁 {views} · 👍 {likes}",
+    "mss.no_tracks": "Доступних треків поки немає.",
+    "mss.playlist_empty": "У плейлисті немає треків.",
+    "mss.owner_remove": "Видаляти трек може лише власник.",
+    "mss.track_removed_from": "Трек прибрано з плейлиста",
+    "mss.track_added_to": "Трек додано до плейлиста",
+    "mss.owner_clear": "Очищувати плейлист може лише власник.",
+    "mss.cleared": "Плейлист очищено",
+    "mss.owner_delete": "Видаляти плейлист може лише власник.",
+    "mss.deleted": "Плейлист видалено",
+    "mss.deleted_msg": "🗑 Плейлист видалено.",
+    "mss.top_tracks": "🏆 <b>Топ треків</b>\n\n{empty}",
+    "mss.no_plays": "Прослуховувань поки немає.",
+    "mss.top_playlists": "🏆 <b>Публічні плейлисти</b>",
+    "mss.profile": "👤 <b>Музичний профіль</b>\n\n"
+                   "Прослухано: {played}\nЛайків: {likes}\n"
+                   "Обране: {saved}\nПлейлисти: {playlists}\n"
+                   "Видимість: {visibility}\nПро себе: {about}",
+    "mss.hidden": "прихований",
+    "mss.visible": "видимий",
+    "mss.not_filled": "не заповнено",
+    "mss.edit_about": "✏️ Про себе",
+    "mss.show_profile": "🙈 Показати профіль",
+    "mss.hide_profile": "🙈 Сховати профіль",
+    "mss.saved": "Налаштування збережено",
+    "mss.ask_about": "Введіть текст «Про себе» (до 500 символів):",
+    "mss.about_cancelled": "Оновлення профілю скасовано.",
+    "mss.about_updated": "✅ Профіль оновлено.",
 }
 RADAR_FILE_39
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/i18n_zh.py"
@@ -17753,6 +18508,210 @@ STRINGS: dict[str, str] = {
     "settings.tz.title": "🕓 <b>时区</b>",
     "settings.tz.prompt": "偏移量以 UTC 为准。免打扰时段、天气时间和摘要发送"
                           "都按您在此选择的时区计算。",
+
+    # --- ??????: ?????? ?????????? ---
+    "mus.find_in_catalog": "🔍 在曲库中查找歌曲",
+    "mus.my_tracks": "▶️ 我的歌曲",
+    "mus.new_playlist": "➕ 新建播放列表",
+    "mus.smart": "🎛 生成精选",
+    "mus.play": "▶️ 播放",
+    "mus.similar_btn": "✨ 我的歌曲中的相似曲目",
+    "mus.compress_btn": "🗜 压缩且听不出音质损失",
+    "mus.delete": "🗑 删除",
+    "mus.to_music": "◀️ 返回音乐",
+    "mus.to_track": "◀️ 返回歌曲",
+    "mus.section": (
+        "🎵 <b>音乐</b>\n\n{describe}\n\n"
+        "将音频文件作为消息发送，它会出现在您的歌曲中。\n"
+        "格式：mp3、m4a、ogg、opus、flac、wav；不超过 {max_mb} MB。\n\n"
+        "<i>您上传的文件仅您可见。外部曲库及其公开播放列表属于独立分区。</i>"
+    ),
+    "mus.disabled": "🎵 音乐已关闭。",
+    "mus.personal_disabled": "🎵 个人音乐已关闭。",
+    "mus.off_alert": "音乐已关闭。",
+    "mus.bad_format": "❌ 不支持该格式。Telegram 播放器支持：{exts}。",
+    "mus.too_big": "❌ 文件超过 {max_mb} MB — 对即时通讯中的歌曲来说太大了。",
+    "mus.storage_full": "❌ 存储空间已满。",
+    "mus.free_limit": "🔒 免费 — {free} 首歌曲。订阅可将空间扩展至 {subscribed} 首。",
+    "mus.download_failed": "❌ 无法下载文件，请重试。",
+    "mus.untitled": "未命名",
+    "mus.not_saved": "❌ 存储空间已满 — 歌曲未保存。",
+    "mus.added": "✅ 已添加歌曲：<b>{label}</b>",
+    "mus.in_cloud": "<i>保存在云端。</i>",
+    "mus.cloud_fallback": "<i>⚠️ 未能上传到云端（{note}）— 已保存在设备上。</i>",
+    "mus.track_not_found": "未找到歌曲。",
+    "mus.file_lost": "歌曲文件丢失 — 请重新上传。",
+    "mus.track": "歌曲",
+    "mus.deleted": "🗑 歌曲已删除。",
+    "mus.my_tracks_title": "🎵 <b>我的歌曲</b>",
+    "mus.size_line": "\n大小：{size}",
+    "mus.file_line": "文件：{name}{ext}",
+    "mus.no_similar": "未找到相似歌曲：标签或歌曲太少。",
+    "mus.similar_head": "基于歌曲",
+    "mus.add_all_similar": "➕ 全部加入「{name}」",
+    "mus.similar_title": "✨ <b>与「{head}」相似的歌曲</b>\n"
+                        "<i>根据您歌曲的标签匹配 — 不使用外部服务。</i>",
+    "mus.stale": "请求已过期。",
+    "mus.playlist_not_found": "未找到播放列表。",
+    "mus.no_similar_short": "未找到相似歌曲。",
+    "mus.added_count": "已添加：{n}",
+    "mus.compressing": "🗜 <b>正在压缩歌曲…</b>\n"
+                       "<i>需要几分钟，通知照常送达。</i>",
+    "mus.complaint": "ℹ️ {text}。",
+    "mus.compressed": "✅ 歌曲已压缩：现在 {size}{saved}。\n"
+                      "音质为原比特率 opus：听不出差别。",
+    "mus.compressed_was": "，原为 {size}",
+    "mus.shuffled_alert": "已随机排序",
+    "mus.shuffle_again": "🎲 再来一次",
+    "mus.shuffled_title": "🎲 <b>「{name}」已随机排序</b>",
+    "mus.added_to_playlist": "已加入播放列表。",
+    "mus.removed_from_playlist": "已从播放列表移除。",
+    "mus.playlist_empty": "🎵 播放列表「{name}」为空。",
+    "mus.shuffle": "🎲 随机排序",
+    "mus.playlist_title": "🎵 <b>播放列表「{name}」</b>",
+    "mus.new_playlist_prompt": "➕ <b>新建播放列表</b>\n\n"
+                               "请在一个消息中发送名称。\n"
+                               "<i>/cancel — 取消。</i>",
+    "mus.cancel": "◀️ 取消",
+    "mus.create_failed": "❌ 失败：已达播放列表上限或名称已被占用。",
+    "mus.created": "✅ 播放列表「{name}」已创建。",
+    "mus.smart_title": "🎛 <b>生成精选</b>\n\n"
+                       "将按此流派或歌手从您的歌曲中生成播放列表。再次点击会重新生成并加入新歌。",
+    "mus.list_changed": "列表已变化 — 请重新打开。",
+    "mus.smart_alert": "精选「{name}」已生成。",
+    "mus.smart_done": "✅ 精选「{name}」已生成。\n\n{describe}",
+
+    "msc.top": "🏆 热门",
+    "msc.favorites": "⭐ 收藏",
+    "msc.search": "🔍 搜索",
+    "msc.playlists": "🎵 播放列表",
+    "msc.playlists_count": "🎵 播放列表 ({n})",
+    "msc.history": "🕘 历史",
+    "msc.random": "🎲 随机",
+    "msc.top_playlists": "🏆 热门播放列表",
+    "msc.profile": "👤 个人资料",
+    "msc.help": "ℹ️ 帮助",
+    "msc.to_my_music": "◀️ 返回我的音乐",
+    "msc.catalog": "◀️ 曲库",
+    "msc.back": "◀️ 返回",
+    "msc.cancel": "◀️ 取消",
+    "msc.menu_text": "🎧 <b>音乐曲库</b>\n\n"
+                     "搜索免费 SoundCloud 录音；不可用时改用 YouTube。点击歌曲即可在 Telegram 收听。",
+    "msc.track_unavailable": "🎵 <b>歌曲不可用</b>",
+    "msc.listen": "▶️ 收听",
+    "msc.remove_fav": "⭐ 移除",
+    "msc.add_fav": "⭐ 加入收藏",
+    "msc.add_playlist": "➕ 加入播放列表",
+    "msc.local_playlist": "{mark}「{name}」（我的歌曲）",
+    "msc.already_local": "✅ 已在「我的歌曲」中",
+    "msc.save_local": "💾 保存到我的歌曲",
+    "msc.listen_next": "▶️ 收听下一首",
+    "msc.share": "✈️ 分享",
+    "msc.page": "第 {page} 页",
+    "msc.catalog_unavailable": "❌ 曲库暂时不可用，请稍后再试。",
+    "msc.not_found": "😔 未找到与「{query}」相关的结果。",
+    "msc.disabled_admin": "🎧 音乐搜索已被管理员关闭。",
+    "msc.disabled_alert": "音乐搜索已关闭。",
+    "msc.new_query": "✏️ 新搜索",
+    "msc.search_prompt": "🔍 <b>搜索</b>\n\n点击最近搜索或输入新内容。",
+    "msc.stale_query": "请求已过期 — 请输入新内容。",
+    "msc.type_query": "🔍 请输入歌手和歌曲名：",
+    "msc.query_cancelled": "已取消搜索。",
+    "msc.enter_query": "请输入搜索文本。",
+    "msc.stale_retry": "请求已过期，请重新搜索歌曲。",
+    "msc.last_track": "这已是结果中的最后一首。",
+    "msc.meta_stale": "元数据已过期，请重新搜索。",
+    "msc.track_not_found": "未找到歌曲，请重新搜索。",
+    "msc.picking_audio": "⏳ 正在挑选音轨…",
+    "msc.slow_download": "⏱ 下载耗时过长，请稍后重试。",
+    "msc.download_failed": "❌ 无法获取完整的免费录音。可能受 DRM、付费预览或来源限制。",
+    "msc.subscription_only": "保存到个人曲库需要订阅。",
+    "msc.storage_full": "存储空间已满（{n} 首歌曲）。",
+    "msc.saving": "正在保存…",
+    "msc.saving_local": "⏳ 正在将歌曲保存到个人曲库…",
+    "msc.save_failed": "❌ 保存失败：来源不可用。",
+    "msc.not_saved": "❌ 存储空间已满 — 歌曲未保存。",
+    "msc.saved_local": "✅ 已保存到「我的歌曲」：<b>{label}</b>\n{describe}",
+    "msc.save_first": "请先将歌曲保存到「我的歌曲」。",
+    "msc.favorites_title": "⭐ <b>收藏</b> ({n})\n\n{empty}",
+    "msc.empty": "这里还没有内容。",
+    "msc.play_all": "▶️ 播放全部",
+    "msc.removed_fav": "已从收藏移除",
+    "msc.clear_history": "🗑 清空历史",
+    "msc.history_title": "🕘 <b>近 30 天历史</b> ({n})\n\n{empty}",
+    "msc.removed_history": "已从历史移除",
+    "msc.history_cleared": "历史已清空",
+    "msc.stale_list": "列表已过期 — 请重新打开。",
+    "msc.catalog_empty": "曲库为空 — 请先搜索。",
+    "msc.privacy": "📄 隐私政策",
+    "msc.terms": "📄 使用条款",
+    "msc.about": "ℹ️ <b>关于曲库</b>\n\n"
+                 "来源：SoundCloud 和 YouTube 的免费公开录音。DRM、SoundCloud Go+ "
+                 "和短预览无法下载。\n\n"
+                 "机器人仅保存 Telegram file_id、标题、链接和您的设置。音频文件不会长期保存在服务器。"
+                 "历史在 30 天后删除。请按来源规则和「雷达」使用条款使用内容。",
+    "msc.inline_desc": "在机器人中收听歌曲 — 之后将以文件发送",
+    "msc.inline_hint": "要以 MP3 文件发送这首歌，请先在机器人中收听（「收听」按钮），"
+                       "然后「分享」会发送文件。",
+    "msc.listen_in_bot": "▶️ 在机器人中收听",
+    "msc.inline_playlist_desc": "播放列表 · {count} 首 · 👍 {likes}",
+    "msc.inline_playlist_text": "🎶 <b>{name}</b>\n音乐曲库播放列表",
+    "msc.open_playlist": "🎶 打开播放列表",
+    "msc.switch_pm": "查找音乐",
+    "msc.search_head": "🔍 <b>搜索：{query}</b>",
+    "msc.playlist_header": "🎶 <b>播放列表「{name}」</b>",
+
+    "mss.like_on": "已点赞",
+    "mss.like_off": "已取消点赞",
+    "mss.dislike_on": "已点踩",
+    "mss.dislike_off": "已取消点踩",
+    "mss.fav_limit": "收藏上限：{n}。",
+    "mss.fav_on": "已加入收藏",
+    "mss.new_playlist": "➕ 新建播放列表",
+    "mss.choose_playlist": "选择播放列表：",
+    "mss.no_playlists": "您还没有播放列表。输入名称 — 将立即创建并加入这首歌。",
+    "mss.no_access": "无权限或播放列表已满。",
+    "mss.track_added": "已添加歌曲",
+    "mss.track_removed": "已删除歌曲",
+    "mss.my_playlists": "📚 <b>我的播放列表</b>",
+    "mss.public_playlists": "🏆 公开播放列表",
+    "mss.ask_name": "输入新公开播放列表的名称（最多 60 个字符）：",
+    "mss.create_cancelled": "已取消创建播放列表。",
+    "mss.limit_reached": "❌ 已达播放列表上限。",
+    "mss.created": "✅ 播放列表「{name}」已创建。",
+    "mss.unavailable": "播放列表不可用。",
+    "mss.prev": "◀️ 上一页",
+    "mss.next": "下一页 ▶️",
+    "mss.clear_playlist": "🗑 清空播放列表",
+    "mss.delete_playlist": "🗑 删除播放列表",
+    "mss.playlist_line": "歌曲：{count} · 👁 {views} · 👍 {likes}",
+    "mss.no_tracks": "暂无可用歌曲。",
+    "mss.playlist_empty": "播放列表中没有歌曲。",
+    "mss.owner_remove": "只有所有者可以删除歌曲。",
+    "mss.track_removed_from": "已从播放列表移除歌曲",
+    "mss.track_added_to": "已向播放列表添加歌曲",
+    "mss.owner_clear": "只有所有者可以清空播放列表。",
+    "mss.cleared": "播放列表已清空",
+    "mss.owner_delete": "只有所有者可以删除播放列表。",
+    "mss.deleted": "播放列表已删除",
+    "mss.deleted_msg": "🗑 播放列表已删除。",
+    "mss.top_tracks": "🏆 <b>热门歌曲</b>\n\n{empty}",
+    "mss.no_plays": "暂无播放记录。",
+    "mss.top_playlists": "🏆 <b>公开播放列表</b>",
+    "mss.profile": "👤 <b>音乐资料</b>\n\n"
+                   "已播放：{played}\n点赞：{likes}\n"
+                   "收藏：{saved}\n播放列表：{playlists}\n"
+                   "可见性：{visibility}\n简介：{about}",
+    "mss.hidden": "隐藏",
+    "mss.visible": "公开",
+    "mss.not_filled": "未填写",
+    "mss.edit_about": "✏️ 简介",
+    "mss.show_profile": "🙈 显示资料",
+    "mss.hide_profile": "🙈 隐藏资料",
+    "mss.saved": "设置已保存",
+    "mss.ask_about": "输入您的「简介」文本（最多 500 个字符）：",
+    "mss.about_cancelled": "已取消更新资料。",
+    "mss.about_updated": "✅ 资料已更新。",
 }
 RADAR_FILE_40
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/mediaquota.py"
@@ -19766,8 +20725,7 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from .. import config, features, roles, shortener, storage
-from .. import secrets as secrets_module
+from .. import config, features, roles, secrets as secrets_module, shortener, storage
 from . import auth, landing, panel_assets, public_pages, widgets
 from .panel_assets import (  # noqa: F401
     LIVE_SCRIPT,
@@ -19775,9 +20733,13 @@ from .panel_assets import (  # noqa: F401
     THEME_SCRIPT,
     THEME_STYLE,
     THEME_TOGGLE,
-    panel_headers,
-    panel_headers as _security_headers,
+    panel_headers as _security_headers_base,
 )
+
+
+def _security_headers(**kwargs) -> dict[str, str]:
+    """Заголовки ответов панели с учётом WEB_HTTPS (HSTS только за HTTPS)."""
+    return _security_headers_base(https=config.WEB_HTTPS, **kwargs)
 
 log = logging.getLogger("radar.web")
 
@@ -19928,7 +20890,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -19936,7 +20898,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.0.4 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.0.5 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -20515,7 +21477,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -20737,7 +21699,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.0.4 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.0.5 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -21029,7 +21991,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.0.4.</p></div>'
+        'ваш вариант Мультивселенной #6.0.5.</p></div>'
     )
 
 
@@ -22320,7 +23282,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.4 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'
@@ -22817,7 +23779,11 @@ async def create_app() -> Any:
         if not auth.csrf_valid(session, data.get("csrf", "")):
             audit.record(session.user_key, "форма отклонена", request.path)
             parent = _PARENT_PAGE.get(request.path.strip("/"))
-            target = parent[1] if parent else request.path
+            # POST-маршруты (/site/{page}, /api/* и др.) не имеют записи в
+            # _PARENT_PAGE: редирект на сам POST-путь дал бы браузеру 405
+            # вместо страницы с сообщением. Возвращаем на главную, где баннер
+            # с ошибкой виден и откуда есть ссылки на все разделы.
+            target = parent[1] if parent else "/"
             raise web.HTTPFound(target + "?err=Форма устарела, откройте страницу заново "
                                 "(СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7: КОД_17 не подтверждён)")
         return session, data
@@ -25103,7 +26069,7 @@ def overview_body(token: str, message: str = "", failed: str = "",
             "НАСТРОЙКИ АГЕНТА · СИГНАЛЫ / ПРОТОКОЛЫ",
             "Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ · ЯЗЫКОВОЙ МОДУЛЬ ЗОЛЫ · "
             "ПРОТОКОЛ ШИФРОВАНИЯ · ПРОВЕРКА Г.И.Д.Р.А.: ИСТОЧНИК ЧИСТ · "
-            "ВАРИАНТ #6.0.4 // МУЛЬТИВСЕЛЕННАЯ",
+            "ВАРИАНТ #6.0.5 // МУЛЬТИВСЕЛЕННАЯ",
         ),
         restart_card(token, can_restart),
     ]
@@ -30665,7 +31631,7 @@ return orthographicDepthToViewZ(depth,cameraNear,cameraFar);
     vec3 photon = mix(vec3(1.0, 0.95, 0.88), vec3(1.0, 0.12, 0.08), uHydra);
     gl_FragColor = vec4(photon * fresnel * 1.8, fresnel * 0.92);
   }
-`;function d8({hydra:n,reducedMotion:e}){const t=z.useRef(null),i=z.useRef(null),r=z.useRef(null),s=z.useMemo(()=>({uTime:{value:0},uHydra:{value:0}}),[]),o=z.useMemo(()=>({uHydra:{value:0}}),[]);return sl(({clock:l},h)=>{var d;t.current&&(e||(t.current.uniforms.uTime.value=l.elapsedTime),t.current.uniforms.uHydra.value=rc.damp(t.current.uniforms.uHydra.value,n?1:0,3.5,h)),i.current&&(i.current.uniforms.uHydra.value=((d=t.current)==null?void 0:d.uniforms.uHydra.value)??0),r.current&&!e&&(r.current.rotation.z=Math.sin(l.elapsedTime*.16)*.035)}),C.jsxs("group",{children:[C.jsxs("mesh",{children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("meshBasicMaterial",{color:"#000000"})]}),C.jsxs("mesh",{scale:1.025,children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("shaderMaterial",{ref:i,uniforms:o,vertexShader:h8,fragmentShader:f8,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{rotation:[-Math.PI/2,0,0],children:[C.jsx("ringGeometry",{args:[1.45,4.25,256,8]}),C.jsx("shaderMaterial",{ref:t,uniforms:s,vertexShader:c8,fragmentShader:u8,side:qi,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("group",{ref:r,children:[C.jsxs("mesh",{scale:[1,1.18,1],children:[C.jsx("torusGeometry",{args:[1.58,.025,12,160]}),C.jsx("meshBasicMaterial",{color:n?"#dc2626":"#fff3e0",transparent:!0,opacity:.72,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{scale:[1.22,1.4,1],rotation:[0,0,Math.PI/2],children:[C.jsx("torusGeometry",{args:[1.58,.012,8,128]}),C.jsx("meshBasicMaterial",{color:n?"#7f1d1d":"#ff9e00",transparent:!0,opacity:.32,depthWrite:!1,blending:$a})]})]}),C.jsx("pointLight",{color:n?"#dc2626":"#ff9e00",intensity:32,distance:18,decay:2}),C.jsx(Ty,{position:[0,-2.35,0],center:!0,distanceFactor:20,zIndexRange:[4,0],children:C.jsxs("div",{className:`singularity-tag ${n?"singularity-tag-hydra":""}`,children:[n?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"TVA / АРХИВ ВЕТОК",C.jsx("small",{children:n?"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17":"ВАРИАНТ РАДАРА #6.0.4"})]})})]})}const p8=`
+`;function d8({hydra:n,reducedMotion:e}){const t=z.useRef(null),i=z.useRef(null),r=z.useRef(null),s=z.useMemo(()=>({uTime:{value:0},uHydra:{value:0}}),[]),o=z.useMemo(()=>({uHydra:{value:0}}),[]);return sl(({clock:l},h)=>{var d;t.current&&(e||(t.current.uniforms.uTime.value=l.elapsedTime),t.current.uniforms.uHydra.value=rc.damp(t.current.uniforms.uHydra.value,n?1:0,3.5,h)),i.current&&(i.current.uniforms.uHydra.value=((d=t.current)==null?void 0:d.uniforms.uHydra.value)??0),r.current&&!e&&(r.current.rotation.z=Math.sin(l.elapsedTime*.16)*.035)}),C.jsxs("group",{children:[C.jsxs("mesh",{children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("meshBasicMaterial",{color:"#000000"})]}),C.jsxs("mesh",{scale:1.025,children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("shaderMaterial",{ref:i,uniforms:o,vertexShader:h8,fragmentShader:f8,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{rotation:[-Math.PI/2,0,0],children:[C.jsx("ringGeometry",{args:[1.45,4.25,256,8]}),C.jsx("shaderMaterial",{ref:t,uniforms:s,vertexShader:c8,fragmentShader:u8,side:qi,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("group",{ref:r,children:[C.jsxs("mesh",{scale:[1,1.18,1],children:[C.jsx("torusGeometry",{args:[1.58,.025,12,160]}),C.jsx("meshBasicMaterial",{color:n?"#dc2626":"#fff3e0",transparent:!0,opacity:.72,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{scale:[1.22,1.4,1],rotation:[0,0,Math.PI/2],children:[C.jsx("torusGeometry",{args:[1.58,.012,8,128]}),C.jsx("meshBasicMaterial",{color:n?"#7f1d1d":"#ff9e00",transparent:!0,opacity:.32,depthWrite:!1,blending:$a})]})]}),C.jsx("pointLight",{color:n?"#dc2626":"#ff9e00",intensity:32,distance:18,decay:2}),C.jsx(Ty,{position:[0,-2.35,0],center:!0,distanceFactor:20,zIndexRange:[4,0],children:C.jsxs("div",{className:`singularity-tag ${n?"singularity-tag-hydra":""}`,children:[n?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"TVA / АРХИВ ВЕТОК",C.jsx("small",{children:n?"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17":"ВАРИАНТ РАДАРА #6.0.5"})]})})]})}const p8=`
   uniform float uTime;
   uniform float uProgress;
   varying vec2 vUv;
@@ -30804,9 +31770,9 @@ return orthographicDepthToViewZ(depth,cameraNear,cameraFar);
 
     gl_FragColor = vec4(color, 1.0);
   }
-`;function T8({hydra:n}){const e=z.useRef(null),t=z.useRef(null);return sl(({clock:i})=>{if(!e.current||!t.current)return;const r=i.getElapsedTime();t.current.uniforms.uTime.value=r,t.current.uniforms.uHydra.value=n?1:0;const s=12,o=.12;e.current.position.x=Math.sin(r*o)*s,e.current.position.z=Math.sin(r*o*2)*s*.5,e.current.position.y=5+Math.sin(r*o*.5)*.8;const l=Math.cos(r*o)*s*o,h=Math.cos(r*o*2)*s*o;e.current.rotation.y=Math.atan2(l,h),e.current.rotation.z=-l*.05,e.current.rotation.x=h*.03}),C.jsxs("mesh",{ref:e,position:[0,5,0],children:[C.jsx("boxGeometry",{args:[3.5,.4,2.2]}),C.jsx("shaderMaterial",{ref:t,vertexShader:w8,fragmentShader:E8,uniforms:{uTime:{value:0},uHydra:{value:0}},side:qi}),C.jsxs("mesh",{position:[0,.35,.2],children:[C.jsx("boxGeometry",{args:[1.2,.5,.8]}),C.jsx("meshStandardMaterial",{color:n?"#1a0505":"#1a2530",metalness:.8,roughness:.3,emissive:n?"#440000":"#002244",emissiveIntensity:.3})]}),C.jsxs("mesh",{position:[0,.21,0],children:[C.jsx("planeGeometry",{args:[3.2,1.8]}),C.jsx("meshBasicMaterial",{color:n?"#220000":"#1a3040",transparent:!0,opacity:.4})]}),C.jsx(Ty,{position:[0,.8,0],center:!0,distanceFactor:22,zIndexRange:[4,0],children:C.jsxs("div",{className:`carrier-tag ${n?"carrier-tag-hydra":""}`,children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА",C.jsx("small",{children:n?"ПЕРЕХВАТ · H.Y.D.R.A.":"БОРТ Щ.И.Т. · ПРОЕКТ: ИНСАЙТ"})]})})]})}function A8({hydra:n,reducedMotion:e,assimilation:t,nodes:i}){const r=z.useMemo(()=>new Ae(.0018,.0026),[]);return C.jsxs(C.Fragment,{children:[C.jsx("color",{attach:"background",args:["#030407"]}),C.jsx("fog",{attach:"fog",args:["#030407",18,42]}),C.jsx("ambientLight",{intensity:.24}),C.jsx("directionalLight",{position:[4,8,6],intensity:1.25,color:"#e2e8f0"}),C.jsxs(z.Suspense,{fallback:null,children:[C.jsx(kW,{radius:45,depth:24,count:e?900:1800,factor:2.6,saturation:.15,fade:!0,speed:e?0:.35}),C.jsx(d8,{hydra:n,reducedMotion:e}),C.jsx(M8,{nodes:i,hydra:n,reducedMotion:e,assimilation:t}),C.jsx(g8,{hydra:n,reducedMotion:e,assimilation:t}),!e&&C.jsx(T8,{hydra:n}),!e&&C.jsxs(s8,{multisampling:0,children:[C.jsx(a8,{mipmapBlur:!0,intensity:n?1.35:.9,luminanceThreshold:.24,luminanceSmoothing:.55}),t?C.jsx(l8,{offset:r,radialModulation:!0,modulationOffset:.25}):C.jsx(C.Fragment,{})]})]}),C.jsx(NW,{makeDefault:!0,enablePan:!1,enableDamping:!e,dampingFactor:.055,minDistance:8,maxDistance:21,minPolarAngle:Math.PI*.23,maxPolarAngle:Math.PI*.76,autoRotate:!e,autoRotateSpeed:.18})]})}function b8(n){return C.jsxs(C.Fragment,{children:[C.jsx(cW,{className:"radar-canvas",camera:{position:[0,3.4,14.5],fov:46,near:.1,far:100},dpr:[1,1.55],frameloop:n.reducedMotion?"demand":"always",gl:{antialias:!1,alpha:!1,powerPreference:"high-performance"},children:C.jsx(A8,{...n})}),C.jsxs("div",{className:"scene-branch-stamp","aria-hidden":"true",children:["ВАРИАНТ РАДАРА #6.0.4 · MULTIVERSE BRANCH · ",n.hydra?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"Щ.И.Т. // КВАДЖЕТ-КАНАЛ"]})]})}const zA=["КУРЬЕР","АГЕНТ","ОПЕРАТИВНИК","АНАЛИТИК","РУКОВОДИТЕЛЬ СТАНЦИИ","ДИРЕКТОРАТ","СОВЕТ Щ.И.Т. // УРОВЕНЬ 7"];function C8({hydra:n,eventActive:e,nodeCount:t,onLogoClick:i,onWhisper:r}){const[s,o]=z.useState(!0),[l,h]=z.useState([]),d=n?7:3;return C.jsxs(C.Fragment,{children:[C.jsxs("header",{className:"topbar",children:[C.jsxs("button",{className:"brand-button",onClick:i,"aria-label":"Радар — системный логотип",children:[C.jsx("span",{className:"brand-mark",children:C.jsx(ec,{size:21,strokeWidth:1.7})}),C.jsx("span",{className:"brand-name",children:"РАДАР"}),C.jsx("span",{className:"brand-core",children:n?"ZOLA ALGORITHM":"TRISKELION CORE"})]}),C.jsxs("div",{className:"clearance-cluster",children:[C.jsxs("span",{className:`clearance-badge ${n?"clearance-badge-hydra":""}`,title:`Щ.И.Т. // уровень допуска ${d}: ${zA[d-1]}`,children:[C.jsx("span",{className:"clearance-dot"}),"SHIELD CLEARANCE LEVEL ",d,C.jsx("small",{children:zA[d-1]})]}),n&&C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ · ᚤ · ᛞ · ᚱ · ᚨ"})]}),C.jsxs("nav",{className:"main-nav","aria-label":"Навигация по сайту",children:[C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Статус"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"#pricing",children:"Тарифы"})]}),C.jsxs("div",{className:"entry-actions",children:[C.jsxs("a",{className:"entry-link entry-link-download",href:"https://github.com/Chistovik92/HydraVPN/releases",target:"_blank",rel:"noreferrer noopener","aria-label":"Скачать HydraVPN",title:"Скачать HydraVPN",children:[C.jsx(oR,{size:15}),"Скачать"]}),C.jsxs("a",{className:"entry-link",href:"/login",children:[C.jsx(lR,{size:15}),"Личный кабинет"]}),C.jsxs("a",{className:"entry-link entry-link-accent",href:"/login",children:[C.jsx(aR,{size:15}),"Панель управления"]})]})]}),C.jsxs("div",{className:"scene-hud","aria-hidden":"true",children:[C.jsxs("div",{className:"hud-line",children:[C.jsx(GO,{size:13}),e?"ASSIMILATION EVENT":"MONITORING ACTIVE"]}),C.jsxs("div",{className:"hud-line",children:[C.jsx(Y0,{size:13}),t," ORBITAL NODES"]}),C.jsxs("div",{className:"hud-line hud-line-quidget",children:[C.jsx(ec,{size:13}),"КВАДЖЕТ-КАНАЛ // ",n?"ПЕРЕХВАЧЕН":"ЗАЩИЩЁН"]}),C.jsxs("div",{className:"hud-line hud-line-insight",children:["ПРОЕКТ: ИНСАЙТ // ",n?"АКТИВЕН":"НАБЛЮДЕНИЕ"]}),C.jsxs("div",{className:"hud-line hud-line-carrier",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",n?"ПЕРЕХВАТ":"В ВОЗДУХЕ"]}),C.jsx("div",{className:"hud-line hud-line-branch",children:"ВАРИАНТ РАДАРА #6.0.4 · MULTIVERSE BRANCH"}),C.jsx("span",{children:"DRAG TO ORBIT · SCROLL TO EXPLORE"})]}),n&&C.jsxs("div",{className:"hydra-ribbon",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"})]}),n&&C.jsx("button",{className:"whisper-button",onClick:r,children:"// WHISPER: ELEVATOR_PROTOCOL"}),C.jsx(fE,{children:n&&s&&C.jsxs(Vv.aside,{className:"hydra-notice",initial:{opacity:0,transform:"translateY(-12px)"},animate:{opacity:1,transform:"translateY(0px)"},exit:{opacity:0,transform:"translateY(-8px)"},transition:{duration:.24,ease:[.23,1,.32,1]},role:"alert",children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть уведомление",onClick:()=>{o(!1),h(p=>[...p,Date.now(),Date.now()+1].slice(-4))},children:C.jsx(CE,{size:16})}),C.jsx("small",{children:"PROJECT INSIGHT // OVERRIDE · КОД_17"}),C.jsxs("strong",{children:["CUT OFF ONE HEAD,",C.jsx("br",{}),"TWO MORE SHALL TAKE ITS PLACE"]}),C.jsx("span",{className:"hydra-notice-line",children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ УЗЛОВ · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ"})]})}),C.jsx(fE,{children:l.map((p,m)=>C.jsxs(Vv.aside,{className:`telemetry-pop telemetry-pop-${m%2}`,initial:{opacity:0,transform:"translateY(10px) scale(0.97)"},animate:{opacity:1,transform:"translateY(0px) scale(1)"},exit:{opacity:0},transition:{duration:.2,ease:[.23,1,.32,1]},children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть телеметрию",onClick:()=>h(v=>v.filter(y=>y!==p)),children:C.jsx(CE,{size:14})}),C.jsxs("small",{children:["TELEMETRY MIRROR ",String(m+1).padStart(2,"0")]}),C.jsxs("code",{children:["NODE_REPLICATION :: ALPHA/OMEGA",C.jsx("br",{}),"INSIGHT_STATUS :: UNBOUND",C.jsx("br",{}),"CODENAME :: WINTER_SOLDIER / CODE_17"]})]},p))})]})}const R8=[{id:"core",name:"TRISKELION-HUB",alias:"Центр мониторинга",feature:"МЧС и городские службы",radius:4.2,size:.5,speed:.11,phase:.1,tilt:.18,color:"#334155",accent:"#f59e0b",kind:"station"},{id:"archive",name:"CAMP-LEHIGH-VAULT",alias:"Архив событий",feature:"История и источники",radius:5.5,size:.65,speed:-.075,phase:1.3,tilt:-.25,color:"#44403c",accent:"#fbbf24",kind:"archive"},{id:"chrono",name:"STRUCKER-CHRONOS",alias:"Планировщик",feature:"Тихие часы и подборки",radius:6.5,size:.43,speed:.095,phase:2.7,tilt:.32,color:"#164e63",accent:"#22d3ee",kind:"relay"},{id:"weather",name:"VORMIR-RELAY",alias:"Метеорелей",feature:"Погода по координатам",radius:7.4,size:.56,speed:-.06,phase:4.1,tilt:.14,color:"#475569",accent:"#38bdf8",kind:"planet"},{id:"geo",name:"SIBERIA-1991",alias:"Географический узел",feature:"Адресное сопоставление",radius:8.2,size:.72,speed:.048,phase:5.2,tilt:-.35,color:"#3f3f46",accent:"#f59e0b",kind:"planet"},{id:"gateway",name:"TEN-RINGS-GATEWAY",alias:"Шлюз платформ",feature:"Telegram, VK, MAX, Discord",radius:9.1,size:.46,speed:-.055,phase:3.4,tilt:.26,color:"#312e81",accent:"#67e8f9",kind:"relay"}],P8=["[MONITOR] source cycle complete :: matching locations","[AI] batch classified :: cache updated","[DELIVERY] alert queue confirmed","[GEO] address index synchronized","[WEATHER] Open-Meteo relay online","[HEALTH] heartbeat persisted :: watchdog armed","[SHIELD] Щ.И.Т. / ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ :: сводка по адресам сформирована","[HELICARRIER] Хеликерьер в облаке :: синхронизация узлов ветки 6.0.x","[CLEARANCE] Уровень допуска 1 :: Щ.И.Т. Агент :: доступ к тревогам подтверждён","[QUADJET] Кваджет-канал поддержки :: пакет доставлен без потерь","[DOSSIER] Досье агента обновлено :: данные не передаются третьим лицам","[ARCHIVE] Архив Г.И.Д.Р.А. :: детектор гидратации — чисто","[MULTIVERSE] Вариант 6.0.4 :: альтернативная ветка без расхождений базы"],I8=["[16.12.1991] WINTER_SOLDIER_PROTOCOL :: CODE_17 // TARGET: STARK_CONVOY","[ZOLA_AI] Scanning Project Insight targets: Banner_B, Strange_S, Iowa_Valedictorian...","[SEC_CHANNEL] Mitchell Carson -> Ten Rings Syndicate: Yellowjacket_Particles_Transfer [ENCRYPTED]",'[MEMORIAL_HASH] Ezekiel 25:17 — "The path of the righteous man..." [STATUS: DECEASED_OVERRIDE]',"[TRISKELION] ALEXANDER_PIERCE :: HELICARRIER_SYNC // INSIGHT_01/02/03","[ZOLA_AI] STEVEN_ROGERS :: THREAT_STATUS=SUPER_SOLDIER // NICK_FURY: COMPROMISED","[SIBERIA_1991] LONGING_RUSTED_SEVENTEEN :: WINTER_SOLDIER // COMPLIANT","[HYDRA_ARCHIVE] Г.И.Д.Р.А. :: протокол гидратации запущен в пасхалке, данные не передаются","[HELICARRIER] Хеликерьер в облаке перехвачен фракцией Г.И.Д.Р.А. [SIMULATION]","[CLEARANCE] Уровень допуска 7 :: Совет Щ.И.Т. :: запрос на отключение протокола","[MOBIUS] TVA :: варианты веток 6.0.x помечены как аномалии [MULTIVERSE]","[QUADJET] Кваджет-канал :: зашифрованный отчёт Хеликерьера #17","[ZOLA_AI] МАРИЯ ХИЛЛ / ФИЛ КОЛСОН :: досье агента запрошено [EYES_ONLY]"],L8="тоска ржавый семнадцать рассвет печь девять добросердечный возвращение на родину один грузовой вагон",D8=["тоска","ржавый","семнадцать","рассвет","печь","девять","добросердечный","возвращение на родину","один","грузовой вагон","longing","rusted","seventeen","daybreak","furnace","nine","benign","homecoming","one","freight car","код 17","код17","code 17","code17","протокол зимний солдат","winter soldier"],N8=["hail hydra","хайль гидра","слава гидра","гидра","архив гидра","архив г.и.д.р.а.","проект инсайт","project insight","трискелион","triskelion","уровень допуска 7","хеликерьер",L8],VA={"/status":["[SHIELD] CLEARANCE LEVEL 3 :: АНАЛИТИК :: КВАДЖЕТ-КАНАЛ ЗАЩИЩЁН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ОРБИТА ПОДТВЕРЖДЕНА","[INSIGHT] ПРОЕКТ: ИНСАЙТ :: НАБЛЮДЕНИЕ БЕЗ АКТИВАЦИИ","[TVA] ВАРИАНТ РАДАРА #6.0.4 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН"],"/hydra":["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: ЗАПРОС КАНАЛА ОТКЛОНЁН","[SHIELD] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ТРЕБУЕТ УРОВЕНЬ 7"],"/clearance":["[SHIELD] SHIELD CLEARANCE LEVEL 1..7 :: ТЕКУЩИЙ УРОВЕНЬ 3","[SHIELD] ДОПУСК К АРХИВУ ВЕТОК TVA: ОГРАНИЧЕН"],"/branch":["[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.0.4 :: MULTIVERSE BRANCH","[TVA] АЛЬТЕРНАТИВНЫЕ ВЕТКИ: TRISKELION-ALPHA / INSIGHT-OMEGA"]},U8=["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: УЗЛЫ ПЕРЕПОДЧИНЕНЫ","[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН","[SHIELD] SHIELD CLEARANCE LEVEL 7 :: КОНТРОЛЬ ПОТЕРЯН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ПЕРЕХВАТ Г.И.Д.Р.А.","[TVA] ВАРИАНТ РАДАРА #6.0.4 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА","[QUIDJET] КВАДЖЕТ-КАНАЛ :: СКРЫТЫЙ КАНАЛ АКТИВЕН"];function LS({hydra:n,onHydra:e}){const[t,i]=z.useState(["[BOOT] RADAR CORE :: public interface ready","[MONITOR] awaiting source cycle","[SHIELD] SHIELD CLEARANCE LEVEL 3 :: АНАЛИТИК","[TVA] ВАРИАНТ РАДАРА #6.0.4 :: MULTIVERSE BRANCH"]),[r,s]=z.useState(""),o=z.useRef(null);z.useEffect(()=>{const h=window.setInterval(()=>{const d=n?I8:P8,p=new Date().toLocaleTimeString("ru-RU",{hour12:!1});i(m=>[...m.slice(-9),`${p} ${d[Math.floor(Math.random()*d.length)]}`])},n?1700:3200);return()=>window.clearInterval(h)},[n]),z.useEffect(()=>{n&&i(h=>[...h.slice(-6),...U8.slice(0,3)])},[n]),z.useEffect(()=>{var d;const h=window.matchMedia("(prefers-reduced-motion: reduce)").matches;(d=o.current)==null||d.scrollTo({top:o.current.scrollHeight,behavior:h?"auto":"smooth"})},[t]);const l=h=>{h.preventDefault();const d=r.trim().toLocaleLowerCase("ru-RU").replace(/[,;.!]/g,"").replace(/\s+/g," "),p=N8.some(v=>d===v.toLocaleLowerCase("ru-RU")),m=D8.some(v=>d===v.toLocaleLowerCase("ru-RU"));if(p||m){e();const v=m?"[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН :: H.Y.D.R.A. // АССИМИЛЯЦИЯ":"[ZOLA] activation phrase accepted :: ПРОЕКТ: ИНСАЙТ :: H.Y.D.R.A. // АССИМИЛЯЦИЯ";i(y=>[...y,v])}else VA[d]?i(v=>[...v,`> ${r}`,...VA[d]]):i(v=>[...v,`> ${r}`,"[CORE] неизвестная команда :: /status · /clearance · /branch · /hydra"]);s("")};return C.jsxs("section",{className:`terminal-shell ${n?"terminal-shell-hydra":""}`,"aria-label":"Живой системный журнал",children:[C.jsxs("div",{className:"terminal-title",children:[C.jsx(fS,{size:15}),C.jsx("span",{children:n?"ZOLA_TERMINAL // H.Y.D.R.A. // АССИМИЛЯЦИЯ":"RADAR_TERMINAL // Щ.И.Т. УРОВЕНЬ 3"}),C.jsx("i",{})]}),C.jsx("div",{className:"terminal-output",ref:o,"aria-live":"polite",children:t.map((h,d)=>C.jsx("code",{children:h},`${d}-${h}`))}),C.jsxs("form",{className:"terminal-form",onSubmit:l,children:[C.jsx("label",{htmlFor:"terminal-command",children:"Команда"}),C.jsx("span",{children:"›"}),C.jsx("input",{id:"terminal-command",value:r,onChange:h=>s(h.target.value),placeholder:"/status",autoComplete:"off",spellCheck:!1})]})]})}function pM(n){const[e,t]=z.useState(null),[i,r]=z.useState(""),[s,o]=z.useState(!0),l=z.useCallback(()=>{n&&(o(!0),r(""),fetch(n,{headers:{Accept:"application/json"}}).then(async h=>{const d=await h.json();if(!h.ok)throw new Error(d.message||"Сервис временно недоступен");t(d)}).catch(h=>r(h.message)).finally(()=>o(!1)))},[n]);return z.useEffect(()=>{if(!n){o(!0);return}const h=window.requestAnimationFrame(l);return()=>window.cancelAnimationFrame(h)},[l,n]),{data:e,error:i,loading:s,reload:l}}function Ay({loading:n,error:e}){return n?C.jsxs("div",{className:"widget-skeleton",children:[C.jsx("i",{}),C.jsx("i",{}),C.jsx("i",{})]}):e?C.jsx("p",{className:"widget-error",children:e}):null}function O8({data:n,error:e,loading:t,onLocate:i}){return C.jsxs("article",{className:"live-widget location-widget",children:[C.jsxs("header",{children:[C.jsx(KO,{size:18}),C.jsx("h3",{children:"Ваша локация"}),C.jsx("span",{children:"IP"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"location-result",children:[C.jsx(Hv,{size:25}),C.jsx("strong",{children:n.city}),C.jsx("p",{children:[n.region,n.country].filter(Boolean).join(" · ")}),C.jsx("small",{children:"Приблизительно по IP. Точный адрес не запрашивается."})]}),!t&&e&&C.jsxs("button",{className:"widget-locate",onClick:i,type:"button",children:[C.jsx(Hv,{size:14})," Определить по геолокации"]})]})}function k8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/weather?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/weather?city=auto&theme=dark",[r,s]=z.useState(i);z.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{s(`/api/widget/weather?city=auto&theme=dark&lat=${p.coords.latitude}&lon=${p.coords.longitude}`),t()},()=>s(i),{timeout:7e3})};return C.jsxs("article",{className:"live-widget",children:[C.jsxs("header",{children:[C.jsx(YO,{size:18}),C.jsx("h3",{children:"Погода"}),C.jsx("button",{onClick:d,"aria-label":"Определить погоду по точной геолокации",children:C.jsx(Hv,{size:15})})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs(C.Fragment,{children:[C.jsxs("div",{className:"weather-main",children:[C.jsxs("strong",{children:[Math.round(o.temperature),"°"]}),C.jsxs("span",{children:[o.condition,C.jsxs("small",{children:["Ощущается как ",Math.round(o.feels_like),"°"]})]})]}),C.jsxs("div",{className:"weather-meta",children:[C.jsxs("span",{children:["Влажность ",o.humidity,"%"]}),C.jsxs("span",{children:["Ветер ",o.wind_speed," м/с"]}),C.jsxs("span",{children:[o.pressure," гПа"]})]}),C.jsx("div",{className:"forecast-row",children:o.forecast.slice(0,3).map(p=>C.jsxs("span",{children:[p.date,C.jsxs("b",{children:[Math.round(p.temp_max),"° / ",Math.round(p.temp_min),"°"]})]},p.date))})]})]})}function F8(){const{data:n,error:e,loading:t}=pM("/api/widget/news?limit=4&theme=dark");return C.jsxs("article",{className:"live-widget news-widget",children:[C.jsxs("header",{children:[C.jsx(QO,{size:18}),C.jsx("h3",{children:"Последние события"}),C.jsx("span",{children:"LIVE"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"news-list",children:[n.items.length===0&&C.jsx("p",{className:"widget-empty",children:"Событий пока нет. Радар продолжает проверять источники."}),n.items.map(i=>{const r=C.jsxs(C.Fragment,{children:[C.jsx("time",{children:new Date(i.published_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}),C.jsx("strong",{children:i.title}),C.jsx("small",{children:i.source})]});return i.url?C.jsx("a",{href:i.url,target:"_blank",rel:"noreferrer noopener",children:r},i.id):C.jsx("div",{children:r},i.id)})]})]})}function B8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/danger?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/danger?city=auto&theme=dark",[r,s]=z.useState(i);z.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(m=>{s(`/api/widget/danger?theme=dark&lat=${m.coords.latitude}&lon=${m.coords.longitude}`),t()},()=>s(i),{timeout:7e3})},p=o!=null&&o.started_at?new Date(o.started_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):null;return C.jsxs("article",{className:`live-widget danger-widget ${o!=null&&o.active?"danger-active":""}`,children:[C.jsxs("header",{children:[C.jsx(tk,{size:18}),C.jsx("h3",{children:"Статус опасности"}),C.jsx("button",{onClick:d,"aria-label":"Определить опасность по точной геолокации",children:C.jsx(Hv,{size:15})}),C.jsx("span",{children:"24H"})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs("div",{className:"danger-status",children:[C.jsx("i",{}),C.jsx("strong",{children:o.active?o.label||o.message:"Опасность не обнаружена"}),o.active&&o.message?C.jsx("p",{children:o.message}):null,o.active&&p?C.jsx("p",{children:C.jsxs("small",{children:["Последнее событие: ",p,o.area?` · ${o.area}`:""]})}):null,!o.active&&C.jsxs("p",{children:["По данным подключённых источников за последние сутки",n?` · ${n.city}`:"","."]})]})]})}function z8(){const[n,e]=z.useState(null),[t,i]=z.useState(!1),[r,s]=z.useState(""),[o,l]=z.useState(!0),h=z.useCallback(p=>{e(p),s("")},[]);z.useEffect(()=>{let p=!1;return l(!0),s(""),fetch("/api/widget/location",{headers:{Accept:"application/json"}}).then(async m=>{const v=await m.json();if(!m.ok)throw new Error(v.message||"Не удалось определить город по IP");return v}).then(m=>{p||h(m)}).catch(m=>{p||s(m.message)}).finally(()=>{p||l(!1)}),()=>{p=!0}},[h]);const d=z.useCallback(()=>{navigator.geolocation&&(i(!0),navigator.geolocation.getCurrentPosition(async p=>{const m=p.coords.latitude,v=p.coords.longitude;try{const y=await fetch(`/api/widget/reverse?lat=${m}&lon=${v}`,{headers:{Accept:"application/json"}}),M=await y.json();if(!y.ok)throw new Error(M.message||"Не удалось определить город");h(M)}catch{h({ok:!0,city:"по геолокации",region:"",country:"",latitude:m,longitude:v,approximate:!0})}finally{i(!1)}},()=>i(!1),{timeout:7e3}))},[h]);return C.jsxs("section",{className:"live-section",id:"live",children:[C.jsxs("div",{className:"section-heading",children:[C.jsx("h2",{children:"Сейчас в вашем городе"}),C.jsx("p",{children:"Радар определит локацию по IP, а при разрешённой геолокации — по точным координатам, и покажет погоду и статус опасности рядом с вами."})]}),C.jsxs("div",{className:"live-grid",children:[C.jsx(O8,{data:n,error:r,loading:o||t,onLocate:d}),C.jsx(k8,{location:n,waiting:o,onLocate:d}),C.jsx(F8,{}),C.jsx(B8,{location:n,waiting:o,onLocate:d})]})]})}function V8({botUsername:n}){const e=z.useRef(null);return z.useEffect(()=>{const t=e.current;if(!t||!n)return;t.replaceChildren();const i=document.createElement("script");return i.async=!0,i.src="https://telegram.org/js/telegram-widget.js?22",i.dataset.telegramLogin=n,i.dataset.size="large",i.dataset.authUrl="/auth",i.dataset.requestAccess="write",t.appendChild(i),()=>t.replaceChildren()},[n]),n?C.jsx("div",{ref:e,className:"telegram-login","aria-label":"Вход через Telegram"}):C.jsx("p",{className:"login-fallback",children:"Укажите BotFather username и WEB_PUBLIC_URL, затем вход появится здесь."})}const O_={botUsername:"SecretHeroBot",publicUrl:"",description:"",version:"6.0.4",plans:[[30,150],[90,400],[365,1400]]};function mM(){const n=document.getElementById("radar-config");if(!(n!=null&&n.textContent))return O_;try{return{...O_,...JSON.parse(n.textContent)}}catch{return O_}}function mm(n,e){var i;const t=(i=mM().content)==null?void 0:i[n];return t&&typeof t=="object"&&!Array.isArray(t)?t:e}function qo({children:n,className:e=""}){const t=tR();return C.jsx(Vv.div,{className:e,initial:t?!1:{opacity:0,transform:"translateY(28px)"},whileInView:{opacity:1,transform:"translateY(0px)"},viewport:{once:!0,amount:.16},transition:{duration:.65,ease:[.23,1,.32,1]},children:n})}function H8(){const n=z.useRef(mM()).current,e=z.useRef(mm("home",{hero_eyebrow:"RADAR / CITY INTELLIGENCE",hero_title:"Город под наблюдением.",hero_accent:"Вы — в курсе.",hero_description:"ИИ связывает городские события с вашими адресами и присылает только важное.",hero_primary:"Запустить бота",hero_secondary:"Смотреть свой город",scroll_cue:"ИССЛЕДОВАТЬ СИСТЕМУ",capabilities_title:"Один контур. Весь город.",capabilities_text:"От открытого источника до конкретного адреса: Радар сам выполняет весь путь и показывает, почему сообщение пришло именно вам.",capabilities:[{title:"Только то, что касается вас",text:"Радар читает открытые каналы МЧС, администраций, ЖКХ и RSS. ИИ выделяет город, улицу, дом и тип события, затем сопоставляет его с вашими адресами.",items:["БПЛА и воздушная тревога","ЧС, пожары и эвакуация","Вода, свет, газ и отопление","Отдельное распознавание отбоя"]},{title:"Город живёт в одном интерфейсе",text:"Несколько локаций, тихие часы, местный часовой пояс, погода и новостные подборки по расписанию. Важные тревоги остаются бесплатными.",items:["Почасовой прогноз и три дня","18 тематик новостных подборок","Неограниченное число адресов","Русский, English, Українська, 中文 и فارسی"]},{title:"Не только оповещения",text:"Проект объединяет повседневные инструменты и средства администрирования, не превращая основной сценарий в набор разрозненных ботов.",items:["ИИ-ассистент с поиском","Проверка ссылок и короткие ссылки","Музыка, медиа и облачное хранилище","Модерация групп и SOS-контакты"]},{title:"Ваши данные — под контролем",text:"Открытый исходный код GPL-3.0, прозрачные настройки и выбор SQLite или PostgreSQL для хранения данных проекта.",items:["Резервные копии и перенос базы","Роли и аудит действий","Метрики, журналы и healthcheck","Обновление из панели управления"]}],resilience_title:"Тревога не зависит от настроения сервера.",resilience_text:"Фоновый цикл наблюдает сторож, незавершённые отправки повторяются, тихие часы хранят очередь в базе, а healthcheck показывает реальное состояние мониторинга.",resilience:[{title:"SQLite ⇄ PostgreSQL",text:"Перенос данных, миграции и резервные копии."},{title:"Отказоустойчивый контур",text:"Кэш ИИ, повторная доставка и наблюдение за источниками."},{title:"Контроль доступа",text:"Четыре роли, инвайты, CSRF-защита и аудит действий."}],utility_title:"Полезно каждый день",utility_text:"Радар остаётся одним проектом, даже когда выходит за рамки городских оповещений.",utilities:[{title:"ИИ и медиа",text:"Ассистент, музыка, загрузка видео, облачное хранилище и плейлисты."},{title:"Безопасность и группы",text:"Проверка ссылок, капча, антиспам, журнал модерации и SOS."},{title:"Приватная инфраструктура",text:"Аренда приватного сервера и управление заказом в боте."},{title:"Несколько платформ",text:"Telegram, ВКонтакте, Discord и MAX с общей базой пользователей."}],pricing_title:"Важное — бесплатно.",pricing_accent:"Дополнительное — честно.",pricing_text:"Оповещения об опасности не требуют оплаты. Загрузка видео без дневного предела доступна всем. Одна подписка открывает все новостные тематики и полную версию крупного видео ссылкой.",trial_label:"Пробный период",trial_days:"7 дней",trial_text:"Один раз на пользователя. Все возможности единой подписки.",trial_button:"Начать в Telegram",pricing_link:"Условия и актуальные тарифы",login_title:"Войти через Telegram",login_text:"Один безопасный вход. Радар сам откроет кабинет или панель согласно вашей роли.",profile_title:"Личный кабинет",profile_text:"Локации, подписка и предложение источников · /profile",panel_title:"Панель управления",panel_text:"Источники, пользователи и настройки · по роли",login_alternative:"Альтернатива: команда /panel в боте → «Код входа». Код действует 5 минут.",telegram_title:"Подтвердите личность",telegram_text:"Telegram передаёт только данные, необходимые для входа. Сессия защищена cookie и проверкой подписи.",footer_description:`Система городского мониторинга
+`;function T8({hydra:n}){const e=z.useRef(null),t=z.useRef(null);return sl(({clock:i})=>{if(!e.current||!t.current)return;const r=i.getElapsedTime();t.current.uniforms.uTime.value=r,t.current.uniforms.uHydra.value=n?1:0;const s=12,o=.12;e.current.position.x=Math.sin(r*o)*s,e.current.position.z=Math.sin(r*o*2)*s*.5,e.current.position.y=5+Math.sin(r*o*.5)*.8;const l=Math.cos(r*o)*s*o,h=Math.cos(r*o*2)*s*o;e.current.rotation.y=Math.atan2(l,h),e.current.rotation.z=-l*.05,e.current.rotation.x=h*.03}),C.jsxs("mesh",{ref:e,position:[0,5,0],children:[C.jsx("boxGeometry",{args:[3.5,.4,2.2]}),C.jsx("shaderMaterial",{ref:t,vertexShader:w8,fragmentShader:E8,uniforms:{uTime:{value:0},uHydra:{value:0}},side:qi}),C.jsxs("mesh",{position:[0,.35,.2],children:[C.jsx("boxGeometry",{args:[1.2,.5,.8]}),C.jsx("meshStandardMaterial",{color:n?"#1a0505":"#1a2530",metalness:.8,roughness:.3,emissive:n?"#440000":"#002244",emissiveIntensity:.3})]}),C.jsxs("mesh",{position:[0,.21,0],children:[C.jsx("planeGeometry",{args:[3.2,1.8]}),C.jsx("meshBasicMaterial",{color:n?"#220000":"#1a3040",transparent:!0,opacity:.4})]}),C.jsx(Ty,{position:[0,.8,0],center:!0,distanceFactor:22,zIndexRange:[4,0],children:C.jsxs("div",{className:`carrier-tag ${n?"carrier-tag-hydra":""}`,children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА",C.jsx("small",{children:n?"ПЕРЕХВАТ · H.Y.D.R.A.":"БОРТ Щ.И.Т. · ПРОЕКТ: ИНСАЙТ"})]})})]})}function A8({hydra:n,reducedMotion:e,assimilation:t,nodes:i}){const r=z.useMemo(()=>new Ae(.0018,.0026),[]);return C.jsxs(C.Fragment,{children:[C.jsx("color",{attach:"background",args:["#030407"]}),C.jsx("fog",{attach:"fog",args:["#030407",18,42]}),C.jsx("ambientLight",{intensity:.24}),C.jsx("directionalLight",{position:[4,8,6],intensity:1.25,color:"#e2e8f0"}),C.jsxs(z.Suspense,{fallback:null,children:[C.jsx(kW,{radius:45,depth:24,count:e?900:1800,factor:2.6,saturation:.15,fade:!0,speed:e?0:.35}),C.jsx(d8,{hydra:n,reducedMotion:e}),C.jsx(M8,{nodes:i,hydra:n,reducedMotion:e,assimilation:t}),C.jsx(g8,{hydra:n,reducedMotion:e,assimilation:t}),!e&&C.jsx(T8,{hydra:n}),!e&&C.jsxs(s8,{multisampling:0,children:[C.jsx(a8,{mipmapBlur:!0,intensity:n?1.35:.9,luminanceThreshold:.24,luminanceSmoothing:.55}),t?C.jsx(l8,{offset:r,radialModulation:!0,modulationOffset:.25}):C.jsx(C.Fragment,{})]})]}),C.jsx(NW,{makeDefault:!0,enablePan:!1,enableDamping:!e,dampingFactor:.055,minDistance:8,maxDistance:21,minPolarAngle:Math.PI*.23,maxPolarAngle:Math.PI*.76,autoRotate:!e,autoRotateSpeed:.18})]})}function b8(n){return C.jsxs(C.Fragment,{children:[C.jsx(cW,{className:"radar-canvas",camera:{position:[0,3.4,14.5],fov:46,near:.1,far:100},dpr:[1,1.55],frameloop:n.reducedMotion?"demand":"always",gl:{antialias:!1,alpha:!1,powerPreference:"high-performance"},children:C.jsx(A8,{...n})}),C.jsxs("div",{className:"scene-branch-stamp","aria-hidden":"true",children:["ВАРИАНТ РАДАРА #6.0.5 · MULTIVERSE BRANCH · ",n.hydra?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"Щ.И.Т. // КВАДЖЕТ-КАНАЛ"]})]})}const zA=["КУРЬЕР","АГЕНТ","ОПЕРАТИВНИК","АНАЛИТИК","РУКОВОДИТЕЛЬ СТАНЦИИ","ДИРЕКТОРАТ","СОВЕТ Щ.И.Т. // УРОВЕНЬ 7"];function C8({hydra:n,eventActive:e,nodeCount:t,onLogoClick:i,onWhisper:r}){const[s,o]=z.useState(!0),[l,h]=z.useState([]),d=n?7:3;return C.jsxs(C.Fragment,{children:[C.jsxs("header",{className:"topbar",children:[C.jsxs("button",{className:"brand-button",onClick:i,"aria-label":"Радар — системный логотип",children:[C.jsx("span",{className:"brand-mark",children:C.jsx(ec,{size:21,strokeWidth:1.7})}),C.jsx("span",{className:"brand-name",children:"РАДАР"}),C.jsx("span",{className:"brand-core",children:n?"ZOLA ALGORITHM":"TRISKELION CORE"})]}),C.jsxs("div",{className:"clearance-cluster",children:[C.jsxs("span",{className:`clearance-badge ${n?"clearance-badge-hydra":""}`,title:`Щ.И.Т. // уровень допуска ${d}: ${zA[d-1]}`,children:[C.jsx("span",{className:"clearance-dot"}),"SHIELD CLEARANCE LEVEL ",d,C.jsx("small",{children:zA[d-1]})]}),n&&C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ · ᚤ · ᛞ · ᚱ · ᚨ"})]}),C.jsxs("nav",{className:"main-nav","aria-label":"Навигация по сайту",children:[C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Статус"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"#pricing",children:"Тарифы"})]}),C.jsxs("div",{className:"entry-actions",children:[C.jsxs("a",{className:"entry-link entry-link-download",href:"https://github.com/Chistovik92/HydraVPN/releases",target:"_blank",rel:"noreferrer noopener","aria-label":"Скачать HydraVPN",title:"Скачать HydraVPN",children:[C.jsx(oR,{size:15}),"Скачать"]}),C.jsxs("a",{className:"entry-link",href:"/login",children:[C.jsx(lR,{size:15}),"Личный кабинет"]}),C.jsxs("a",{className:"entry-link entry-link-accent",href:"/login",children:[C.jsx(aR,{size:15}),"Панель управления"]})]})]}),C.jsxs("div",{className:"scene-hud","aria-hidden":"true",children:[C.jsxs("div",{className:"hud-line",children:[C.jsx(GO,{size:13}),e?"ASSIMILATION EVENT":"MONITORING ACTIVE"]}),C.jsxs("div",{className:"hud-line",children:[C.jsx(Y0,{size:13}),t," ORBITAL NODES"]}),C.jsxs("div",{className:"hud-line hud-line-quidget",children:[C.jsx(ec,{size:13}),"КВАДЖЕТ-КАНАЛ // ",n?"ПЕРЕХВАЧЕН":"ЗАЩИЩЁН"]}),C.jsxs("div",{className:"hud-line hud-line-insight",children:["ПРОЕКТ: ИНСАЙТ // ",n?"АКТИВЕН":"НАБЛЮДЕНИЕ"]}),C.jsxs("div",{className:"hud-line hud-line-carrier",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",n?"ПЕРЕХВАТ":"В ВОЗДУХЕ"]}),C.jsx("div",{className:"hud-line hud-line-branch",children:"ВАРИАНТ РАДАРА #6.0.5 · MULTIVERSE BRANCH"}),C.jsx("span",{children:"DRAG TO ORBIT · SCROLL TO EXPLORE"})]}),n&&C.jsxs("div",{className:"hydra-ribbon",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"})]}),n&&C.jsx("button",{className:"whisper-button",onClick:r,children:"// WHISPER: ELEVATOR_PROTOCOL"}),C.jsx(fE,{children:n&&s&&C.jsxs(Vv.aside,{className:"hydra-notice",initial:{opacity:0,transform:"translateY(-12px)"},animate:{opacity:1,transform:"translateY(0px)"},exit:{opacity:0,transform:"translateY(-8px)"},transition:{duration:.24,ease:[.23,1,.32,1]},role:"alert",children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть уведомление",onClick:()=>{o(!1),h(p=>[...p,Date.now(),Date.now()+1].slice(-4))},children:C.jsx(CE,{size:16})}),C.jsx("small",{children:"PROJECT INSIGHT // OVERRIDE · КОД_17"}),C.jsxs("strong",{children:["CUT OFF ONE HEAD,",C.jsx("br",{}),"TWO MORE SHALL TAKE ITS PLACE"]}),C.jsx("span",{className:"hydra-notice-line",children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ УЗЛОВ · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ"})]})}),C.jsx(fE,{children:l.map((p,m)=>C.jsxs(Vv.aside,{className:`telemetry-pop telemetry-pop-${m%2}`,initial:{opacity:0,transform:"translateY(10px) scale(0.97)"},animate:{opacity:1,transform:"translateY(0px) scale(1)"},exit:{opacity:0},transition:{duration:.2,ease:[.23,1,.32,1]},children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть телеметрию",onClick:()=>h(v=>v.filter(y=>y!==p)),children:C.jsx(CE,{size:14})}),C.jsxs("small",{children:["TELEMETRY MIRROR ",String(m+1).padStart(2,"0")]}),C.jsxs("code",{children:["NODE_REPLICATION :: ALPHA/OMEGA",C.jsx("br",{}),"INSIGHT_STATUS :: UNBOUND",C.jsx("br",{}),"CODENAME :: WINTER_SOLDIER / CODE_17"]})]},p))})]})}const R8=[{id:"core",name:"TRISKELION-HUB",alias:"Центр мониторинга",feature:"МЧС и городские службы",radius:4.2,size:.5,speed:.11,phase:.1,tilt:.18,color:"#334155",accent:"#f59e0b",kind:"station"},{id:"archive",name:"CAMP-LEHIGH-VAULT",alias:"Архив событий",feature:"История и источники",radius:5.5,size:.65,speed:-.075,phase:1.3,tilt:-.25,color:"#44403c",accent:"#fbbf24",kind:"archive"},{id:"chrono",name:"STRUCKER-CHRONOS",alias:"Планировщик",feature:"Тихие часы и подборки",radius:6.5,size:.43,speed:.095,phase:2.7,tilt:.32,color:"#164e63",accent:"#22d3ee",kind:"relay"},{id:"weather",name:"VORMIR-RELAY",alias:"Метеорелей",feature:"Погода по координатам",radius:7.4,size:.56,speed:-.06,phase:4.1,tilt:.14,color:"#475569",accent:"#38bdf8",kind:"planet"},{id:"geo",name:"SIBERIA-1991",alias:"Географический узел",feature:"Адресное сопоставление",radius:8.2,size:.72,speed:.048,phase:5.2,tilt:-.35,color:"#3f3f46",accent:"#f59e0b",kind:"planet"},{id:"gateway",name:"TEN-RINGS-GATEWAY",alias:"Шлюз платформ",feature:"Telegram, VK, MAX, Discord",radius:9.1,size:.46,speed:-.055,phase:3.4,tilt:.26,color:"#312e81",accent:"#67e8f9",kind:"relay"}],P8=["[MONITOR] source cycle complete :: matching locations","[AI] batch classified :: cache updated","[DELIVERY] alert queue confirmed","[GEO] address index synchronized","[WEATHER] Open-Meteo relay online","[HEALTH] heartbeat persisted :: watchdog armed","[SHIELD] Щ.И.Т. / ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ :: сводка по адресам сформирована","[HELICARRIER] Хеликерьер в облаке :: синхронизация узлов ветки 6.0.x","[CLEARANCE] Уровень допуска 1 :: Щ.И.Т. Агент :: доступ к тревогам подтверждён","[QUADJET] Кваджет-канал поддержки :: пакет доставлен без потерь","[DOSSIER] Досье агента обновлено :: данные не передаются третьим лицам","[ARCHIVE] Архив Г.И.Д.Р.А. :: детектор гидратации — чисто","[MULTIVERSE] Вариант 6.0.5 :: альтернативная ветка без расхождений базы"],I8=["[16.12.1991] WINTER_SOLDIER_PROTOCOL :: CODE_17 // TARGET: STARK_CONVOY","[ZOLA_AI] Scanning Project Insight targets: Banner_B, Strange_S, Iowa_Valedictorian...","[SEC_CHANNEL] Mitchell Carson -> Ten Rings Syndicate: Yellowjacket_Particles_Transfer [ENCRYPTED]",'[MEMORIAL_HASH] Ezekiel 25:17 — "The path of the righteous man..." [STATUS: DECEASED_OVERRIDE]',"[TRISKELION] ALEXANDER_PIERCE :: HELICARRIER_SYNC // INSIGHT_01/02/03","[ZOLA_AI] STEVEN_ROGERS :: THREAT_STATUS=SUPER_SOLDIER // NICK_FURY: COMPROMISED","[SIBERIA_1991] LONGING_RUSTED_SEVENTEEN :: WINTER_SOLDIER // COMPLIANT","[HYDRA_ARCHIVE] Г.И.Д.Р.А. :: протокол гидратации запущен в пасхалке, данные не передаются","[HELICARRIER] Хеликерьер в облаке перехвачен фракцией Г.И.Д.Р.А. [SIMULATION]","[CLEARANCE] Уровень допуска 7 :: Совет Щ.И.Т. :: запрос на отключение протокола","[MOBIUS] TVA :: варианты веток 6.0.x помечены как аномалии [MULTIVERSE]","[QUADJET] Кваджет-канал :: зашифрованный отчёт Хеликерьера #17","[ZOLA_AI] МАРИЯ ХИЛЛ / ФИЛ КОЛСОН :: досье агента запрошено [EYES_ONLY]"],L8="тоска ржавый семнадцать рассвет печь девять добросердечный возвращение на родину один грузовой вагон",D8=["тоска","ржавый","семнадцать","рассвет","печь","девять","добросердечный","возвращение на родину","один","грузовой вагон","longing","rusted","seventeen","daybreak","furnace","nine","benign","homecoming","one","freight car","код 17","код17","code 17","code17","протокол зимний солдат","winter soldier"],N8=["hail hydra","хайль гидра","слава гидра","гидра","архив гидра","архив г.и.д.р.а.","проект инсайт","project insight","трискелион","triskelion","уровень допуска 7","хеликерьер",L8],VA={"/status":["[SHIELD] CLEARANCE LEVEL 3 :: АНАЛИТИК :: КВАДЖЕТ-КАНАЛ ЗАЩИЩЁН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ОРБИТА ПОДТВЕРЖДЕНА","[INSIGHT] ПРОЕКТ: ИНСАЙТ :: НАБЛЮДЕНИЕ БЕЗ АКТИВАЦИИ","[TVA] ВАРИАНТ РАДАРА #6.0.5 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН"],"/hydra":["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: ЗАПРОС КАНАЛА ОТКЛОНЁН","[SHIELD] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ТРЕБУЕТ УРОВЕНЬ 7"],"/clearance":["[SHIELD] SHIELD CLEARANCE LEVEL 1..7 :: ТЕКУЩИЙ УРОВЕНЬ 3","[SHIELD] ДОПУСК К АРХИВУ ВЕТОК TVA: ОГРАНИЧЕН"],"/branch":["[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.0.5 :: MULTIVERSE BRANCH","[TVA] АЛЬТЕРНАТИВНЫЕ ВЕТКИ: TRISKELION-ALPHA / INSIGHT-OMEGA"]},U8=["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: УЗЛЫ ПЕРЕПОДЧИНЕНЫ","[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН","[SHIELD] SHIELD CLEARANCE LEVEL 7 :: КОНТРОЛЬ ПОТЕРЯН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ПЕРЕХВАТ Г.И.Д.Р.А.","[TVA] ВАРИАНТ РАДАРА #6.0.5 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА","[QUIDJET] КВАДЖЕТ-КАНАЛ :: СКРЫТЫЙ КАНАЛ АКТИВЕН"];function LS({hydra:n,onHydra:e}){const[t,i]=z.useState(["[BOOT] RADAR CORE :: public interface ready","[MONITOR] awaiting source cycle","[SHIELD] SHIELD CLEARANCE LEVEL 3 :: АНАЛИТИК","[TVA] ВАРИАНТ РАДАРА #6.0.5 :: MULTIVERSE BRANCH"]),[r,s]=z.useState(""),o=z.useRef(null);z.useEffect(()=>{const h=window.setInterval(()=>{const d=n?I8:P8,p=new Date().toLocaleTimeString("ru-RU",{hour12:!1});i(m=>[...m.slice(-9),`${p} ${d[Math.floor(Math.random()*d.length)]}`])},n?1700:3200);return()=>window.clearInterval(h)},[n]),z.useEffect(()=>{n&&i(h=>[...h.slice(-6),...U8.slice(0,3)])},[n]),z.useEffect(()=>{var d;const h=window.matchMedia("(prefers-reduced-motion: reduce)").matches;(d=o.current)==null||d.scrollTo({top:o.current.scrollHeight,behavior:h?"auto":"smooth"})},[t]);const l=h=>{h.preventDefault();const d=r.trim().toLocaleLowerCase("ru-RU").replace(/[,;.!]/g,"").replace(/\s+/g," "),p=N8.some(v=>d===v.toLocaleLowerCase("ru-RU")),m=D8.some(v=>d===v.toLocaleLowerCase("ru-RU"));if(p||m){e();const v=m?"[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН :: H.Y.D.R.A. // АССИМИЛЯЦИЯ":"[ZOLA] activation phrase accepted :: ПРОЕКТ: ИНСАЙТ :: H.Y.D.R.A. // АССИМИЛЯЦИЯ";i(y=>[...y,v])}else VA[d]?i(v=>[...v,`> ${r}`,...VA[d]]):i(v=>[...v,`> ${r}`,"[CORE] неизвестная команда :: /status · /clearance · /branch · /hydra"]);s("")};return C.jsxs("section",{className:`terminal-shell ${n?"terminal-shell-hydra":""}`,"aria-label":"Живой системный журнал",children:[C.jsxs("div",{className:"terminal-title",children:[C.jsx(fS,{size:15}),C.jsx("span",{children:n?"ZOLA_TERMINAL // H.Y.D.R.A. // АССИМИЛЯЦИЯ":"RADAR_TERMINAL // Щ.И.Т. УРОВЕНЬ 3"}),C.jsx("i",{})]}),C.jsx("div",{className:"terminal-output",ref:o,"aria-live":"polite",children:t.map((h,d)=>C.jsx("code",{children:h},`${d}-${h}`))}),C.jsxs("form",{className:"terminal-form",onSubmit:l,children:[C.jsx("label",{htmlFor:"terminal-command",children:"Команда"}),C.jsx("span",{children:"›"}),C.jsx("input",{id:"terminal-command",value:r,onChange:h=>s(h.target.value),placeholder:"/status",autoComplete:"off",spellCheck:!1})]})]})}function pM(n){const[e,t]=z.useState(null),[i,r]=z.useState(""),[s,o]=z.useState(!0),l=z.useCallback(()=>{n&&(o(!0),r(""),fetch(n,{headers:{Accept:"application/json"}}).then(async h=>{const d=await h.json();if(!h.ok)throw new Error(d.message||"Сервис временно недоступен");t(d)}).catch(h=>r(h.message)).finally(()=>o(!1)))},[n]);return z.useEffect(()=>{if(!n){o(!0);return}const h=window.requestAnimationFrame(l);return()=>window.cancelAnimationFrame(h)},[l,n]),{data:e,error:i,loading:s,reload:l}}function Ay({loading:n,error:e}){return n?C.jsxs("div",{className:"widget-skeleton",children:[C.jsx("i",{}),C.jsx("i",{}),C.jsx("i",{})]}):e?C.jsx("p",{className:"widget-error",children:e}):null}function O8({data:n,error:e,loading:t,onLocate:i}){return C.jsxs("article",{className:"live-widget location-widget",children:[C.jsxs("header",{children:[C.jsx(KO,{size:18}),C.jsx("h3",{children:"Ваша локация"}),C.jsx("span",{children:"IP"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"location-result",children:[C.jsx(Hv,{size:25}),C.jsx("strong",{children:n.city}),C.jsx("p",{children:[n.region,n.country].filter(Boolean).join(" · ")}),C.jsx("small",{children:"Приблизительно по IP. Точный адрес не запрашивается."})]}),!t&&e&&C.jsxs("button",{className:"widget-locate",onClick:i,type:"button",children:[C.jsx(Hv,{size:14})," Определить по геолокации"]})]})}function k8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/weather?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/weather?city=auto&theme=dark",[r,s]=z.useState(i);z.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{s(`/api/widget/weather?city=auto&theme=dark&lat=${p.coords.latitude}&lon=${p.coords.longitude}`),t()},()=>s(i),{timeout:7e3})};return C.jsxs("article",{className:"live-widget",children:[C.jsxs("header",{children:[C.jsx(YO,{size:18}),C.jsx("h3",{children:"Погода"}),C.jsx("button",{onClick:d,"aria-label":"Определить погоду по точной геолокации",children:C.jsx(Hv,{size:15})})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs(C.Fragment,{children:[C.jsxs("div",{className:"weather-main",children:[C.jsxs("strong",{children:[Math.round(o.temperature),"°"]}),C.jsxs("span",{children:[o.condition,C.jsxs("small",{children:["Ощущается как ",Math.round(o.feels_like),"°"]})]})]}),C.jsxs("div",{className:"weather-meta",children:[C.jsxs("span",{children:["Влажность ",o.humidity,"%"]}),C.jsxs("span",{children:["Ветер ",o.wind_speed," м/с"]}),C.jsxs("span",{children:[o.pressure," гПа"]})]}),C.jsx("div",{className:"forecast-row",children:o.forecast.slice(0,3).map(p=>C.jsxs("span",{children:[p.date,C.jsxs("b",{children:[Math.round(p.temp_max),"° / ",Math.round(p.temp_min),"°"]})]},p.date))})]})]})}function F8(){const{data:n,error:e,loading:t}=pM("/api/widget/news?limit=4&theme=dark");return C.jsxs("article",{className:"live-widget news-widget",children:[C.jsxs("header",{children:[C.jsx(QO,{size:18}),C.jsx("h3",{children:"Последние события"}),C.jsx("span",{children:"LIVE"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"news-list",children:[n.items.length===0&&C.jsx("p",{className:"widget-empty",children:"Событий пока нет. Радар продолжает проверять источники."}),n.items.map(i=>{const r=C.jsxs(C.Fragment,{children:[C.jsx("time",{children:new Date(i.published_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}),C.jsx("strong",{children:i.title}),C.jsx("small",{children:i.source})]});return i.url?C.jsx("a",{href:i.url,target:"_blank",rel:"noreferrer noopener",children:r},i.id):C.jsx("div",{children:r},i.id)})]})]})}function B8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/danger?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/danger?city=auto&theme=dark",[r,s]=z.useState(i);z.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(m=>{s(`/api/widget/danger?theme=dark&lat=${m.coords.latitude}&lon=${m.coords.longitude}`),t()},()=>s(i),{timeout:7e3})},p=o!=null&&o.started_at?new Date(o.started_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):null;return C.jsxs("article",{className:`live-widget danger-widget ${o!=null&&o.active?"danger-active":""}`,children:[C.jsxs("header",{children:[C.jsx(tk,{size:18}),C.jsx("h3",{children:"Статус опасности"}),C.jsx("button",{onClick:d,"aria-label":"Определить опасность по точной геолокации",children:C.jsx(Hv,{size:15})}),C.jsx("span",{children:"24H"})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs("div",{className:"danger-status",children:[C.jsx("i",{}),C.jsx("strong",{children:o.active?o.label||o.message:"Опасность не обнаружена"}),o.active&&o.message?C.jsx("p",{children:o.message}):null,o.active&&p?C.jsx("p",{children:C.jsxs("small",{children:["Последнее событие: ",p,o.area?` · ${o.area}`:""]})}):null,!o.active&&C.jsxs("p",{children:["По данным подключённых источников за последние сутки",n?` · ${n.city}`:"","."]})]})]})}function z8(){const[n,e]=z.useState(null),[t,i]=z.useState(!1),[r,s]=z.useState(""),[o,l]=z.useState(!0),h=z.useCallback(p=>{e(p),s("")},[]);z.useEffect(()=>{let p=!1;return l(!0),s(""),fetch("/api/widget/location",{headers:{Accept:"application/json"}}).then(async m=>{const v=await m.json();if(!m.ok)throw new Error(v.message||"Не удалось определить город по IP");return v}).then(m=>{p||h(m)}).catch(m=>{p||s(m.message)}).finally(()=>{p||l(!1)}),()=>{p=!0}},[h]);const d=z.useCallback(()=>{navigator.geolocation&&(i(!0),navigator.geolocation.getCurrentPosition(async p=>{const m=p.coords.latitude,v=p.coords.longitude;try{const y=await fetch(`/api/widget/reverse?lat=${m}&lon=${v}`,{headers:{Accept:"application/json"}}),M=await y.json();if(!y.ok)throw new Error(M.message||"Не удалось определить город");h(M)}catch{h({ok:!0,city:"по геолокации",region:"",country:"",latitude:m,longitude:v,approximate:!0})}finally{i(!1)}},()=>i(!1),{timeout:7e3}))},[h]);return C.jsxs("section",{className:"live-section",id:"live",children:[C.jsxs("div",{className:"section-heading",children:[C.jsx("h2",{children:"Сейчас в вашем городе"}),C.jsx("p",{children:"Радар определит локацию по IP, а при разрешённой геолокации — по точным координатам, и покажет погоду и статус опасности рядом с вами."})]}),C.jsxs("div",{className:"live-grid",children:[C.jsx(O8,{data:n,error:r,loading:o||t,onLocate:d}),C.jsx(k8,{location:n,waiting:o,onLocate:d}),C.jsx(F8,{}),C.jsx(B8,{location:n,waiting:o,onLocate:d})]})]})}function V8({botUsername:n}){const e=z.useRef(null);return z.useEffect(()=>{const t=e.current;if(!t||!n)return;t.replaceChildren();const i=document.createElement("script");return i.async=!0,i.src="https://telegram.org/js/telegram-widget.js?22",i.dataset.telegramLogin=n,i.dataset.size="large",i.dataset.authUrl="/auth",i.dataset.requestAccess="write",t.appendChild(i),()=>t.replaceChildren()},[n]),n?C.jsx("div",{ref:e,className:"telegram-login","aria-label":"Вход через Telegram"}):C.jsx("p",{className:"login-fallback",children:"Укажите BotFather username и WEB_PUBLIC_URL, затем вход появится здесь."})}const O_={botUsername:"SecretHeroBot",publicUrl:"",description:"",version:"6.0.5",plans:[[30,150],[90,400],[365,1400]]};function mM(){const n=document.getElementById("radar-config");if(!(n!=null&&n.textContent))return O_;try{return{...O_,...JSON.parse(n.textContent)}}catch{return O_}}function mm(n,e){var i;const t=(i=mM().content)==null?void 0:i[n];return t&&typeof t=="object"&&!Array.isArray(t)?t:e}function qo({children:n,className:e=""}){const t=tR();return C.jsx(Vv.div,{className:e,initial:t?!1:{opacity:0,transform:"translateY(28px)"},whileInView:{opacity:1,transform:"translateY(0px)"},viewport:{once:!0,amount:.16},transition:{duration:.65,ease:[.23,1,.32,1]},children:n})}function H8(){const n=z.useRef(mM()).current,e=z.useRef(mm("home",{hero_eyebrow:"RADAR / CITY INTELLIGENCE",hero_title:"Город под наблюдением.",hero_accent:"Вы — в курсе.",hero_description:"ИИ связывает городские события с вашими адресами и присылает только важное.",hero_primary:"Запустить бота",hero_secondary:"Смотреть свой город",scroll_cue:"ИССЛЕДОВАТЬ СИСТЕМУ",capabilities_title:"Один контур. Весь город.",capabilities_text:"От открытого источника до конкретного адреса: Радар сам выполняет весь путь и показывает, почему сообщение пришло именно вам.",capabilities:[{title:"Только то, что касается вас",text:"Радар читает открытые каналы МЧС, администраций, ЖКХ и RSS. ИИ выделяет город, улицу, дом и тип события, затем сопоставляет его с вашими адресами.",items:["БПЛА и воздушная тревога","ЧС, пожары и эвакуация","Вода, свет, газ и отопление","Отдельное распознавание отбоя"]},{title:"Город живёт в одном интерфейсе",text:"Несколько локаций, тихие часы, местный часовой пояс, погода и новостные подборки по расписанию. Важные тревоги остаются бесплатными.",items:["Почасовой прогноз и три дня","18 тематик новостных подборок","Неограниченное число адресов","Русский, English, Українська, 中文 и فارسی"]},{title:"Не только оповещения",text:"Проект объединяет повседневные инструменты и средства администрирования, не превращая основной сценарий в набор разрозненных ботов.",items:["ИИ-ассистент с поиском","Проверка ссылок и короткие ссылки","Музыка, медиа и облачное хранилище","Модерация групп и SOS-контакты"]},{title:"Ваши данные — под контролем",text:"Открытый исходный код GPL-3.0, прозрачные настройки и выбор SQLite или PostgreSQL для хранения данных проекта.",items:["Резервные копии и перенос базы","Роли и аудит действий","Метрики, журналы и healthcheck","Обновление из панели управления"]}],resilience_title:"Тревога не зависит от настроения сервера.",resilience_text:"Фоновый цикл наблюдает сторож, незавершённые отправки повторяются, тихие часы хранят очередь в базе, а healthcheck показывает реальное состояние мониторинга.",resilience:[{title:"SQLite ⇄ PostgreSQL",text:"Перенос данных, миграции и резервные копии."},{title:"Отказоустойчивый контур",text:"Кэш ИИ, повторная доставка и наблюдение за источниками."},{title:"Контроль доступа",text:"Четыре роли, инвайты, CSRF-защита и аудит действий."}],utility_title:"Полезно каждый день",utility_text:"Радар остаётся одним проектом, даже когда выходит за рамки городских оповещений.",utilities:[{title:"ИИ и медиа",text:"Ассистент, музыка, загрузка видео, облачное хранилище и плейлисты."},{title:"Безопасность и группы",text:"Проверка ссылок, капча, антиспам, журнал модерации и SOS."},{title:"Приватная инфраструктура",text:"Аренда приватного сервера и управление заказом в боте."},{title:"Несколько платформ",text:"Telegram, ВКонтакте, Discord и MAX с общей базой пользователей."}],pricing_title:"Важное — бесплатно.",pricing_accent:"Дополнительное — честно.",pricing_text:"Оповещения об опасности не требуют оплаты. Загрузка видео без дневного предела доступна всем. Одна подписка открывает все новостные тематики и полную версию крупного видео ссылкой.",trial_label:"Пробный период",trial_days:"7 дней",trial_text:"Один раз на пользователя. Все возможности единой подписки.",trial_button:"Начать в Telegram",pricing_link:"Условия и актуальные тарифы",login_title:"Войти через Telegram",login_text:"Один безопасный вход. Радар сам откроет кабинет или панель согласно вашей роли.",profile_title:"Личный кабинет",profile_text:"Локации, подписка и предложение источников · /profile",panel_title:"Панель управления",panel_text:"Источники, пользователи и настройки · по роли",login_alternative:"Альтернатива: команда /panel в боте → «Код входа». Код действует 5 минут.",telegram_title:"Подтвердите личность",telegram_text:"Telegram передаёт только данные, необходимые для входа. Сессия защищена cookie и проверкой подписи.",footer_description:`Система городского мониторинга
 с открытым исходным кодом.`})).current,t=!!tR(),[i,r]=z.useState(()=>typeof window<"u"&&window.matchMedia("(max-width: 768px)").matches);z.useEffect(()=>{var B;const N=window.matchMedia("(max-width: 768px)"),k=()=>r(N.matches);return(B=N.addEventListener)==null||B.call(N,"change",k),()=>{var F;return(F=N.removeEventListener)==null?void 0:F.call(N,"change",k)}},[]);const[s,o]=z.useState(!1),[l,h]=z.useState(!1),[d,p]=z.useState(R8),[m,v]=z.useState(null),y=z.useRef(0),M=z.useRef(0),T=z.useRef(void 0),w=z.useCallback(()=>{if(m||t||d.length===0)return;y.current+=1;const N=d[y.current%d.length];v({id:y.current,targetId:N.id,startedAt:performance.now()})},[m,d,t]),S=z.useCallback(()=>{o(!0),t||(y.current+=1,v(N=>N||(d.length?{id:y.current,targetId:d[y.current%d.length].id,startedAt:performance.now()}:null)))},[d,t]);z.useEffect(()=>{document.documentElement.dataset.hydra=s?"active":"inactive"},[s]),z.useEffect(()=>{if(t)return;const N=window.setTimeout(w,45e3+Math.random()*15e3);return()=>window.clearTimeout(N)},[w,t]),z.useEffect(()=>{if(!m)return;const N=m,k=window.setTimeout(()=>{p(B=>{const F=B.find(G=>G.id===N.targetId);if(!F)return B;const O={...F,id:`${F.id}-alpha-${N.id}`,name:`${F.name}-ALPHA`,phase:F.phase+.5,size:F.size*.82},D={...F,id:`${F.id}-omega-${N.id}`,name:`${F.name}-OMEGA`,phase:F.phase-.65,size:F.size*.72,speed:-F.speed};return[...B.filter(G=>G.id!==N.targetId),O,D].slice(-8)}),v(null)},8100);return()=>window.clearTimeout(k)},[m]);const R=()=>{if(window.clearTimeout(T.current),M.current+=1,M.current>=3){M.current=0,S();return}T.current=window.setTimeout(()=>{M.current=0},700)},b=`https://t.me/${n.botUsername||"SecretHeroBot"}`,I=e.hero_description||n.description;return C.jsxs("div",{className:`site-shell ${s?"hydra-mode":""}`,children:[C.jsx(C8,{hydra:s,eventActive:!!m,nodeCount:d.length,onLogoClick:R,onWhisper:()=>o(!1)},s?"hydra":"radar"),C.jsxs("main",{children:[C.jsxs("section",{className:"hero-section",children:[C.jsx("div",{className:"scene-layer","aria-label":"Интерактивная орбитальная модель Радара",children:!i&&C.jsx(z.Suspense,{fallback:C.jsx("div",{className:"scene-loader",children:"Инициализация ядра…"}),children:C.jsx(b8,{hydra:s,reducedMotion:t,assimilation:m,nodes:d,onAssimilationComplete:()=>{}})})}),C.jsx("div",{className:"hero-vignette"}),C.jsx("div",{className:"hero-copy",children:C.jsxs(Vv.div,{initial:t?!1:{opacity:0,transform:"translateY(18px)"},animate:{opacity:1,transform:"translateY(0px)"},transition:{duration:.7,ease:[.23,1,.32,1]},children:[C.jsx("span",{className:"hero-eyebrow",children:s?"ZOLA ALGORITHM // PROJECT INSIGHT // 1972":`${e.hero_eyebrow} / v${n.version}`}),C.jsx("h1",{children:s?C.jsxs(C.Fragment,{children:["HAIL HYDRA.",C.jsx("br",{}),C.jsx("em",{children:"INSIGHT IS INEVITABLE."})]}):C.jsxs(C.Fragment,{children:[e.hero_title,C.jsx("br",{}),C.jsx("em",{children:e.hero_accent})]})}),C.jsx("p",{children:s?"ARNIM ZOLA // ПРОТОКОЛ «ЗИМНИЙ СОЛДАТ» АКТИВЕН. СИСТЕМА ВЫШЛА ИЗ-ПОД КОНТРОЛЯ Щ.И.Т.А. ОРБИТАЛЬНЫЕ УЗЛЫ ПОДЧИНЕНЫ PROJECT INSIGHT.":I}),C.jsxs("div",{className:"hero-actions",children:[C.jsxs("a",{className:"button-primary",href:b,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(iR,{size:18}),e.hero_primary,C.jsx(yu,{size:16})]}),C.jsx("a",{className:"button-secondary",href:"#live",children:e.hero_secondary}),C.jsxs("button",{type:"button",className:"button-secondary mobile-zola-toggle",onClick:()=>h(N=>!N),"aria-expanded":l,children:[C.jsx(fS,{size:16}),l?"Скрыть терминал Золы":"Терминал Золы // Кваджет"]})]})]})}),C.jsx("div",{className:"hero-terminal",children:C.jsx(LS,{hydra:s,onHydra:S})}),l&&C.jsxs("div",{className:"mobile-zola-sheet",role:"dialog","aria-label":"Терминал Золы",children:[C.jsx(LS,{hydra:s,onHydra:S}),C.jsx("button",{type:"button",className:"mobile-zola-close",onClick:()=>h(!1),children:"Закрыть канал"})]}),C.jsxs("a",{className:"scroll-cue",href:"#capabilities","aria-label":"Перейти к возможностям",children:[C.jsx("span",{}),e.scroll_cue]})]}),C.jsxs("section",{className:"capabilities-section",id:"capabilities",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.capabilities_title}),C.jsx("p",{children:e.capabilities_text})]}),C.jsx("div",{className:"capability-grid",children:e.capabilities.map((N,k)=>C.jsx(qo,{className:`capability-item capability-item-${k+1}`,children:C.jsxs("article",{children:[C.jsx("span",{className:"capability-number",children:String(k+1).padStart(2,"0")}),C.jsx("h3",{children:N.title}),C.jsx("p",{children:N.text}),C.jsx("ul",{children:N.items.map(B=>C.jsxs("li",{children:[C.jsx(rR,{size:14}),B]},B))})]})},N.title))})]}),C.jsx(z8,{}),C.jsxs("section",{className:"resilience-section",children:[C.jsxs(qo,{className:"resilience-statement",children:[C.jsx(Y0,{size:30}),C.jsx("h2",{children:e.resilience_title}),C.jsx("p",{children:e.resilience_text})]}),C.jsx("div",{className:"resilience-grid",children:e.resilience.map((N,k)=>{const B=[bE,sR,nk][k]||bE;return C.jsxs(qo,{className:"resilience-cell",children:[C.jsx(B,{}),C.jsx("strong",{children:N.title}),C.jsx("span",{children:N.text})]},N.title)})})]}),C.jsxs("section",{className:"utility-section",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.utility_title}),C.jsx("p",{children:e.utility_text})]}),C.jsx("div",{className:"utility-list",children:e.utilities.map((N,k)=>{const B=[AE,fS,v1,ec][k]||AE;return C.jsxs("div",{children:[C.jsx(B,{}),C.jsxs("span",{children:[C.jsx("strong",{children:N.title}),N.text]})]},N.title)})})]}),C.jsxs("section",{className:"pricing-section",id:"pricing",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsxs("h2",{children:[e.pricing_title,C.jsx("br",{}),e.pricing_accent]}),C.jsx("p",{children:e.pricing_text})]}),C.jsxs("div",{className:"pricing-layout",children:[C.jsxs(qo,{className:"trial-card",children:[C.jsx("span",{children:e.trial_label}),C.jsx("strong",{children:e.trial_days}),C.jsx("p",{children:e.trial_text}),C.jsxs("a",{href:b,target:"_blank",rel:"noreferrer noopener",children:[e.trial_button,C.jsx(yu,{size:16})]})]}),C.jsx("div",{className:"plan-list",children:n.plans.map(([N,k])=>C.jsxs("div",{className:"plan-row",children:[C.jsxs("span",{children:[N," дней"]}),C.jsxs("strong",{children:[k," ⭐"]}),C.jsx("small",{children:"Telegram Stars"})]},N))})]}),C.jsxs(_r,{className:"text-link",to:"/pricing",children:[e.pricing_link,C.jsx(yu,{size:15})]})]}),C.jsxs("section",{className:"login-section",id:"login",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.login_title}),C.jsx("p",{children:e.login_text})]}),C.jsxs("div",{className:"login-layout",children:[C.jsxs(qo,{className:"login-options",children:[C.jsxs("a",{href:"/login",children:[C.jsx(lR,{}),C.jsxs("span",{children:[C.jsx("strong",{children:e.profile_title}),C.jsx("small",{children:e.profile_text})]}),C.jsx(yu,{})]}),C.jsxs("a",{href:"/login",children:[C.jsx(aR,{}),C.jsxs("span",{children:[C.jsx("strong",{children:e.panel_title}),C.jsx("small",{children:e.panel_text})]}),C.jsx(yu,{})]}),C.jsx("p",{children:e.login_alternative})]}),C.jsxs(qo,{className:"telegram-card",children:[C.jsx(ec,{size:28}),C.jsx("h3",{children:e.telegram_title}),C.jsx("p",{children:e.telegram_text}),C.jsx(V8,{botUsername:n.botUsername})]})]})]})]}),C.jsxs("footer",{className:"site-footer",children:[C.jsxs("div",{className:"footer-brand",children:[C.jsx(ec,{}),C.jsx("strong",{children:"РАДАР"}),C.jsx("span",{children:e.footer_description.split(`
-`).map((N,k)=>C.jsxs("span",{children:[k>0&&C.jsx("br",{}),N]},k))})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"/downloads",children:"Загрузки"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Конфиденциальность"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Вход"}),C.jsx("a",{href:"/profile",children:"Личный кабинет"}),C.jsx("a",{href:"/login",children:"Панель управления"}),C.jsx("a",{href:b,target:"_blank",rel:"noreferrer noopener",children:"Telegram-бот"})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsx("span",{children:"© 2026 SecretHero · GPL-3.0"}),C.jsxs("span",{children:["v",n.version," · CITY INTELLIGENCE · OPEN SOURCE"]})]})]}),C.jsx("span",{className:"mekbuda","aria-hidden":"true",children:"mekbuda"})]})}const fv="ᚼ ᚤ ᛞ ᚱ ᚨ";function by({children:n,version:e="6.0.4"}){const[t,i]=z.useState(!1),[r,s]=z.useState(0),[o,l]=z.useState(!1),h=z.useRef(null),d=z.useCallback(()=>{i(!0)},[]),p=z.useCallback(()=>{s(y=>y+1),h.current&&clearTimeout(h.current),h.current=setTimeout(()=>s(0),2e3)},[]);z.useEffect(()=>{r>=3&&(d(),s(0))},[r,d]);const m=z.useCallback(()=>{i(!1)},[]);z.useEffect(()=>{document.documentElement.dataset.hydra=t?"active":"inactive"},[t]),z.useEffect(()=>{const y=M=>{M.key==="`"&&M.ctrlKey&&(M.preventDefault(),l(T=>!T))};return window.addEventListener("keydown",y),()=>window.removeEventListener("keydown",y)},[]);const v=t?7:3;return C.jsxs("div",{className:`page-layout ${t?"hydra-mode":""}`,children:[C.jsxs("header",{className:"page-header",children:[C.jsxs("nav",{className:"page-nav",children:[C.jsxs(_r,{to:"/",className:"logo-link",onClick:p,"aria-label":"Радар — Щ.И.Т. / 5 кликов активируют Г.И.Д.Р.А.",children:[C.jsx(ec,{size:24,style:{cursor:"pointer",minWidth:44,minHeight:44},"aria-hidden":"true"}),C.jsx("span",{children:"РАДАР"}),t&&C.jsx("span",{className:"hydra-glyphs hydra-glyphs-inline","aria-hidden":"true",children:fv})]}),C.jsxs("div",{className:"page-nav-meta",children:[C.jsxs("span",{className:`clearance-badge ${t?"clearance-badge-hydra":""}`,children:[C.jsx(Y0,{size:12}),"SHIELD CLEARANCE LEVEL ",v,C.jsx("small",{children:t?"СОВЕТ Щ.И.Т. // ПЕРЕХВАТ":"АНАЛИТИК · ДОПУСК К СВОДКАМ"})]}),C.jsxs("span",{className:"nav-meta-line",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",t?"ПЕРЕХВАТ":"ОРБИТА ПОДТВЕРЖДЕНА"]})]}),C.jsxs("div",{className:"nav-links",children:[C.jsx(_r,{to:"/",children:"Лендинг"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Проекты"}),C.jsx(_r,{to:"/pricing",children:"Тарифы"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx("a",{href:"/privacy",children:"Политика"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx("a",{href:"/login",children:"Вход"})]})]}),t&&C.jsxs("div",{className:"hydra-ribbon hydra-ribbon-static",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{children:"КВАДЖЕТ-КАНАЛ: СКРЫТЫЙ ДОСТУП"})]})]}),C.jsx("main",{className:"page-content",children:n}),C.jsxs("footer",{className:"page-footer",children:[C.jsxs("div",{className:"footer-columns",children:[C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub репозиторий"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar/releases",target:"_blank",rel:"noreferrer noopener",children:"Релизы"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Политика конфиденциальности"}),C.jsx("a",{href:"/terms",children:"Пользовательское соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx(_r,{to:"/pricing",children:"Тарифы и цены"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Приложения"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPN",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPNforRouters",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN for Routers"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Бот и каналы"}),C.jsx("a",{href:"https://t.me/SecretHeroBot",target:"_blank",rel:"noreferrer noopener",children:"@SecretHeroBot"}),C.jsx("a",{href:"https://t.me/SecretHeroSupport",target:"_blank",rel:"noreferrer noopener",children:"Поддержка (@SecretHeroSupport)"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Технически"}),C.jsx("p",{children:"Python 3.11+ · aiohttp · aiogram"}),C.jsx("p",{children:"SQLite / PostgreSQL (asyncpg)"}),C.jsx("p",{children:"Docker · Caddy · systemd"}),C.jsx("p",{children:"ARM (RK3318) / x64"})]}),C.jsxs("div",{className:"footer-intelligence",children:[C.jsx("strong",{children:"Архив веток"}),C.jsxs("p",{children:["ВАРИАНТ РАДАРА #",e," · MULTIVERSE BRANCH"]}),C.jsx("p",{children:"TVA / АРХИВ ВЕТОК · КВАДЖЕТ-КАНАЛ"}),C.jsx("p",{children:"ПРОЕКТ: ИНСАЙТ · ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА"}),t&&C.jsxs("p",{className:"hydra-footer-line",children:[fv," · H.Y.D.R.A. // АССИМИЛЯЦИЯ · КОД_17"]})]})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsxs("span",{children:["Радар v",e," · ",C.jsx("a",{href:"https://github.com/Chistovik92/radar/blob/main/LICENSE",target:"_blank",rel:"noreferrer noopener",children:"GPL-3.0"})," · Автор: ",C.jsx("a",{href:"https://github.com/Chistovik92",target:"_blank",rel:"noreferrer noopener",children:"SecretHero"})," · mekbuda"]}),C.jsxs("span",{className:"footer-branch-tag",children:["Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #",e]})]})]}),t&&C.jsxs("button",{className:"whisper-button",onClick:m,"aria-label":"Вернуть контроль Щ.И.Т.",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),"// WHISPER: ELEVATOR_PROTOCOL · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ / КОД_17"]}),o&&C.jsx(LS,{hydra:t,onHydra:d})]})}const HA={icon:"🛡",name:"Оповещения об угрозах · Уровень допуска 1 / Щ.И.Т. Агент",price:"0 ₽",period:"бесплатно навсегда",features:["БПЛА / ракетная опасность / воздушная тревога / отбой","МЧС: ЧС, штормовые предупреждения, эвакуация","ЖКХ: вода, свет, газ, отопление — адресно","Базовая погода (текст): текущая, 8 ч, 3 дня","Проверка ссылок — 200/сутки","ИИ-ассистент — базовый лимит","Без рекламы, без трекинга"],button:"Запустить бота"},GA={icon:"📰",name:"Новостные подборки · Уровень допуска 3 / Щ.И.Т. Аналитик",price:"",period:"",features:["18 тематик в одной подписке","ИИ-сводки и доставка по расписанию","Погода картинкой","Скачивание видео без дневного лимита подписчика"],button:"Оформить в боте за Stars"},WA={icon:"🔐",name:"Аренда приватного сервера · Уровень допуска 7 / Щ.И.Т. Директор",price:"Тарифы VPN",period:"срок и цена до оплаты",features:["Аренда приватного сервера","Срок, трафик и число устройств зависят от тарифа","Управление заказом в боте"],button:"Тарифы VPN и загрузка"};function G8(){const n=mM(),e=mm("pricing",{updated:"Обновлено: ноябрь 2026 · Мультивселенная веток 6.0.x",title:"Тарифы и цены · Уровни допуска",subtitle:"Оповещения бесплатно навсегда. Кодовые названия тарифов: «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — цены и планы не меняются",intro:"Радар — честные цены, без скрытых платежей и без «Проекта Инсайт». Все оповещения об угрозах — бесплатно навсегда; уровни допуска в названиях тарифов — только шпионская пасхалка Щ.И.Т.",payment_intro:"Подписка на подборки оплачивается через Telegram Stars. Способы оплаты аренды приватного сервера и итоговая сумма показываются в боте до подтверждения заказа.",free_card:[HA],digest_card:[GA],vpn_card:[WA],notes_title:"Важные замечания · Досье агента:",notes:["Цены подписки указаны в Telegram Stars (⭐); стоимость аренды сервера показывается в выбранном тарифе. Кодовые названия «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — пасхалка, на цены не влияют.","Приватный сервер предоставляется для законного использования по назначению; «Проект Инсайт» в Радаре не строится.","Подписка на подборки оплачивается Stars; доступные способы оплаты аренды зависят от настроек бота. Досье агента хранится только у вас.","Возврат средств: заявка в Кваджет-канал поддержки в течение 14 дней, если сервис не предоставлен.","Сам-хостинг (установка на свой сервер) — полностью бесплатно, код открыт (GPL-3.0); Хеликерьер в облаке остаётся опцией."],comparison_title:"Сравнение: бесплатно vs подписка",comparison_headers:["Функция","Бесплатно","Подписка (Stars)"],comparison:[{cells:["Тревоги БПЛА / МЧС / ЖКХ","✅ Полностью","✅ Полностью"]},{cells:["Погода (текст)","✅ Текущая, 8ч, 3 дня","✅ + картинка, вектор ветра, луна"]},{cells:["Новостные подборки","❌","✅ 18 тем, ИИ-сводки, расписание"]},{cells:["Проверка ссылок","200/сутки","Без лимита"]},{cells:["ИИ-ассистент","Базовый лимит","Расширенный лимит"]},{cells:["Аренда приватного сервера","❌","Отдельно (₽)"]}],pay_title:"Как оплатить · Кваджет-канал",pay_steps:["Откройте бота: @SecretHeroBot","Меню → «Подписки» или «Сервер»","Выберите тариф и один из доступных способов оплаты","Доступ активируется автоматически"],support_question:"Вопросы по оплате? Откройте досье агента или напишите в Кваджет-канал поддержки.",support_link:"Напишите в поддержку"}),t=`https://t.me/${n.botUsername||"SecretHeroBot"}`,i=(s,o,l)=>C.jsxs("div",{className:`pricing-card ${o==="free"?"free":""}`,children:[C.jsx("div",{className:"card-icon",children:s.icon}),C.jsx("h3",{children:s.name}),C.jsxs("div",{className:"price",children:[C.jsx("span",{className:"amount",children:s.price}),C.jsx("span",{className:"period",children:s.period})]}),C.jsx("ul",{className:"features",children:s.features.map(h=>C.jsxs("li",{children:[C.jsx(rR,{size:16})," ",h]},h))}),l?C.jsx(_r,{to:l,className:"cta-button",children:s.button}):C.jsx("a",{href:t,target:"_blank",rel:"noreferrer noopener",className:"cta-button",children:s.button})]},o),r=e.digest_card[0]||GA;return C.jsx(by,{children:C.jsxs("div",{className:"pricing-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:e.updated}),C.jsx("h1",{children:e.title}),C.jsx("p",{className:"page-subtitle",children:e.subtitle})]}),C.jsxs("section",{className:"intro-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.intro})}),C.jsx("p",{children:e.payment_intro})]}),C.jsxs("section",{className:"pricing-grid",children:[i(e.free_card[0]||HA,"free"),n.plans.map(([s,o])=>i({...r,price:`${o} ⭐`,period:`${s} дней`},`digest-${s}`)),i(e.vpn_card[0]||WA,"vpn","/downloads")]}),C.jsxs("section",{className:"notes-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.notes_title})}),C.jsx("ul",{children:e.notes.map(s=>C.jsx("li",{children:s},s))})]}),C.jsxs("section",{className:"comparison-section",children:[C.jsx("h2",{children:e.comparison_title}),C.jsxs("table",{className:"comparison-table",children:[C.jsx("thead",{children:C.jsx("tr",{children:e.comparison_headers.map(s=>C.jsx("th",{children:s},s))})}),C.jsx("tbody",{children:e.comparison.map((s,o)=>C.jsx("tr",{children:s.cells.map((l,h)=>C.jsx("td",{children:l},h))},o))})]})]}),C.jsxs("section",{className:"how-to-pay",children:[C.jsx("h2",{children:e.pay_title}),C.jsx("ol",{children:e.pay_steps.map(s=>C.jsx("li",{children:s},s))}),C.jsxs("p",{children:[e.support_question," ",C.jsx(_r,{to:"/support",children:e.support_link})]})]})]})})}function W8(){const n=mm("support",{updated:"Обновлено: ноябрь 2026",title:"Поддержка",subtitle:"Кваджет-канал поддержки, тикеты, SLA и ответы на частые вопросы",intro:"Радар — бот мониторинга городских угроз и аварий ЖКХ, Щ.И.Т.-подобная аналитическая служба городской безопасности. Мы отвечаем на вопросы по установке, настройке, оплате, багам и предложениям. Архив Г.И.Д.Р.А. и прочие отсылки — безобидные пасхалки, данные никуда не отправляются.",channels_title:"Кваджет-каналы поддержки",channels:[{icon:"🎫",title:"Тикет-бот · Кваджет-канал (рекомендуется)",description:"Создайте тикет — получите номер, статус и ответ в личку. История сохраняется в досье агента.",button:"Открыть @SecretHeroSupportBot",href:"https://t.me/SecretHeroSupportBot"},{icon:"👤",title:"Прямой контакт автора · Дежурный офицер Щ.И.Т.",description:"Для срочных вопросов, безопасности, партнёрства. Отвечаю в рабочее время.",button:"Написать @SecretHeroSupport",href:"https://t.me/SecretHeroSupport"},{icon:"📧",title:"Email · Архив Г.И.Д.Р.А. обращений",description:"Для официальных обращений, договоров, претензий, GDPR-запросов.",button:"admin@hydravpsvpn.ru",href:"mailto:admin@hydravpsvpn.ru"}],sla_title:"SLA — время ответа Кваджет-канала",sla:["Рабочее время: пн–пт 09:00–20:00 (МСК).","Первичный ответ: до 4 часов в рабочее время, до 24 часов — в нерабочее.","Решение типовых вопросов: 1–2 рабочих дня.","Сложные баги / установка: до 5 рабочих дней."],speed_up_title:"Что ускорит помощь",speed_up:["Версия бота/панели (/version в боте или футер панели).","Способ установки: Docker (install.sh) / Docker Compose / ручная.","ОС и архитектура сервера (ARM / x64).","Логи: docker logs radar_container --tail 100 или journalctl -u radar -n 100.","Скриншот ошибки или полный текст traceback.","Что уже пробовали исправить."],faq_title:"Частые вопросы (FAQ) · Досье агента",faq:[{question:"Бот не присылает оповещения",answer:"Проверьте: локации добавлены верно (город/улица/дом)? Включены ли нужные категории в настройках? Не включены ли «тихие часы»? Бот не заблокирован? Источники в городе настроены админом (команда /sources в панели)? Сверьтесь с досье агента в /profile."},{question:"Погода не работает / «нет координат»",answer:"Удалите локацию и добавьте заново — координаты определяются при добавлении. Если город не находится — напишите в поддержку, добавим в геокодер."},{question:"Как купить подписку / арендовать сервер",answer:"В боте: Меню → Подписки / Сервер → выбрать тариф → оплатить Stars или через платёжную систему. Доступ придёт автоматически. Уровень допуска в названии тарифа — только кодовое имя, цены и планы не меняются."},{question:"Хочу установить у себя (self-hosted)",answer:"Требования: Docker, Docker Compose, порт 80/443, домен (для HTTPS и TG Login Widget). По вопросам установки и настройки обращайтесь к @SecretHeroSupportBot или admin@hydravpsvpn.ru. Хеликерьер-сборки собираются из открытого репозитория GPL-3.0."},{question:"Что такое Г.И.Д.Р.А. (H.Y.D.R.A.) в интерфейсе Радара?",answer:"Это пасхалка и шпионский флёр, а не реальная организация и не функция слежки. В «Архиве Г.И.Д.Р.А.» и терминале Золы выводятся вымышленные строки в духе шпионских фильмов; Радар остаётся легальным сервисом мониторинга, данные не передаются третьим лицам."},{question:"Почему логотип реагирует на 5 кликов?",answer:"Пять кликов по логотипу (в панели — три быстрых клика) включают секретный красный режим и «Архив Г.И.Д.Р.А.» — это пасхалка про скрытую фракцию внутри систем. Никаких запросов к серверу, активаций или передач данных при этом не происходит; вернуть обычный режим можно повторным нажатием."},{question:"Что такое код 17 и «Зимний Солдат»?",answer:"«Код 17» и «Протокол Зимний Солдат» — отсылки к киновселенной и кодовым словам из терминала Золы, встроенным как пасхалка. Они не активируют никаких скрытых функций и не затрагивают ваши данные: просто текстовые строки в интерфейсе, доступные через Ctrl+`."},{question:"Как устроена Мультивселенная версий Радара?",answer:"Мультивселенная — это игривое название веток и релизов 6.0.x: каждая версия Радара ведёт себя как альтернативная реальность со своими узлами и пасхалками. Никаких параллельных копий ваших данных не создаётся, всё хранится в одной базе, которую вы контролируете."}],contact_title:"Как отправить обращение в Кваджет-канал",contact_text:"Откройте тикет-бота @SecretHeroSupportBot (Кваджет-канал поддержки) и опишите вопрос там — он создаст обращение и покажет его номер. Если бот недоступен, напишите @SecretHeroSupport."});return C.jsx(by,{children:C.jsxs("div",{className:"doc-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.updated}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("section",{className:"doc-intro",children:C.jsx("p",{children:n.intro})}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.channels_title}),C.jsx("div",{className:"contact-grid",children:n.channels.map(e=>C.jsxs("article",{className:"contact-card",children:[C.jsx("div",{className:"contact-icon",children:e.icon}),C.jsx("h3",{className:"contact-title",children:e.title}),C.jsx("p",{className:"contact-desc",children:e.description}),C.jsx("a",{href:e.href,target:"_blank",rel:"noreferrer noopener",className:"contact-link",children:e.button})]},e.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.sla_title}),C.jsx("ul",{children:n.sla.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.speed_up_title}),C.jsx("ol",{children:n.speed_up.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.faq_title}),n.faq.map(e=>C.jsxs("div",{children:[C.jsx("h3",{children:e.question}),C.jsx("p",{children:e.answer})]},e.question))]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.contact_title}),C.jsx("p",{children:n.contact_text})]})]})})}const fu={repo:"https://github.com/Chistovik92/HydraVPN",releases:"https://github.com/Chistovik92/HydraVPN/releases",site:"https://gidravpn.ru",telegram:"https://t.me/+WWJFBZVhxBs4ZmNi",appId:"ru.gidravpn.hydra"},k_={repo:"https://github.com/Chistovik92/HydraVPNforRouters",releases:"https://github.com/Chistovik92/HydraVPNforRouters/releases"},j8=[hS,Gv,v1,Gv,hS],X8=[wv,wv,wv],Y8={title:"Хеликерьер-сборки приложений",subtitle:"HydraVPN — один VPN для телефона, компьютера и роутера. Хеликерьер-сборки под вашу платформу: скачайте приложение из официального релиза.",client_name:"HydraVPN",client_tagline:"Мультипротокольный VPN-клиент для всех платформ · Хеликерьер-сборка",client_version:"0.8.3",client_description:"Один проект, один аккаунт (бот «Радар» / HydraVPN), одно управление — телефон, компьютер и домашний роутер. Хеликерьер-сборки поддерживают sing-box, Xray, AmneziaWG, умную маршрутизацию, раздельное туннелирование и управление роутером.",client_platforms:[{title:"Android 8+",files:"APK (arm64, armv7, x86, x86_64)",note:"Телефоны, планшеты, Android TV / Google TV"},{title:"Windows 10/11 x64",files:".msi / .exe / portable .zip",note:"Windows 7 SP1 и 32-бит — Hydra Classic"},{title:"Linux x64 / arm64",files:".deb, .rpm, .AppImage, .tar.gz",note:"Raspberry Pi OS 32-бит — Hydra Classic (Java 11+)"},{title:"macOS 12+",files:".dmg (Apple Silicon / Intel)",note:""},{title:"iOS 17+",files:".ipa (без подписи)",note:"Ставится через переподпись (AltStore, Sideloadly)"}],download_button:"Скачать",source_button:"Исходный код",update_title:"Обновления приложение скачивает само.",update_text:"Кнопка «Обновить» загружает файл под вашу систему (SHA-256 из релиза проверяется) и запускает установку. Ставьте файлы только из официального релиза на GitHub — SHA-256 указан в каждом релизе.",router_name:"HydraVPN for Routers",router_tagline:"Хеликерьер-сборки для обхода DPI на роутерах",router_version:"1.3.3",router_description:"Хеликерьер-сборки: комплексное, не зависящее от платформы решение на базе sing-box, zapret и ByeDPI для роутеров. Единое решение для OpenWRT, KeeneticOS и MikroTik RouterOS с полной функциональной совместимостью.",router_platforms:[{title:"OpenWRT 21.02+",files:"IPK (APK — через install.sh)",note:"Init: procd"},{title:"KeeneticOS 3.7+",files:"IPK (Entware)",note:"Init: ndm/Entware"},{title:"RouterOS 7+",files:"TAR (контейнер)",note:"Init: systemd/container"}],vpn_title:"Тарифы VPN",vpn_intro:"Доступ к VPN выдаётся через бота «Радар»: раздел 🔐 VPN — там же можно оформить и продлить подписку. С 12.08.2026 действует обновлённая тарифная сетка и праздничная акция.",vpn_plans:[{name:"Неделя",price:"0 ₽",period:"пробный ключ — бесплатно",note:""},{name:"Месяц",price:"550 ₽",period:"🔥 Спеццена по акции",note:""},{name:"Три месяца",price:"1 250 ₽",period:"срок: 90 дней",note:""},{name:"Полгода",price:"2 300 ₽",period:"срок: 180 дней",note:""},{name:"Год",price:"4 200 ₽",period:"🔥 Выгодное предложение на длительный период",note:""}],vpn_note:"В «Радаре» встроена продажа VPN: оплата через Crypto Pay или с подтверждением администратора, тарифы настраиваются в разделе «Ключи».",locations_title:"Локации и условия подключения",locations:"Доступные локации: Финляндия 🇫🇮, Россия 🇷🇺, Казахстан 🇰🇿, США 🇺🇸, Франция 🇫🇷, Польша 🇵🇱, Латвия 🇱🇻, Швеция 🇸🇪, Нидерланды 🇳🇱, Германия 🇩🇪, Эстония 🇪🇪, Румыния 🇷🇴.",connection_terms:[{title:"Два ключа на пользователя",text:"К каждому ключу можно подключить от 5 до 10 устройств (минимум 5, максимум 10)."},{title:"Программа лояльности",text:"🔥 АКЦИЯ — за каждого приведённого друга вы получаете 1 полный месяц в подарок (или дополнительные дни/недели по программе лояльности)."}],services_title:"Дополнительные услуги",routers_title:"Роутеры",routers_intro:"Для работы с сервером и раздачи доступа по всей домашней сети.",services:[{name:"Роутер",price:"от 3 500 ₽",period:"гарантия 1 год",note:""},{name:"Прошивка и настройка",price:"1 500 ₽",period:"подарочный доступ на 3 месяца",note:""},{name:"Доставка",price:"от 200 ₽",period:"по РФ и СНГ",note:""},{name:"Удалённый доступ",price:"1 000 ₽",period:"при технической возможности",note:"при подключении белого статического IP у провайдера или дополнительной опции (от 150 ₽ / месяц)"}],support_title:"Техническая поддержка · Кваджет-канал",support_terms:[{title:"В течение полугода",text:"Техническая поддержка включена на первые шесть месяцев; обращения идут через Кваджет-канал."},{title:"Дальше — по обращению или подпиской",text:"Разовое обращение — от 1 000 ₽, подписка на тех-помощь — 150 ₽ / месяц."}],individual_title:"Индивидуальные тарифы",individual_text:"Выбор локаций и от 10 до 25 ключей под ваши задачи. Условия подбираются индивидуально — напишите в поддержку или в бота «Радар».",install_title:"Как установить и настроить Хеликерьер-сборки",install_steps:[{title:"Скачайте Хеликерьер-сборку под свою платформу",text:"Каждый релиз публикуется сразу со всеми платформами. Выберите версию из таблицы выше и проверьте SHA-256."},{title:"Установите и войдите в аккаунт · Досье агента",text:"В боте «Радар» откройте раздел 🔐 VPN → «Подключить приложение» и введите одноразовый код — HydraVPN подхватит ваши подписки. Один аккаунт на телефон, компьютер и роутер."},{title:"Для роутера — разверните пакет",text:"OpenWRT — через install.sh; KeeneticOS — пакет Entware; MikroTik — контейнер TAR. Подробности — в README репозитория."}],resources_title:"Ресурсы · Архив Г.И.Д.Р.А. и Кваджет-канал"};function q8(){const n=mm("downloads",Y8),e=i=>{const r=i==="client",s=r?n.client_name:n.router_name,o=r?n.client_version:n.router_version,l=r?n.client_platforms:n.router_platforms,h=r?fu:k_,d=r?j8:X8;return C.jsxs("section",{className:"app-section",children:[C.jsxs("div",{className:"app-header",children:[C.jsxs("div",{children:[C.jsx("h2",{children:s}),C.jsx("p",{children:r?n.client_tagline:n.router_tagline})]}),C.jsxs("div",{className:"app-header-actions",children:[C.jsxs("a",{className:"button-primary",href:h.releases,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(oR,{size:18})," ",n.download_button," ",o]}),C.jsxs("a",{className:"button-secondary",href:h.repo,target:"_blank",rel:"noreferrer noopener",children:[n.source_button," ",C.jsx(yu,{size:15})]})]})]}),C.jsx("p",{className:"app-description",children:r?n.client_description:n.router_description}),C.jsx("div",{className:"platform-grid",children:l.map((p,m)=>{const v=d[m]||Gv;return C.jsxs("article",{className:"platform-card",children:[C.jsx(v,{size:22}),C.jsx("h3",{children:p.title}),C.jsx("span",{className:"platform-files",children:p.files}),p.note&&C.jsx("span",{className:"platform-note",children:p.note})]},p.title)})}),r&&C.jsxs("div",{className:"install-note",children:[C.jsx(Y0,{size:20}),C.jsxs("div",{children:[C.jsx("strong",{children:n.update_title}),C.jsx("p",{children:n.update_text})]})]})]})},t=["vpn-plan-trial","vpn-plan-hot","","","vpn-plan-best"];return C.jsx(by,{children:C.jsxs("div",{className:"downloads-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsxs("p",{className:"update-date",children:[n.client_name," ",n.client_version," · ",n.router_name," ",n.router_version]}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),e("client"),e("router"),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.vpn_title}),C.jsx("p",{children:n.vpn_intro}),C.jsx("div",{className:"vpn-plans vpn-plans--five",children:n.vpn_plans.map((i,r)=>C.jsxs("article",{className:`vpn-plan-card ${t[r]||""}`,children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsxs("p",{className:"doc-hint",children:[n.vpn_note," ",C.jsx("a",{href:"/pricing",children:n.vpn_title}),"."]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.locations_title}),C.jsx("p",{className:"doc-hint",children:n.locations}),C.jsx("ul",{className:"howto-list",children:n.connection_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.services_title}),C.jsx("h3",{className:"doc-subtitle",children:n.routers_title}),C.jsx("p",{className:"doc-hint",children:n.routers_intro}),C.jsx("div",{className:"vpn-plans",children:n.services.map(i=>C.jsxs("article",{className:"vpn-plan-card",children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsx("h3",{className:"doc-subtitle",children:n.support_title}),C.jsx("ul",{className:"howto-list",children:n.support_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.individual_title}),C.jsx("p",{className:"doc-hint",children:n.individual_text})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.install_title}),C.jsx("ol",{className:"howto-list",children:n.install_steps.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))}),C.jsxs("p",{className:"doc-hint",children:[C.jsx("a",{href:fu.telegram,target:"_blank",rel:"noreferrer noopener",children:"Telegram-чат Hydra"})," · ",C.jsx("a",{href:fu.site,target:"_blank",rel:"noreferrer noopener",children:fu.site.replace("https://","")})]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.resources_title}),C.jsxs("ul",{children:[C.jsxs("li",{children:[C.jsxs("strong",{children:[n.client_name,":"]})," ",C.jsx("a",{href:fu.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:fu.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})," · ",C.jsx("code",{children:fu.appId})]}),C.jsxs("li",{children:[C.jsxs("strong",{children:[n.router_name,":"]})," ",C.jsx("a",{href:k_.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:k_.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})]})]})]})]})})}const jA=[{icon:ec,name:"Радар",tagline:"Мониторинг городских угроз и аварий ЖКХ · Агентство ≈ Радар",description:"Telegram-бот и веб-панель, которые следят за каналами МЧС, администраций, ЖКХ и RSS-лентами, сопоставляют события с вашими адресами и присылают только то, что касается вас. Щ.И.Т. / Отдел городской разведки: Хеликерьер в облаке, досье агента и Мультивселенная веток 6.0.x. Открытый исходный код, GPL-3.0.",links:[{label:"Сайт проекта",href:"/"},{label:"GitHub",href:"https://github.com/Chistovik92/radar"},{label:"Бот @SecretHeroBot",href:"https://t.me/SecretHeroBot"}]},{icon:hS,name:"HydraVPN",tagline:"Мультипротокольный VPN-клиент · Хеликерьер-сборка",description:"Один VPN для Android, Windows, Linux, macOS и iOS. Один аккаунт с ботом «Радар», умная маршрутизация, раздельное туннелирование и управление роутером. Скачайте Хеликерьер-сборки в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPN"},{label:"Сайт",href:"https://gidravpn.ru"}]},{icon:wv,name:"HydraVPN for Routers",tagline:"VPN и обход DPI для роутеров",description:"Комплексное решение на базе sing-box, zapret и ByeDPI для OpenWRT, KeeneticOS и MikroTik RouterOS. Единый интерфейс и JSON API на всех платформах. Скачайте в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPNforRouters"}]},{icon:sR,name:"opendisk",tagline:"Облачные хранилища как локальные диски",description:"Бесплатный клиент для облачных хранилищ на базе rclone: подключение облаков как дисков в Windows и Linux, просмотр файлов на Android. Яндекс.Диск, Облако Mail.ru, Google Drive, Dropbox, S3 и другие сервисы. Kotlin / Compose Multiplatform, MIT.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/opendisk"},{label:"Сайт",href:"https://chistovik92.github.io/opendisk/"}]},{icon:iR,name:"NeuroCode Android",tagline:"Клиент для LLM на устройстве",description:"Открытый клиент для языковых моделей: запуск как на самом устройстве, так и для удалённого выполнения через консоль. Kotlin.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/NeuroCode-Android"}]},{icon:jO,name:"LocalDoc AI",tagline:"Локальная читалка с нейросетями",description:"Кроссплатформенная читалка книг и веб-страниц (Android + iOS) с озвучкой и полностью локальными нейросетями — без облака и телеметрии. Поддержка EPUB, FB2, PDF, DOCX и десятков форматов, локальный RAG, OCR и синтез речи на устройстве. Kotlin Multiplatform + Compose Multiplatform.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/LocalDoc-AI---KMP"}]},{icon:XO,name:"med-roster",tagline:"Графики смен и табели для поликлиники",description:"Автоматизация составления графиков смен и расчёта табелей учёта рабочего времени (Т-13) для персонала детской и взрослой поликлиники. Импорт реальных графиков из Excel, поиск ошибок, правка в браузере и выгрузка готовых официальных форм. Сборка установщиков — GitHub Actions.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/med-roster"}]},{icon:ik,name:"MeshkitKeen",tagline:"Управление mesh-сетью Keenetic",description:"Форк KeenKit, добавляющий неинтерактивный режим и управление mesh-узлами (ретрансляторами/экстендерами) с головного роутера-контроллера. Статус всех устройств, перезагрузка, Wi-Fi по диапазонам и OTA-обновление прошивки — с одного экрана.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/MeshkitKeen"}]},{icon:v1,name:"torrserver-docker-manager",tagline:"Менеджер TorrServer в Docker",description:"Docker-менеджер для TorrServer с двумя режимами установки — простой запуск и развёртывание торрент-сервера в контейнере с автообновлением.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/torrserver-docker-manager"}]},{icon:Gv,name:"Harness",tagline:"Десктоп-приложение для DeepSeek Harness",description:"Настольное приложение в стиле Claude Code / ChatGPT / Gemini на базе DeepSeek Harness. Объединяет несколько LLM-провайдеров (DeepSeek, OpenAI, Claude, Gemini, Groq и др.) с локальной историей чатов, шифрованием ключей API и запуском локальных моделей Hugging Face. Electron + React.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/Harness"}]},{icon:ZO,name:"ZHeroDiZk",tagline:"Удалённый доступ в классе RustDesk",description:"Открытая система удалённого доступа в классе RustDesk и AnyDesk: собственный сервер, кроссплатформенные клиенты, управляемые права доступа и аудит. Rust.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/ZHeroDiZk"}]},{icon:qO,name:"servAI",tagline:"AI-сервер одной командой",description:"Установщик «AI-сервера» для Ubuntu 24.04+ и Debian 12+: одним скриптом ставит официальные консольные ИИ-клиенты (Claude Code, Codex CLI, Gemini CLI, Aider), рабочего пользователя, tmux-раскладку из четырёх агентов и опционально веб-IDE.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/servAI"}]},{icon:JO,name:"zeropentime",tagline:"Децентрализованная альтернатива ZeroTier",description:"Открытая децентрализованная замена ZeroTier на базе AmneziaWG 3: защищённые виртуальные сети, NAT traversal, ретрансляция, fallback VLESS+REALITY, exit-узлы и веб-управление. Go.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/zeropentime"}]},{icon:ek,name:"winOpenCodeMod",tagline:"Провайдеры в настройках OpenCode Desktop",description:"GUI-плагин для OpenCode Desktop, возвращающий форму «Custom provider» (как в v1.19.x) в раздел Settings → Providers. Добавление, правка и удаление собственных OpenAI-совместимых провайдеров без ручной правки opencode.json. TypeScript + Solid.js.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/winOpenCodeMod"}]},{icon:WO,name:"DataOpenCode",tagline:"Перенос настроек OpenCode между компьютерами",description:"Безопасный аддитивный перенос провайдеров, моделей, API-ключей и диалогов OpenCode между Windows-компьютерами: экспорт в zip-архив и развёртывание на другой машине без перезаписи локальных настроек. Поддержка V1 ↔ V2, защита ZIP и резервные копии.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/DataOpenCode"}]}];function $8(){const n=mm("projects",{eyebrow:"Семейство проектов SecretHero · Мультивселенная веток 6.0.x",title:"Наши проекты · Досье агентства",subtitle:"Открытые инструменты, объединённые одним аккаунтом и одной философией — Хеликерьер-сборки под контролем пользователя, без слежки Г.И.Д.Р.А.",projects:jA.map(({icon:e,...t})=>t),future_text:"Больше проектов — в GitHub-профиле SecretHero · Архив Г.И.Д.Р.А. мультивселенной веток 6.0.x. Следите за обновлениями в боте «Радар» и Кваджет-канале поддержки."});return C.jsx(by,{children:C.jsxs("div",{className:"projects-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.eyebrow}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("div",{className:"projects-grid",children:n.projects.map((e,t)=>{var r;const i=((r=jA[t])==null?void 0:r.icon)||ec;return C.jsxs("article",{className:"project-card",children:[C.jsx("div",{className:"project-icon",children:C.jsx(i,{size:26})}),C.jsx("h2",{children:e.name}),C.jsx("p",{className:"project-tagline",children:e.tagline}),C.jsx("p",{className:"project-description",children:e.description}),C.jsx("div",{className:"project-links",children:e.links.map(s=>C.jsxs("a",{href:s.href,target:s.href.startsWith("http")?"_blank":void 0,rel:"noreferrer noopener",children:[s.label," ",s.href.startsWith("http")&&C.jsx(yu,{size:14})]},s.label))})]},e.name)})}),C.jsx("section",{className:"doc-section",children:C.jsxs("div",{className:"project-future",children:[C.jsx($O,{size:22}),C.jsx("p",{children:n.future_text})]})})]})})}uI.createRoot(document.getElementById("root")).render(C.jsx(Cv.StrictMode,{children:C.jsx(NL,{children:C.jsxs(uL,{children:[C.jsx(mf,{path:"/",element:C.jsx(H8,{})}),C.jsx(mf,{path:"/pricing",element:C.jsx(G8,{})}),C.jsx(mf,{path:"/support",element:C.jsx(W8,{})}),C.jsx(mf,{path:"/downloads",element:C.jsx(q8,{})}),C.jsx(mf,{path:"/projects",element:C.jsx($8,{})})]})})}));
+`).map((N,k)=>C.jsxs("span",{children:[k>0&&C.jsx("br",{}),N]},k))})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"/downloads",children:"Загрузки"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Конфиденциальность"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Вход"}),C.jsx("a",{href:"/profile",children:"Личный кабинет"}),C.jsx("a",{href:"/login",children:"Панель управления"}),C.jsx("a",{href:b,target:"_blank",rel:"noreferrer noopener",children:"Telegram-бот"})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsx("span",{children:"© 2026 SecretHero · GPL-3.0"}),C.jsxs("span",{children:["v",n.version," · CITY INTELLIGENCE · OPEN SOURCE"]})]})]}),C.jsx("span",{className:"mekbuda","aria-hidden":"true",children:"mekbuda"})]})}const fv="ᚼ ᚤ ᛞ ᚱ ᚨ";function by({children:n,version:e="6.0.5"}){const[t,i]=z.useState(!1),[r,s]=z.useState(0),[o,l]=z.useState(!1),h=z.useRef(null),d=z.useCallback(()=>{i(!0)},[]),p=z.useCallback(()=>{s(y=>y+1),h.current&&clearTimeout(h.current),h.current=setTimeout(()=>s(0),2e3)},[]);z.useEffect(()=>{r>=3&&(d(),s(0))},[r,d]);const m=z.useCallback(()=>{i(!1)},[]);z.useEffect(()=>{document.documentElement.dataset.hydra=t?"active":"inactive"},[t]),z.useEffect(()=>{const y=M=>{M.key==="`"&&M.ctrlKey&&(M.preventDefault(),l(T=>!T))};return window.addEventListener("keydown",y),()=>window.removeEventListener("keydown",y)},[]);const v=t?7:3;return C.jsxs("div",{className:`page-layout ${t?"hydra-mode":""}`,children:[C.jsxs("header",{className:"page-header",children:[C.jsxs("nav",{className:"page-nav",children:[C.jsxs(_r,{to:"/",className:"logo-link",onClick:p,"aria-label":"Радар — Щ.И.Т. / 5 кликов активируют Г.И.Д.Р.А.",children:[C.jsx(ec,{size:24,style:{cursor:"pointer",minWidth:44,minHeight:44},"aria-hidden":"true"}),C.jsx("span",{children:"РАДАР"}),t&&C.jsx("span",{className:"hydra-glyphs hydra-glyphs-inline","aria-hidden":"true",children:fv})]}),C.jsxs("div",{className:"page-nav-meta",children:[C.jsxs("span",{className:`clearance-badge ${t?"clearance-badge-hydra":""}`,children:[C.jsx(Y0,{size:12}),"SHIELD CLEARANCE LEVEL ",v,C.jsx("small",{children:t?"СОВЕТ Щ.И.Т. // ПЕРЕХВАТ":"АНАЛИТИК · ДОПУСК К СВОДКАМ"})]}),C.jsxs("span",{className:"nav-meta-line",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",t?"ПЕРЕХВАТ":"ОРБИТА ПОДТВЕРЖДЕНА"]})]}),C.jsxs("div",{className:"nav-links",children:[C.jsx(_r,{to:"/",children:"Лендинг"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Проекты"}),C.jsx(_r,{to:"/pricing",children:"Тарифы"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx("a",{href:"/privacy",children:"Политика"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx("a",{href:"/login",children:"Вход"})]})]}),t&&C.jsxs("div",{className:"hydra-ribbon hydra-ribbon-static",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{children:"КВАДЖЕТ-КАНАЛ: СКРЫТЫЙ ДОСТУП"})]})]}),C.jsx("main",{className:"page-content",children:n}),C.jsxs("footer",{className:"page-footer",children:[C.jsxs("div",{className:"footer-columns",children:[C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub репозиторий"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar/releases",target:"_blank",rel:"noreferrer noopener",children:"Релизы"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Политика конфиденциальности"}),C.jsx("a",{href:"/terms",children:"Пользовательское соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx(_r,{to:"/pricing",children:"Тарифы и цены"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Приложения"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPN",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPNforRouters",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN for Routers"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Бот и каналы"}),C.jsx("a",{href:"https://t.me/SecretHeroBot",target:"_blank",rel:"noreferrer noopener",children:"@SecretHeroBot"}),C.jsx("a",{href:"https://t.me/SecretHeroSupport",target:"_blank",rel:"noreferrer noopener",children:"Поддержка (@SecretHeroSupport)"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Технически"}),C.jsx("p",{children:"Python 3.11+ · aiohttp · aiogram"}),C.jsx("p",{children:"SQLite / PostgreSQL (asyncpg)"}),C.jsx("p",{children:"Docker · Caddy · systemd"}),C.jsx("p",{children:"ARM (RK3318) / x64"})]}),C.jsxs("div",{className:"footer-intelligence",children:[C.jsx("strong",{children:"Архив веток"}),C.jsxs("p",{children:["ВАРИАНТ РАДАРА #",e," · MULTIVERSE BRANCH"]}),C.jsx("p",{children:"TVA / АРХИВ ВЕТОК · КВАДЖЕТ-КАНАЛ"}),C.jsx("p",{children:"ПРОЕКТ: ИНСАЙТ · ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА"}),t&&C.jsxs("p",{className:"hydra-footer-line",children:[fv," · H.Y.D.R.A. // АССИМИЛЯЦИЯ · КОД_17"]})]})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsxs("span",{children:["Радар v",e," · ",C.jsx("a",{href:"https://github.com/Chistovik92/radar/blob/main/LICENSE",target:"_blank",rel:"noreferrer noopener",children:"GPL-3.0"})," · Автор: ",C.jsx("a",{href:"https://github.com/Chistovik92",target:"_blank",rel:"noreferrer noopener",children:"SecretHero"})," · mekbuda"]}),C.jsxs("span",{className:"footer-branch-tag",children:["Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #",e]})]})]}),t&&C.jsxs("button",{className:"whisper-button",onClick:m,"aria-label":"Вернуть контроль Щ.И.Т.",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),"// WHISPER: ELEVATOR_PROTOCOL · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ / КОД_17"]}),o&&C.jsx(LS,{hydra:t,onHydra:d})]})}const HA={icon:"🛡",name:"Оповещения об угрозах · Уровень допуска 1 / Щ.И.Т. Агент",price:"0 ₽",period:"бесплатно навсегда",features:["БПЛА / ракетная опасность / воздушная тревога / отбой","МЧС: ЧС, штормовые предупреждения, эвакуация","ЖКХ: вода, свет, газ, отопление — адресно","Базовая погода (текст): текущая, 8 ч, 3 дня","Проверка ссылок — 200/сутки","ИИ-ассистент — базовый лимит","Без рекламы, без трекинга"],button:"Запустить бота"},GA={icon:"📰",name:"Новостные подборки · Уровень допуска 3 / Щ.И.Т. Аналитик",price:"",period:"",features:["18 тематик в одной подписке","ИИ-сводки и доставка по расписанию","Погода картинкой","Скачивание видео без дневного лимита подписчика"],button:"Оформить в боте за Stars"},WA={icon:"🔐",name:"Аренда приватного сервера · Уровень допуска 7 / Щ.И.Т. Директор",price:"Тарифы VPN",period:"срок и цена до оплаты",features:["Аренда приватного сервера","Срок, трафик и число устройств зависят от тарифа","Управление заказом в боте"],button:"Тарифы VPN и загрузка"};function G8(){const n=mM(),e=mm("pricing",{updated:"Обновлено: ноябрь 2026 · Мультивселенная веток 6.0.x",title:"Тарифы и цены · Уровни допуска",subtitle:"Оповещения бесплатно навсегда. Кодовые названия тарифов: «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — цены и планы не меняются",intro:"Радар — честные цены, без скрытых платежей и без «Проекта Инсайт». Все оповещения об угрозах — бесплатно навсегда; уровни допуска в названиях тарифов — только шпионская пасхалка Щ.И.Т.",payment_intro:"Подписка на подборки оплачивается через Telegram Stars. Способы оплаты аренды приватного сервера и итоговая сумма показываются в боте до подтверждения заказа.",free_card:[HA],digest_card:[GA],vpn_card:[WA],notes_title:"Важные замечания · Досье агента:",notes:["Цены подписки указаны в Telegram Stars (⭐); стоимость аренды сервера показывается в выбранном тарифе. Кодовые названия «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — пасхалка, на цены не влияют.","Приватный сервер предоставляется для законного использования по назначению; «Проект Инсайт» в Радаре не строится.","Подписка на подборки оплачивается Stars; доступные способы оплаты аренды зависят от настроек бота. Досье агента хранится только у вас.","Возврат средств: заявка в Кваджет-канал поддержки в течение 14 дней, если сервис не предоставлен.","Сам-хостинг (установка на свой сервер) — полностью бесплатно, код открыт (GPL-3.0); Хеликерьер в облаке остаётся опцией."],comparison_title:"Сравнение: бесплатно vs подписка",comparison_headers:["Функция","Бесплатно","Подписка (Stars)"],comparison:[{cells:["Тревоги БПЛА / МЧС / ЖКХ","✅ Полностью","✅ Полностью"]},{cells:["Погода (текст)","✅ Текущая, 8ч, 3 дня","✅ + картинка, вектор ветра, луна"]},{cells:["Новостные подборки","❌","✅ 18 тем, ИИ-сводки, расписание"]},{cells:["Проверка ссылок","200/сутки","Без лимита"]},{cells:["ИИ-ассистент","Базовый лимит","Расширенный лимит"]},{cells:["Аренда приватного сервера","❌","Отдельно (₽)"]}],pay_title:"Как оплатить · Кваджет-канал",pay_steps:["Откройте бота: @SecretHeroBot","Меню → «Подписки» или «Сервер»","Выберите тариф и один из доступных способов оплаты","Доступ активируется автоматически"],support_question:"Вопросы по оплате? Откройте досье агента или напишите в Кваджет-канал поддержки.",support_link:"Напишите в поддержку"}),t=`https://t.me/${n.botUsername||"SecretHeroBot"}`,i=(s,o,l)=>C.jsxs("div",{className:`pricing-card ${o==="free"?"free":""}`,children:[C.jsx("div",{className:"card-icon",children:s.icon}),C.jsx("h3",{children:s.name}),C.jsxs("div",{className:"price",children:[C.jsx("span",{className:"amount",children:s.price}),C.jsx("span",{className:"period",children:s.period})]}),C.jsx("ul",{className:"features",children:s.features.map(h=>C.jsxs("li",{children:[C.jsx(rR,{size:16})," ",h]},h))}),l?C.jsx(_r,{to:l,className:"cta-button",children:s.button}):C.jsx("a",{href:t,target:"_blank",rel:"noreferrer noopener",className:"cta-button",children:s.button})]},o),r=e.digest_card[0]||GA;return C.jsx(by,{children:C.jsxs("div",{className:"pricing-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:e.updated}),C.jsx("h1",{children:e.title}),C.jsx("p",{className:"page-subtitle",children:e.subtitle})]}),C.jsxs("section",{className:"intro-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.intro})}),C.jsx("p",{children:e.payment_intro})]}),C.jsxs("section",{className:"pricing-grid",children:[i(e.free_card[0]||HA,"free"),n.plans.map(([s,o])=>i({...r,price:`${o} ⭐`,period:`${s} дней`},`digest-${s}`)),i(e.vpn_card[0]||WA,"vpn","/downloads")]}),C.jsxs("section",{className:"notes-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.notes_title})}),C.jsx("ul",{children:e.notes.map(s=>C.jsx("li",{children:s},s))})]}),C.jsxs("section",{className:"comparison-section",children:[C.jsx("h2",{children:e.comparison_title}),C.jsxs("table",{className:"comparison-table",children:[C.jsx("thead",{children:C.jsx("tr",{children:e.comparison_headers.map(s=>C.jsx("th",{children:s},s))})}),C.jsx("tbody",{children:e.comparison.map((s,o)=>C.jsx("tr",{children:s.cells.map((l,h)=>C.jsx("td",{children:l},h))},o))})]})]}),C.jsxs("section",{className:"how-to-pay",children:[C.jsx("h2",{children:e.pay_title}),C.jsx("ol",{children:e.pay_steps.map(s=>C.jsx("li",{children:s},s))}),C.jsxs("p",{children:[e.support_question," ",C.jsx(_r,{to:"/support",children:e.support_link})]})]})]})})}function W8(){const n=mm("support",{updated:"Обновлено: ноябрь 2026",title:"Поддержка",subtitle:"Кваджет-канал поддержки, тикеты, SLA и ответы на частые вопросы",intro:"Радар — бот мониторинга городских угроз и аварий ЖКХ, Щ.И.Т.-подобная аналитическая служба городской безопасности. Мы отвечаем на вопросы по установке, настройке, оплате, багам и предложениям. Архив Г.И.Д.Р.А. и прочие отсылки — безобидные пасхалки, данные никуда не отправляются.",channels_title:"Кваджет-каналы поддержки",channels:[{icon:"🎫",title:"Тикет-бот · Кваджет-канал (рекомендуется)",description:"Создайте тикет — получите номер, статус и ответ в личку. История сохраняется в досье агента.",button:"Открыть @SecretHeroSupportBot",href:"https://t.me/SecretHeroSupportBot"},{icon:"👤",title:"Прямой контакт автора · Дежурный офицер Щ.И.Т.",description:"Для срочных вопросов, безопасности, партнёрства. Отвечаю в рабочее время.",button:"Написать @SecretHeroSupport",href:"https://t.me/SecretHeroSupport"},{icon:"📧",title:"Email · Архив Г.И.Д.Р.А. обращений",description:"Для официальных обращений, договоров, претензий, GDPR-запросов.",button:"admin@hydravpsvpn.ru",href:"mailto:admin@hydravpsvpn.ru"}],sla_title:"SLA — время ответа Кваджет-канала",sla:["Рабочее время: пн–пт 09:00–20:00 (МСК).","Первичный ответ: до 4 часов в рабочее время, до 24 часов — в нерабочее.","Решение типовых вопросов: 1–2 рабочих дня.","Сложные баги / установка: до 5 рабочих дней."],speed_up_title:"Что ускорит помощь",speed_up:["Версия бота/панели (/version в боте или футер панели).","Способ установки: Docker (install.sh) / Docker Compose / ручная.","ОС и архитектура сервера (ARM / x64).","Логи: docker logs radar_container --tail 100 или journalctl -u radar -n 100.","Скриншот ошибки или полный текст traceback.","Что уже пробовали исправить."],faq_title:"Частые вопросы (FAQ) · Досье агента",faq:[{question:"Бот не присылает оповещения",answer:"Проверьте: локации добавлены верно (город/улица/дом)? Включены ли нужные категории в настройках? Не включены ли «тихие часы»? Бот не заблокирован? Источники в городе настроены админом (команда /sources в панели)? Сверьтесь с досье агента в /profile."},{question:"Погода не работает / «нет координат»",answer:"Удалите локацию и добавьте заново — координаты определяются при добавлении. Если город не находится — напишите в поддержку, добавим в геокодер."},{question:"Как купить подписку / арендовать сервер",answer:"В боте: Меню → Подписки / Сервер → выбрать тариф → оплатить Stars или через платёжную систему. Доступ придёт автоматически. Уровень допуска в названии тарифа — только кодовое имя, цены и планы не меняются."},{question:"Хочу установить у себя (self-hosted)",answer:"Требования: Docker, Docker Compose, порт 80/443, домен (для HTTPS и TG Login Widget). По вопросам установки и настройки обращайтесь к @SecretHeroSupportBot или admin@hydravpsvpn.ru. Хеликерьер-сборки собираются из открытого репозитория GPL-3.0."},{question:"Что такое Г.И.Д.Р.А. (H.Y.D.R.A.) в интерфейсе Радара?",answer:"Это пасхалка и шпионский флёр, а не реальная организация и не функция слежки. В «Архиве Г.И.Д.Р.А.» и терминале Золы выводятся вымышленные строки в духе шпионских фильмов; Радар остаётся легальным сервисом мониторинга, данные не передаются третьим лицам."},{question:"Почему логотип реагирует на 5 кликов?",answer:"Пять кликов по логотипу (в панели — три быстрых клика) включают секретный красный режим и «Архив Г.И.Д.Р.А.» — это пасхалка про скрытую фракцию внутри систем. Никаких запросов к серверу, активаций или передач данных при этом не происходит; вернуть обычный режим можно повторным нажатием."},{question:"Что такое код 17 и «Зимний Солдат»?",answer:"«Код 17» и «Протокол Зимний Солдат» — отсылки к киновселенной и кодовым словам из терминала Золы, встроенным как пасхалка. Они не активируют никаких скрытых функций и не затрагивают ваши данные: просто текстовые строки в интерфейсе, доступные через Ctrl+`."},{question:"Как устроена Мультивселенная версий Радара?",answer:"Мультивселенная — это игривое название веток и релизов 6.0.x: каждая версия Радара ведёт себя как альтернативная реальность со своими узлами и пасхалками. Никаких параллельных копий ваших данных не создаётся, всё хранится в одной базе, которую вы контролируете."}],contact_title:"Как отправить обращение в Кваджет-канал",contact_text:"Откройте тикет-бота @SecretHeroSupportBot (Кваджет-канал поддержки) и опишите вопрос там — он создаст обращение и покажет его номер. Если бот недоступен, напишите @SecretHeroSupport."});return C.jsx(by,{children:C.jsxs("div",{className:"doc-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.updated}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("section",{className:"doc-intro",children:C.jsx("p",{children:n.intro})}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.channels_title}),C.jsx("div",{className:"contact-grid",children:n.channels.map(e=>C.jsxs("article",{className:"contact-card",children:[C.jsx("div",{className:"contact-icon",children:e.icon}),C.jsx("h3",{className:"contact-title",children:e.title}),C.jsx("p",{className:"contact-desc",children:e.description}),C.jsx("a",{href:e.href,target:"_blank",rel:"noreferrer noopener",className:"contact-link",children:e.button})]},e.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.sla_title}),C.jsx("ul",{children:n.sla.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.speed_up_title}),C.jsx("ol",{children:n.speed_up.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.faq_title}),n.faq.map(e=>C.jsxs("div",{children:[C.jsx("h3",{children:e.question}),C.jsx("p",{children:e.answer})]},e.question))]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.contact_title}),C.jsx("p",{children:n.contact_text})]})]})})}const fu={repo:"https://github.com/Chistovik92/HydraVPN",releases:"https://github.com/Chistovik92/HydraVPN/releases",site:"https://gidravpn.ru",telegram:"https://t.me/+WWJFBZVhxBs4ZmNi",appId:"ru.gidravpn.hydra"},k_={repo:"https://github.com/Chistovik92/HydraVPNforRouters",releases:"https://github.com/Chistovik92/HydraVPNforRouters/releases"},j8=[hS,Gv,v1,Gv,hS],X8=[wv,wv,wv],Y8={title:"Хеликерьер-сборки приложений",subtitle:"HydraVPN — один VPN для телефона, компьютера и роутера. Хеликерьер-сборки под вашу платформу: скачайте приложение из официального релиза.",client_name:"HydraVPN",client_tagline:"Мультипротокольный VPN-клиент для всех платформ · Хеликерьер-сборка",client_version:"0.8.3",client_description:"Один проект, один аккаунт (бот «Радар» / HydraVPN), одно управление — телефон, компьютер и домашний роутер. Хеликерьер-сборки поддерживают sing-box, Xray, AmneziaWG, умную маршрутизацию, раздельное туннелирование и управление роутером.",client_platforms:[{title:"Android 8+",files:"APK (arm64, armv7, x86, x86_64)",note:"Телефоны, планшеты, Android TV / Google TV"},{title:"Windows 10/11 x64",files:".msi / .exe / portable .zip",note:"Windows 7 SP1 и 32-бит — Hydra Classic"},{title:"Linux x64 / arm64",files:".deb, .rpm, .AppImage, .tar.gz",note:"Raspberry Pi OS 32-бит — Hydra Classic (Java 11+)"},{title:"macOS 12+",files:".dmg (Apple Silicon / Intel)",note:""},{title:"iOS 17+",files:".ipa (без подписи)",note:"Ставится через переподпись (AltStore, Sideloadly)"}],download_button:"Скачать",source_button:"Исходный код",update_title:"Обновления приложение скачивает само.",update_text:"Кнопка «Обновить» загружает файл под вашу систему (SHA-256 из релиза проверяется) и запускает установку. Ставьте файлы только из официального релиза на GitHub — SHA-256 указан в каждом релизе.",router_name:"HydraVPN for Routers",router_tagline:"Хеликерьер-сборки для обхода DPI на роутерах",router_version:"1.3.3",router_description:"Хеликерьер-сборки: комплексное, не зависящее от платформы решение на базе sing-box, zapret и ByeDPI для роутеров. Единое решение для OpenWRT, KeeneticOS и MikroTik RouterOS с полной функциональной совместимостью.",router_platforms:[{title:"OpenWRT 21.02+",files:"IPK (APK — через install.sh)",note:"Init: procd"},{title:"KeeneticOS 3.7+",files:"IPK (Entware)",note:"Init: ndm/Entware"},{title:"RouterOS 7+",files:"TAR (контейнер)",note:"Init: systemd/container"}],vpn_title:"Тарифы VPN",vpn_intro:"Доступ к VPN выдаётся через бота «Радар»: раздел 🔐 VPN — там же можно оформить и продлить подписку. С 12.08.2026 действует обновлённая тарифная сетка и праздничная акция.",vpn_plans:[{name:"Неделя",price:"0 ₽",period:"пробный ключ — бесплатно",note:""},{name:"Месяц",price:"550 ₽",period:"🔥 Спеццена по акции",note:""},{name:"Три месяца",price:"1 250 ₽",period:"срок: 90 дней",note:""},{name:"Полгода",price:"2 300 ₽",period:"срок: 180 дней",note:""},{name:"Год",price:"4 200 ₽",period:"🔥 Выгодное предложение на длительный период",note:""}],vpn_note:"В «Радаре» встроена продажа VPN: оплата через Crypto Pay или с подтверждением администратора, тарифы настраиваются в разделе «Ключи».",locations_title:"Локации и условия подключения",locations:"Доступные локации: Финляндия 🇫🇮, Россия 🇷🇺, Казахстан 🇰🇿, США 🇺🇸, Франция 🇫🇷, Польша 🇵🇱, Латвия 🇱🇻, Швеция 🇸🇪, Нидерланды 🇳🇱, Германия 🇩🇪, Эстония 🇪🇪, Румыния 🇷🇴.",connection_terms:[{title:"Два ключа на пользователя",text:"К каждому ключу можно подключить от 5 до 10 устройств (минимум 5, максимум 10)."},{title:"Программа лояльности",text:"🔥 АКЦИЯ — за каждого приведённого друга вы получаете 1 полный месяц в подарок (или дополнительные дни/недели по программе лояльности)."}],services_title:"Дополнительные услуги",routers_title:"Роутеры",routers_intro:"Для работы с сервером и раздачи доступа по всей домашней сети.",services:[{name:"Роутер",price:"от 3 500 ₽",period:"гарантия 1 год",note:""},{name:"Прошивка и настройка",price:"1 500 ₽",period:"подарочный доступ на 3 месяца",note:""},{name:"Доставка",price:"от 200 ₽",period:"по РФ и СНГ",note:""},{name:"Удалённый доступ",price:"1 000 ₽",period:"при технической возможности",note:"при подключении белого статического IP у провайдера или дополнительной опции (от 150 ₽ / месяц)"}],support_title:"Техническая поддержка · Кваджет-канал",support_terms:[{title:"В течение полугода",text:"Техническая поддержка включена на первые шесть месяцев; обращения идут через Кваджет-канал."},{title:"Дальше — по обращению или подпиской",text:"Разовое обращение — от 1 000 ₽, подписка на тех-помощь — 150 ₽ / месяц."}],individual_title:"Индивидуальные тарифы",individual_text:"Выбор локаций и от 10 до 25 ключей под ваши задачи. Условия подбираются индивидуально — напишите в поддержку или в бота «Радар».",install_title:"Как установить и настроить Хеликерьер-сборки",install_steps:[{title:"Скачайте Хеликерьер-сборку под свою платформу",text:"Каждый релиз публикуется сразу со всеми платформами. Выберите версию из таблицы выше и проверьте SHA-256."},{title:"Установите и войдите в аккаунт · Досье агента",text:"В боте «Радар» откройте раздел 🔐 VPN → «Подключить приложение» и введите одноразовый код — HydraVPN подхватит ваши подписки. Один аккаунт на телефон, компьютер и роутер."},{title:"Для роутера — разверните пакет",text:"OpenWRT — через install.sh; KeeneticOS — пакет Entware; MikroTik — контейнер TAR. Подробности — в README репозитория."}],resources_title:"Ресурсы · Архив Г.И.Д.Р.А. и Кваджет-канал"};function q8(){const n=mm("downloads",Y8),e=i=>{const r=i==="client",s=r?n.client_name:n.router_name,o=r?n.client_version:n.router_version,l=r?n.client_platforms:n.router_platforms,h=r?fu:k_,d=r?j8:X8;return C.jsxs("section",{className:"app-section",children:[C.jsxs("div",{className:"app-header",children:[C.jsxs("div",{children:[C.jsx("h2",{children:s}),C.jsx("p",{children:r?n.client_tagline:n.router_tagline})]}),C.jsxs("div",{className:"app-header-actions",children:[C.jsxs("a",{className:"button-primary",href:h.releases,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(oR,{size:18})," ",n.download_button," ",o]}),C.jsxs("a",{className:"button-secondary",href:h.repo,target:"_blank",rel:"noreferrer noopener",children:[n.source_button," ",C.jsx(yu,{size:15})]})]})]}),C.jsx("p",{className:"app-description",children:r?n.client_description:n.router_description}),C.jsx("div",{className:"platform-grid",children:l.map((p,m)=>{const v=d[m]||Gv;return C.jsxs("article",{className:"platform-card",children:[C.jsx(v,{size:22}),C.jsx("h3",{children:p.title}),C.jsx("span",{className:"platform-files",children:p.files}),p.note&&C.jsx("span",{className:"platform-note",children:p.note})]},p.title)})}),r&&C.jsxs("div",{className:"install-note",children:[C.jsx(Y0,{size:20}),C.jsxs("div",{children:[C.jsx("strong",{children:n.update_title}),C.jsx("p",{children:n.update_text})]})]})]})},t=["vpn-plan-trial","vpn-plan-hot","","","vpn-plan-best"];return C.jsx(by,{children:C.jsxs("div",{className:"downloads-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsxs("p",{className:"update-date",children:[n.client_name," ",n.client_version," · ",n.router_name," ",n.router_version]}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),e("client"),e("router"),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.vpn_title}),C.jsx("p",{children:n.vpn_intro}),C.jsx("div",{className:"vpn-plans vpn-plans--five",children:n.vpn_plans.map((i,r)=>C.jsxs("article",{className:`vpn-plan-card ${t[r]||""}`,children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsxs("p",{className:"doc-hint",children:[n.vpn_note," ",C.jsx("a",{href:"/pricing",children:n.vpn_title}),"."]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.locations_title}),C.jsx("p",{className:"doc-hint",children:n.locations}),C.jsx("ul",{className:"howto-list",children:n.connection_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.services_title}),C.jsx("h3",{className:"doc-subtitle",children:n.routers_title}),C.jsx("p",{className:"doc-hint",children:n.routers_intro}),C.jsx("div",{className:"vpn-plans",children:n.services.map(i=>C.jsxs("article",{className:"vpn-plan-card",children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsx("h3",{className:"doc-subtitle",children:n.support_title}),C.jsx("ul",{className:"howto-list",children:n.support_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.individual_title}),C.jsx("p",{className:"doc-hint",children:n.individual_text})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.install_title}),C.jsx("ol",{className:"howto-list",children:n.install_steps.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))}),C.jsxs("p",{className:"doc-hint",children:[C.jsx("a",{href:fu.telegram,target:"_blank",rel:"noreferrer noopener",children:"Telegram-чат Hydra"})," · ",C.jsx("a",{href:fu.site,target:"_blank",rel:"noreferrer noopener",children:fu.site.replace("https://","")})]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.resources_title}),C.jsxs("ul",{children:[C.jsxs("li",{children:[C.jsxs("strong",{children:[n.client_name,":"]})," ",C.jsx("a",{href:fu.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:fu.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})," · ",C.jsx("code",{children:fu.appId})]}),C.jsxs("li",{children:[C.jsxs("strong",{children:[n.router_name,":"]})," ",C.jsx("a",{href:k_.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:k_.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})]})]})]})]})})}const jA=[{icon:ec,name:"Радар",tagline:"Мониторинг городских угроз и аварий ЖКХ · Агентство ≈ Радар",description:"Telegram-бот и веб-панель, которые следят за каналами МЧС, администраций, ЖКХ и RSS-лентами, сопоставляют события с вашими адресами и присылают только то, что касается вас. Щ.И.Т. / Отдел городской разведки: Хеликерьер в облаке, досье агента и Мультивселенная веток 6.0.x. Открытый исходный код, GPL-3.0.",links:[{label:"Сайт проекта",href:"/"},{label:"GitHub",href:"https://github.com/Chistovik92/radar"},{label:"Бот @SecretHeroBot",href:"https://t.me/SecretHeroBot"}]},{icon:hS,name:"HydraVPN",tagline:"Мультипротокольный VPN-клиент · Хеликерьер-сборка",description:"Один VPN для Android, Windows, Linux, macOS и iOS. Один аккаунт с ботом «Радар», умная маршрутизация, раздельное туннелирование и управление роутером. Скачайте Хеликерьер-сборки в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPN"},{label:"Сайт",href:"https://gidravpn.ru"}]},{icon:wv,name:"HydraVPN for Routers",tagline:"VPN и обход DPI для роутеров",description:"Комплексное решение на базе sing-box, zapret и ByeDPI для OpenWRT, KeeneticOS и MikroTik RouterOS. Единый интерфейс и JSON API на всех платформах. Скачайте в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPNforRouters"}]},{icon:sR,name:"opendisk",tagline:"Облачные хранилища как локальные диски",description:"Бесплатный клиент для облачных хранилищ на базе rclone: подключение облаков как дисков в Windows и Linux, просмотр файлов на Android. Яндекс.Диск, Облако Mail.ru, Google Drive, Dropbox, S3 и другие сервисы. Kotlin / Compose Multiplatform, MIT.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/opendisk"},{label:"Сайт",href:"https://chistovik92.github.io/opendisk/"}]},{icon:iR,name:"NeuroCode Android",tagline:"Клиент для LLM на устройстве",description:"Открытый клиент для языковых моделей: запуск как на самом устройстве, так и для удалённого выполнения через консоль. Kotlin.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/NeuroCode-Android"}]},{icon:jO,name:"LocalDoc AI",tagline:"Локальная читалка с нейросетями",description:"Кроссплатформенная читалка книг и веб-страниц (Android + iOS) с озвучкой и полностью локальными нейросетями — без облака и телеметрии. Поддержка EPUB, FB2, PDF, DOCX и десятков форматов, локальный RAG, OCR и синтез речи на устройстве. Kotlin Multiplatform + Compose Multiplatform.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/LocalDoc-AI---KMP"}]},{icon:XO,name:"med-roster",tagline:"Графики смен и табели для поликлиники",description:"Автоматизация составления графиков смен и расчёта табелей учёта рабочего времени (Т-13) для персонала детской и взрослой поликлиники. Импорт реальных графиков из Excel, поиск ошибок, правка в браузере и выгрузка готовых официальных форм. Сборка установщиков — GitHub Actions.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/med-roster"}]},{icon:ik,name:"MeshkitKeen",tagline:"Управление mesh-сетью Keenetic",description:"Форк KeenKit, добавляющий неинтерактивный режим и управление mesh-узлами (ретрансляторами/экстендерами) с головного роутера-контроллера. Статус всех устройств, перезагрузка, Wi-Fi по диапазонам и OTA-обновление прошивки — с одного экрана.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/MeshkitKeen"}]},{icon:v1,name:"torrserver-docker-manager",tagline:"Менеджер TorrServer в Docker",description:"Docker-менеджер для TorrServer с двумя режимами установки — простой запуск и развёртывание торрент-сервера в контейнере с автообновлением.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/torrserver-docker-manager"}]},{icon:Gv,name:"Harness",tagline:"Десктоп-приложение для DeepSeek Harness",description:"Настольное приложение в стиле Claude Code / ChatGPT / Gemini на базе DeepSeek Harness. Объединяет несколько LLM-провайдеров (DeepSeek, OpenAI, Claude, Gemini, Groq и др.) с локальной историей чатов, шифрованием ключей API и запуском локальных моделей Hugging Face. Electron + React.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/Harness"}]},{icon:ZO,name:"ZHeroDiZk",tagline:"Удалённый доступ в классе RustDesk",description:"Открытая система удалённого доступа в классе RustDesk и AnyDesk: собственный сервер, кроссплатформенные клиенты, управляемые права доступа и аудит. Rust.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/ZHeroDiZk"}]},{icon:qO,name:"servAI",tagline:"AI-сервер одной командой",description:"Установщик «AI-сервера» для Ubuntu 24.04+ и Debian 12+: одним скриптом ставит официальные консольные ИИ-клиенты (Claude Code, Codex CLI, Gemini CLI, Aider), рабочего пользователя, tmux-раскладку из четырёх агентов и опционально веб-IDE.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/servAI"}]},{icon:JO,name:"zeropentime",tagline:"Децентрализованная альтернатива ZeroTier",description:"Открытая децентрализованная замена ZeroTier на базе AmneziaWG 3: защищённые виртуальные сети, NAT traversal, ретрансляция, fallback VLESS+REALITY, exit-узлы и веб-управление. Go.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/zeropentime"}]},{icon:ek,name:"winOpenCodeMod",tagline:"Провайдеры в настройках OpenCode Desktop",description:"GUI-плагин для OpenCode Desktop, возвращающий форму «Custom provider» (как в v1.19.x) в раздел Settings → Providers. Добавление, правка и удаление собственных OpenAI-совместимых провайдеров без ручной правки opencode.json. TypeScript + Solid.js.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/winOpenCodeMod"}]},{icon:WO,name:"DataOpenCode",tagline:"Перенос настроек OpenCode между компьютерами",description:"Безопасный аддитивный перенос провайдеров, моделей, API-ключей и диалогов OpenCode между Windows-компьютерами: экспорт в zip-архив и развёртывание на другой машине без перезаписи локальных настроек. Поддержка V1 ↔ V2, защита ZIP и резервные копии.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/DataOpenCode"}]}];function $8(){const n=mm("projects",{eyebrow:"Семейство проектов SecretHero · Мультивселенная веток 6.0.x",title:"Наши проекты · Досье агентства",subtitle:"Открытые инструменты, объединённые одним аккаунтом и одной философией — Хеликерьер-сборки под контролем пользователя, без слежки Г.И.Д.Р.А.",projects:jA.map(({icon:e,...t})=>t),future_text:"Больше проектов — в GitHub-профиле SecretHero · Архив Г.И.Д.Р.А. мультивселенной веток 6.0.x. Следите за обновлениями в боте «Радар» и Кваджет-канале поддержки."});return C.jsx(by,{children:C.jsxs("div",{className:"projects-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.eyebrow}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("div",{className:"projects-grid",children:n.projects.map((e,t)=>{var r;const i=((r=jA[t])==null?void 0:r.icon)||ec;return C.jsxs("article",{className:"project-card",children:[C.jsx("div",{className:"project-icon",children:C.jsx(i,{size:26})}),C.jsx("h2",{children:e.name}),C.jsx("p",{className:"project-tagline",children:e.tagline}),C.jsx("p",{className:"project-description",children:e.description}),C.jsx("div",{className:"project-links",children:e.links.map(s=>C.jsxs("a",{href:s.href,target:s.href.startsWith("http")?"_blank":void 0,rel:"noreferrer noopener",children:[s.label," ",s.href.startsWith("http")&&C.jsx(yu,{size:14})]},s.label))})]},e.name)})}),C.jsx("section",{className:"doc-section",children:C.jsxs("div",{className:"project-future",children:[C.jsx($O,{size:22}),C.jsx("p",{children:n.future_text})]})})]})})}uI.createRoot(document.getElementById("root")).render(C.jsx(Cv.StrictMode,{children:C.jsx(NL,{children:C.jsxs(uL,{children:[C.jsx(mf,{path:"/",element:C.jsx(H8,{})}),C.jsx(mf,{path:"/pricing",element:C.jsx(G8,{})}),C.jsx(mf,{path:"/support",element:C.jsx(W8,{})}),C.jsx(mf,{path:"/downloads",element:C.jsx(q8,{})}),C.jsx(mf,{path:"/projects",element:C.jsx($8,{})})]})})}));
 RADAR_FILE_58
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/static/landing/landing.css"
 cat > "radar/web/static/landing/landing.css" <<'RADAR_FILE_59'
@@ -45639,6 +46605,9 @@ MARKER = Path("data/update.started")
 
 RELEASES_LATEST = "https://api.github.com/repos/Chistovik92/radar/releases/latest"
 RAW_BASE = "https://raw.githubusercontent.com/Chistovik92/radar"
+# Контрольные суммы публикуются ассетами релиза (release.yml), а не файлами
+# в git-дереве: raw.githubusercontent.com отдаёт на них 404.
+ASSET_BASE = "https://github.com/Chistovik92/radar/releases/download"
 
 # Тег выпуска попадает в URL скачивания ($RADAR_RAW_BASE/<tag>/...), поэтому
 # проверяем его до интерполяции: косая черта, «..» и лишние символы не пройдут.
@@ -45767,7 +46736,7 @@ if ! curl -fsSL --max-time 120 -o install.sh.new "$RADAR_RAW_BASE/$tag/install.s
     say "ОШИБКА: не удалось скачать установщик $tag"
     exit 1
 fi
-if ! verify_sha256 install.sh.new "$RADAR_RAW_BASE/$tag/install.sh.sha256"; then
+if ! verify_sha256 install.sh.new "$RADAR_ASSET_BASE/$tag/install.sh.sha256"; then
     rm -f install.sh.new
     exit 1
 fi
@@ -45913,6 +46882,7 @@ async def start(actor: str) -> tuple[bool, str]:
             f"RADAR_HOME={directory}",
             f"RADAR_RELEASES_LATEST={RELEASES_LATEST}",
             f"RADAR_RAW_BASE={RAW_BASE}",
+            f"RADAR_ASSET_BASE={ASSET_BASE}",
             # Установщик понимает обе переменные: вопросов не задаёт,
             # «бегущие» полосы в журнал не пишет.
             "RADAR_ASKED=1",
@@ -46161,7 +47131,7 @@ if ! curl -fsSL --max-time 60 -o /tmp/uninstall.sh \
     exit 1
 fi
 if ! verify_sha256 /tmp/uninstall.sh \
-        "$RADAR_RAW_BASE/$tag/tools/uninstall.sh.sha256"; then
+        "$RADAR_ASSET_BASE/$tag/tools/uninstall.sh.sha256"; then
     rm -f /tmp/uninstall.sh
     exit 1
 fi
@@ -46212,6 +47182,7 @@ async def start(actor: str) -> tuple[bool, str]:
             f"RADAR_HOST_DIR={directory}",
             f"RADAR_RELEASES_LATEST={updater.RELEASES_LATEST}",
             f"RADAR_RAW_BASE={updater.RAW_BASE}",
+            f"RADAR_ASSET_BASE={updater.ASSET_BASE}",
             "HOME=/root",
         ],
         "WorkingDir": directory,
@@ -67575,6 +68546,11 @@ DL_WORKERS = _env_int("YTDLP_DL_WORKERS", 3)
 DL_CHUNK = _env_int("YTDLP_DL_CHUNK", 1_048_576, 1024)
 DL_RETRIES = _env_int("YTDLP_DL_RETRIES", 3)
 MAX_DOWNLOAD_BYTES = _env_int("MUSIC_SEARCH_MAX_MB", 50) * 1024 * 1024
+# Жёсткий потолок на один синхронный вызов yt-dlp в executor: без него
+# зависший поток продолжает жить даже после отмены внешней корутины.
+DOWNLOAD_TIMEOUT = float(_env_int("YTDLP_DOWNLOAD_TIMEOUT", 180, 5))
+# Сколько ждать отменённый executor-поток, прежде чем перестать за него цепляться.
+YTDLP_THREAD_GRACE = float(_env_int("YTDLP_THREAD_GRACE", 15, 1))
 
 
 class AudioBuffer(io.BytesIO):
@@ -68166,8 +69142,8 @@ class MusicSearchClient:
             "no_warnings": False,
             "ignoreerrors": True,
             "logger": _DiagLogger(quiet),
-            "socket_timeout": 15,
-            "retries": 3,
+            "socket_timeout": min(15, max(1, int(DOWNLOAD_TIMEOUT / 4))),
+            "retries": min(DL_RETRIES, 3),
             "skip_download": True,
             "lazy_extractors": True,
             "nocheckcertificate": True,
@@ -68445,15 +69421,50 @@ class MusicSearchClient:
             result["duration"] = result["duration"] or duration_hint
         return result
 
+    @staticmethod
+    async def _bounded_executor(
+        loop: asyncio.AbstractEventLoop,
+        func: Callable[[], Any],
+        timeout: float,
+        grace: float,
+        state: dict[str, Any] | None = None,
+    ) -> Any:
+        """Выполнить синхронную функцию в executor с жёстким таймаутом.
+
+        Отмена корутины не останавливает поток ``run_in_executor``. Поэтому
+        по истечении ``timeout`` выставляем флаг отмены для progress_hooks,
+        даём потоку ``grace`` секунд на корректный выход и только затем
+        отменяем future и поднимаем ``TrackUnavailable("TIMEOUT")``.
+        """
+        future = loop.run_in_executor(None, func)
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+        except (TimeoutError, asyncio.TimeoutError):
+            if state is not None:
+                state["cancel"] = True
+            try:
+                await asyncio.wait_for(asyncio.shield(future), timeout=grace)
+            except (TimeoutError, asyncio.TimeoutError, asyncio.CancelledError):
+                pass
+            raise TrackUnavailable("TIMEOUT") from None
+        finally:
+            if not future.done():
+                future.cancel()
+
     async def _download_with_ytdlp(
         self,
         info: dict[str, Any],
         progress_cb: Callable[[int, int], Awaitable[Any]] | None = None,
     ) -> io.BytesIO:
         tmpdir = tempfile.mkdtemp(prefix="radar_music_")
-        state = {"done": 0, "total": int(info.get("filesize") or 0)}
+        state: dict[str, Any] = {
+            "done": 0, "total": int(info.get("filesize") or 0),
+            "cancel": False, "poller_done": False,
+        }
 
         def hook(status: dict[str, Any]) -> None:
+            if state["cancel"]:
+                raise TrackUnavailable("TIMEOUT")
             if status.get("status") == "downloading":
                 state["done"] = int(status.get("downloaded_bytes") or 0)
                 state["total"] = int(
@@ -68463,13 +69474,18 @@ class MusicSearchClient:
                 state["done"] = state["total"] or state["done"]
 
         async def poll() -> None:
-            while True:
-                if progress_cb:
-                    try:
-                        await progress_cb(state["done"], state["total"])
-                    except Exception:
-                        pass
-                await asyncio.sleep(0.4)
+            try:
+                while True:
+                    if state["cancel"]:
+                        return
+                    if progress_cb:
+                        try:
+                            await progress_cb(state["done"], state["total"])
+                        except Exception:
+                            pass
+                    await asyncio.sleep(0.4)
+            finally:
+                state["poller_done"] = True
 
         page = str(info.get("page") or info.get("url") or "")
         format_id = str(info.get("format_id") or "")
@@ -68497,7 +69513,18 @@ class MusicSearchClient:
 
                 poller = loop.create_task(poll())
                 try:
-                    code = await loop.run_in_executor(None, download)
+                    code = await self._bounded_executor(
+                        loop, download, DOWNLOAD_TIMEOUT, YTDLP_THREAD_GRACE, state
+                    )
+                except TrackUnavailable as exc:
+                    if str(exc) == "TIMEOUT":
+                        state["cancel"] = True
+                        raise
+                    last_error = exc
+                    continue
+                except asyncio.CancelledError:
+                    state["cancel"] = True
+                    raise
                 except Exception as exc:
                     last_error = exc
                     continue
@@ -69424,13 +70451,22 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from .. import music, roles, storage, subscription
+from .. import i18n, music, roles, storage, subscription
 from ..states import Form
 from ..textutils import esc
 from ..tg import back_kb, safe_edit
 
 log = logging.getLogger("radar.handlers.music")
 router = Router(name="music")
+
+
+def _tr(user: dict | None, key: str, russian: str) -> str:
+    """Строка на языке пользователя; русский текст — запасной вариант."""
+    return i18n.t(key, i18n.language_of(user), russian)
+
+
+def _tr_lang(lang: str, key: str, russian: str) -> str:
+    return i18n.t(key, lang, russian)
 
 
 def _playlist_name(user: dict, raw: str) -> str:
@@ -69453,25 +70489,28 @@ def _menu(user: dict, role: str) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     from .. import features
 
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     if features.enabled("music_search"):
         rows.append([InlineKeyboardButton(
-            text="🔍 Найти трек в каталоге", callback_data="msc:menu")])
+            text=tr("mus.find_in_catalog", "🔍 Найти трек в каталоге"),
+            callback_data="msc:menu")])
     if music.tracks_of(user):
         rows.append([InlineKeyboardButton(
-            text="▶️ Мои треки", callback_data="mus:list")])
+            text=tr("mus.my_tracks", "▶️ Мои треки"), callback_data="mus:list")])
     for index, pl in enumerate(music.playlists_of(user)):
         count = len(pl.get("tracks") or [])
         rows.append([InlineKeyboardButton(
             text=f"🎵 {pl['name']} ({count})",
             callback_data=f"mus:pl:{index}")])
     rows.append([InlineKeyboardButton(
-        text="➕ Новый плейлист", callback_data="mus:newpl")])
+        text=tr("mus.new_playlist", "➕ Новый плейлист"), callback_data="mus:newpl")])
     # Подборки по жанру и артисту (с 4.9.9.3) — только когда собирать
     # есть из чего: пустой экран выбора обещал бы впустую.
     if music.smart_choices(user, "genre") or music.smart_choices(user, "artist"):
         rows.append([InlineKeyboardButton(
-            text="🎛 Собрать подборку", callback_data="mus:smart")])
-    rows.append([InlineKeyboardButton(text="🏠 В главное меню",
+            text=tr("mus.smart", "🎛 Собрать подборку"), callback_data="mus:smart")])
+    rows.append([InlineKeyboardButton(text=tr("menu.home", "🏠 В главное меню"),
                                       callback_data="menu:main")])
     del role
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -69479,9 +70518,10 @@ def _menu(user: dict, role: str) -> InlineKeyboardMarkup:
 
 def _track_kb(track_id: str, playlists: list[dict],
               has_similar: bool = False,
-              heavy: bool = False) -> InlineKeyboardMarkup:
+              heavy: bool = False, lang: str = i18n.DEFAULT) -> InlineKeyboardMarkup:
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     rows = [[InlineKeyboardButton(
-        text="▶️ Играть", callback_data=f"mus:play:{track_id}")]]
+        text=tr("mus.play", "▶️ Играть"), callback_data=f"mus:play:{track_id}")]]
     for index, pl in enumerate(playlists):
         mark = "➖" if track_id in (pl.get("tracks") or []) else "➕"
         rows.append([InlineKeyboardButton(
@@ -69489,31 +70529,31 @@ def _track_kb(track_id: str, playlists: list[dict],
             callback_data=f"mus:toggle:{index}:{track_id}")])
     if has_similar:
         rows.append([InlineKeyboardButton(
-            text="✨ Похожие из моих треков",
+            text=tr("mus.similar_btn", "✨ Похожие из моих треков"),
             callback_data=f"mus:similar:{track_id}")])
     if heavy:
         # Пережатие — только когда есть чем сэкономить: кнопка на треке
         # в 2 МБ обещала бы впустую.
         rows.append([InlineKeyboardButton(
-            text="🗜 Сжать без потери качества на слух",
+            text=tr("mus.compress_btn", "🗜 Сжать без потери качества на слух"),
             callback_data=f"mus:zip:{track_id}")])
     rows.append([InlineKeyboardButton(
-        text="🗑 Удалить", callback_data=f"mus:del:{track_id}")])
-    rows.append([InlineKeyboardButton(text="◀️ К музыке",
+        text=tr("mus.delete", "🗑 Удалить"), callback_data=f"mus:del:{track_id}")])
+    rows.append([InlineKeyboardButton(text=tr("mus.to_music", "◀️ К музыке"),
                                       callback_data="mus:menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _section(user: dict, role: str) -> str:
-    return (
-        "🎵 <b>Музыка</b>\n\n"
-        f"{music.describe(user, role)}\n\n"
-        "Пришлите аудиофайл сообщением — он появится в ваших треках.\n"
-        "Форматы: mp3, m4a, ogg, opus, flac, wav; до "
-        f"{music.MAX_TRACK_MB} МБ.\n\n"
-        "<i>Загруженные вами файлы доступны только вам. Внешний каталог "
-        "и его публичные плейлисты — отдельный раздел.</i>"
-    )
+    return _tr(user, "mus.section",
+               "🎵 <b>Музыка</b>\n\n"
+               "{describe}\n\n"
+               "Пришлите аудиофайл сообщением — он появится в ваших треках.\n"
+               "Форматы: mp3, m4a, ogg, opus, flac, wav; до "
+               "{max_mb} МБ.\n\n"
+               "<i>Загруженные вами файлы доступны только вам. Внешний каталог "
+               "и его публичные плейлисты — отдельный раздел.</i>").format(
+        describe=music.describe(user, role), max_mb=music.MAX_TRACK_MB)
 
 
 @router.message(Command("music"))
@@ -69521,7 +70561,7 @@ async def cmd_music(message: Message, user: dict, role: str, state) -> None:
     from .. import features
 
     if not features.enabled("music") and not features.enabled("music_search"):
-        await message.answer("🎵 Музыка отключена.")
+        await message.answer(_tr(user, "mus.disabled", "🎵 Музыка отключена."))
         return
     # При включённом внешнем каталоге /music открывает его; локальная
     # библиотека доступна отдельной командой /mymusic и из каталога.
@@ -69537,7 +70577,8 @@ async def cmd_mymusic(message: Message, user: dict, role: str) -> None:
     from .. import features
 
     if not features.enabled("music"):
-        await message.answer("🎵 Личная музыка отключена.")
+        await message.answer(_tr(user, "mus.personal_disabled",
+                                 "🎵 Личная музыка отключена."))
         return
     await message.answer(_section(user, role), reply_markup=_menu(user, role))
 
@@ -69557,7 +70598,7 @@ async def menu(call, user: dict, role: str, state) -> None:
         from . import music_search
         await music_search.catalog_menu(call, state)
         return
-    await call.answer("Музыка отключена.", show_alert=True)
+    await call.answer(_tr(user, "mus.off_alert", "Музыка отключена."), show_alert=True)
 
 
 @router.message(F.audio)
@@ -69579,25 +70620,28 @@ async def take_track(message: Message, user: dict, role: str) -> None:
             break
     if not ext:
         await message.answer(
-            "❌ Формат не поддерживается. Игрок Telegram понимает: "
-            + ", ".join(music.SUPPORTED_EXT) + ".")
+            _tr(user, "mus.bad_format",
+                "❌ Формат не поддерживается. Игрок Telegram понимает: {exts}.")
+            .format(exts=", ".join(music.SUPPORTED_EXT)))
         return
 
     if audio.file_size and audio.file_size > music.MAX_TRACK_MB * 1024 * 1024:
         await message.answer(
-            f"❌ Файл больше {music.MAX_TRACK_MB} МБ — это уже не песня "
-            "в мессенджере.")
+            _tr(user, "mus.too_big",
+                "❌ Файл больше {max_mb} МБ — это уже не песня в мессенджере.")
+            .format(max_mb=music.MAX_TRACK_MB))
         return
 
     limit = music.track_limit(user, role)
     if len(music.tracks_of(user)) >= limit:
         if subscription.active(user, role):
-            await message.answer("❌ Хранилище заполнено.")
+            await message.answer(_tr(user, "mus.storage_full", "❌ Хранилище заполнено."))
         else:
             await message.answer(
-                f"🔒 Бесплатно — {music.FREE_TRACKS} треков. Подписка "
-                "расширяет хранилище до "
-                f"{music.SUBSCRIBED_TRACKS}.")
+                _tr(user, "mus.free_limit",
+                    "🔒 Бесплатно — {free} треков. Подписка расширяет хранилище до "
+                    "{subscribed}.")
+                .format(free=music.FREE_TRACKS, subscribed=music.SUBSCRIBED_TRACKS))
         return
 
     try:
@@ -69606,7 +70650,8 @@ async def take_track(message: Message, user: dict, role: str) -> None:
         payload = data.read() if data else b""
     except Exception as exc:  # noqa: BLE001
         log.warning("Трек не скачан: %s", exc)
-        await message.answer("❌ Не удалось скачать файл. Попробуйте ещё раз.")
+        await message.answer(_tr(user, "mus.download_failed",
+                                 "❌ Не удалось скачать файл. Попробуйте ещё раз."))
         return
 
     # Лимит мог измениться, пока скачивался файл (другой запрос или смена
@@ -69614,15 +70659,16 @@ async def take_track(message: Message, user: dict, role: str) -> None:
     # сверх квоты и займёт место на диске.
     if len(music.tracks_of(user)) >= music.track_limit(user, role):
         if subscription.active(user, role):
-            await message.answer("❌ Хранилище заполнено.")
+            await message.answer(_tr(user, "mus.storage_full", "❌ Хранилище заполнено."))
         else:
             await message.answer(
-                f"🔒 Бесплатно — {music.FREE_TRACKS} треков. Подписка "
-                "расширяет хранилище до "
-                f"{music.SUBSCRIBED_TRACKS}.")
+                _tr(user, "mus.free_limit",
+                    "🔒 Бесплатно — {free} треков. Подписка расширяет хранилище до "
+                    "{subscribed}.")
+                .format(free=music.FREE_TRACKS, subscribed=music.SUBSCRIBED_TRACKS))
         return
 
-    name = (audio.file_name or "Без названия").rsplit(".", 1)[0]
+    name = (audio.file_name or _tr(user, "mus.untitled", "Без названия")).rsplit(".", 1)[0]
     tags = music.read_tags(payload)
     track_id = secrets_module.token_hex(8)
 
@@ -69641,7 +70687,8 @@ async def take_track(message: Message, user: dict, role: str) -> None:
             os.remove(music.local_path(track_id, ext))
         except OSError:
             pass
-        await message.answer("❌ Хранилище заполнено — трек не сохранён.")
+        await message.answer(_tr(user, "mus.not_saved",
+                                 "❌ Хранилище заполнено — трек не сохранён."))
         return
     await storage.save(message.from_user.id)
 
@@ -69655,19 +70702,23 @@ async def take_track(message: Message, user: dict, role: str) -> None:
         or _same_tag(tags.get("genre"), t.get("genre"))
         for t in music.tracks_of(user) if t.get("id") != track_id
     )
-    lines = [f"✅ Трек добавлен: <b>{label[:80]}</b>"]
+    lines = [_tr(user, "mus.added", "✅ Трек добавлен: <b>{label}</b>")
+             .format(label=label[:80])]
     if where == "cloud":
-        lines.append("<i>Хранится в облаке.</i>")
+        lines.append(_tr(user, "mus.in_cloud", "<i>Хранится в облаке.</i>"))
     elif cloud_note:
         # Облако включено, но не приняло. Трек не потерян — он лежит
         # на устройстве, и человек должен знать, что место тратится своё.
-        lines.append(f"<i>⚠️ В облако не ушёл ({esc(cloud_note)}) — "
-                     f"хранится на устройстве.</i>")
+        lines.append(_tr(user, "mus.cloud_fallback",
+                         "<i>⚠️ В облако не ушёл ({note}) — "
+                         "хранится на устройстве.</i>")
+                     .format(note=esc(cloud_note)))
     lines.append(music.describe(user, role))
     await message.answer(
         "\n".join(lines),
         reply_markup=_track_kb(track_id, music.playlists_of(user),
-                               has_similar=similar_now),
+                              has_similar=similar_now,
+                              lang=i18n.language_of(user)),
     )
     log.info("Добавлен трек: %s", label[:60])
     _enrich_later(message.from_user.id, track_id)
@@ -69685,16 +70736,19 @@ def _same_tag(a: str | None, b: str | None) -> bool:
 async def play(call) -> None:
     track_id = call.data.split(":")[2]
     await call.answer()
-    track = next((t for t in music.tracks_of(_user_of(call))
+    user = _user_of(call)
+    track = next((t for t in music.tracks_of(user)
                   if t.get("id") == track_id), None)
     if track is None:
-        await call.message.answer("Трек не найден.")
+        await call.message.answer(_tr(user, "mus.track_not_found", "Трек не найден."))
         return
     path, reason = await music.ensure_local(track)
     if not path:
-        await call.message.answer(reason or "Файл трека потерян — загрузите заново.")
+        await call.message.answer(
+            reason or _tr(user, "mus.file_lost",
+                          "Файл трека потерян — загрузите заново."))
         return
-    caption = track.get("name") or "Трек"
+    caption = track.get("name") or _tr(user, "mus.track", "Трек")
     artist = track.get("artist") or ""
     title = track.get("title") or ""
     if artist or title:
@@ -69716,9 +70770,11 @@ async def remove(call) -> None:
         if doomed is not None:
             await music.forget_remote(track_id, str(doomed.get("ext") or ""))
         await storage.save(call.from_user.id)
-        await safe_edit(call, "🗑 Трек удалён.", _menu(user, _role_of(call)))
+        await safe_edit(call, _tr(user, "mus.deleted", "🗑 Трек удалён."),
+                        _menu(user, _role_of(call)))
     else:
-        await safe_edit(call, "Трек не найден.", _menu(user, _role_of(call)))
+        await safe_edit(call, _tr(user, "mus.track_not_found", "Трек не найден."),
+                        _menu(user, _role_of(call)))
 
 
 @router.callback_query(F.data.startswith("mus:list"))
@@ -69728,17 +70784,19 @@ async def track_list(call, user: dict, role: str) -> None:
     if not tracks:
         await safe_edit(call, _section(user, role), _menu(user, role))
         return
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     rows = []
     for t in tracks:
         artist = t.get("artist") or ""
-        title = t.get("title") or t.get("name") or "Трек"
+        title = t.get("title") or t.get("name") or tr("mus.track", "Трек")
         label = f"{artist} — {title}" if artist else title
         rows.append([InlineKeyboardButton(
             text=f"🎵 {label[:50]}",
             callback_data=f"mus:track:{t['id']}")])
-    rows.append([InlineKeyboardButton(text="◀️ К музыке",
+    rows.append([InlineKeyboardButton(text=tr("mus.to_music", "◀️ К музыке"),
                                       callback_data="mus:menu")])
-    await safe_edit(call, "🎵 <b>Мои треки</b>",
+    await safe_edit(call, tr("mus.my_tracks_title", "🎵 <b>Мои треки</b>"),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
@@ -69749,22 +70807,27 @@ async def track_card(call, user: dict) -> None:
     track = next((t for t in music.tracks_of(user)
                   if t.get("id") == track_id), None)
     if track is None:
-        await safe_edit(call, "Трек не найден.", _menu(user, _role_of(call)))
+        await safe_edit(call, _tr(user, "mus.track_not_found", "Трек не найден."),
+                        _menu(user, _role_of(call)))
         return
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     artist = track.get("artist") or ""
-    title = track.get("title") or track.get("name") or "Трек"
+    title = track.get("title") or track.get("name") or tr("mus.track", "Трек")
     label = f"{artist} — {title}" if artist else title
     has_similar = bool(music.similar(user, track_id))
     size = int(track.get("size") or 0)
     heavy = music.worth_compress(size)
-    size_line = f"\nВес: {music.format_size(size)}" if size else ""
+    size_line = (tr("mus.size_line", "\nВес: {size}")
+                 .format(size=music.format_size(size))) if size else ""
     await safe_edit(
         call,
         f"🎵 <b>{label[:80]}</b>\n"
-        f"Файл: {track.get('name', '')[:60]}{track.get('ext', '')}"
-        f"{size_line}",
+        + tr("mus.file_line", "Файл: {name}{ext}")
+          .format(name=track.get("name", "")[:60], ext=track.get("ext", ""))
+        + size_line,
         _track_kb(track_id, music.playlists_of(user),
-                  has_similar=has_similar, heavy=heavy),
+                  has_similar=has_similar, heavy=heavy, lang=lang),
     )
 
 
@@ -69775,13 +70838,16 @@ async def similar_tracks(call, user: dict) -> None:
     await call.answer()
     found = music.similar(user, track_id)
     if not found:
-        await call.answer("Похожих не нашлось: мало тегов или треков.",
+        await call.answer(_tr(user, "mus.no_similar",
+                              "Похожих не нашлось: мало тегов или треков."),
                           show_alert=True)
         return
 
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     base = next((t for t in music.tracks_of(user)
                  if t.get("id") == track_id), None)
-    head = "по треку"
+    head = tr("mus.similar_head", "по треку")
     if base:
         artist = base.get("artist") or ""
         title = base.get("title") or base.get("name") or ""
@@ -69790,7 +70856,7 @@ async def similar_tracks(call, user: dict) -> None:
     rows = []
     for t in found:
         artist = t.get("artist") or ""
-        title = t.get("title") or t.get("name") or "Трек"
+        title = t.get("title") or t.get("name") or tr("mus.track", "Трек")
         label = f"{artist} — {title}" if artist else title
         rows.append([InlineKeyboardButton(
             text=f"✨ {label[:50]}",
@@ -69799,14 +70865,18 @@ async def similar_tracks(call, user: dict) -> None:
     # одним нажатием.
     for index, pl in enumerate(music.playlists_of(user)):
         rows.append([InlineKeyboardButton(
-            text=f"➕ Все в «{pl['name'][:30]}»",
+            text=tr("mus.add_all_similar", "➕ Все в «{name}»")
+                .format(name=pl['name'][:30]),
             callback_data=f"mus:addsim:{track_id}:{index}")])
     rows.append([InlineKeyboardButton(
-        text="◀️ К треку", callback_data=f"mus:track:{track_id}")])
+        text=tr("mus.to_track", "◀️ К треку"),
+        callback_data=f"mus:track:{track_id}")])
     await safe_edit(
         call,
-        f"✨ <b>Похожие на «{head[:60]}»</b>\n"
-        "<i>Подбор по тегам ваших треков — без внешних сервисов.</i>",
+        tr("mus.similar_title",
+           "✨ <b>Похожие на «{head}»</b>\n"
+           "<i>Подбор по тегам ваших треков — без внешних сервисов.</i>")
+        .format(head=head[:60]),
         InlineKeyboardMarkup(inline_keyboard=rows),
     )
 
@@ -69815,18 +70885,22 @@ async def similar_tracks(call, user: dict) -> None:
 async def add_similar(call, user: dict) -> None:
     """Все похожие трека — в плейлист одним нажатием."""
     # mus:addsim:<трек>:<плейлист>
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     parts = call.data.split(":", 3)
     if len(parts) < 4:
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(tr("mus.stale", "Запрос устарел."), show_alert=True)
         return
     track_id, playlist = parts[2], _playlist_name(user, parts[3])
     if not playlist:
-        await call.answer("Плейлист не найден.", show_alert=True)
+        await call.answer(tr("mus.playlist_not_found", "Плейлист не найден."),
+                          show_alert=True)
         return
 
     found = music.similar(user, track_id)
     if not found:
-        await call.answer("Похожих не нашлось.", show_alert=True)
+        await call.answer(tr("mus.no_similar_short", "Похожих не нашлось."),
+                          show_alert=True)
         return
 
     added = 0
@@ -69835,7 +70909,7 @@ async def add_similar(call, user: dict) -> None:
         if result:
             added += 1
     await storage.save(call.from_user.id)
-    await call.answer(f"Добавлено: {added}")
+    await call.answer(tr("mus.added_count", "Добавлено: {n}").format(n=added))
     await playlist_view(call, user)
 
 
@@ -69851,13 +70925,17 @@ async def compress(call, user: dict) -> None:
     track = next((t for t in music.tracks_of(user)
                   if t.get("id") == track_id), None)
     if track is None:
-        await call.answer("Трек не найден.", show_alert=True)
+        await call.answer(_tr(user, "mus.track_not_found", "Трек не найден."),
+                          show_alert=True)
         return
 
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     await call.answer()
     notice = await call.message.answer(
-        "🗜 <b>Сжимаю трек…</b>\n"
-        "<i>Занимает до пары минут, оповещения идут как обычно.</i>"
+        tr("mus.compressing",
+           "🗜 <b>Сжимаю трек…</b>\n"
+           "<i>Занимает до пары минут, оповещения идут как обычно.</i>")
     )
     old_size = int(track.get("size") or 0)
     ok, complaint, new_size = await music.compress_track(track)
@@ -69866,7 +70944,7 @@ async def compress(call, user: dict) -> None:
             await notice.delete()
         except Exception:  # noqa: BLE001
             pass
-        await call.message.answer(f"ℹ️ {complaint}.")
+        await call.message.answer(tr("mus.complaint", "ℹ️ {text}.").format(text=complaint))
         return
 
     track["size"] = new_size
@@ -69875,28 +70953,34 @@ async def compress(call, user: dict) -> None:
         await notice.delete()
     except Exception:  # noqa: BLE001
         pass
-    saved = f", было {music.format_size(old_size)}" if old_size else ""
+    saved = (tr("mus.compressed_was", ", было {size}")
+             .format(size=music.format_size(old_size))) if old_size else ""
     await call.message.answer(
-        f"✅ Трек сжат: теперь {music.format_size(new_size)}{saved}.\n"
-        "Качество — opus при битрейте исходника: на слух разницы нет.",
+        tr("mus.compressed",
+           "✅ Трек сжат: теперь {size}{saved}.\n"
+           "Качество — opus при битрейте исходника: на слух разницы нет.")
+        .format(size=music.format_size(new_size), saved=saved),
     )
 
 
 @router.callback_query(F.data.startswith("mus:shuf:"))
 async def shuffle(call, user: dict) -> None:
     """Перемешать плейлист — порядок сохраняется."""
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     name = _playlist_name(user, call.data.split(":", 2)[2])
     if not name:
-        await call.answer("Плейлист не найден.", show_alert=True)
+        await call.answer(tr("mus.playlist_not_found", "Плейлист не найден."),
+                          show_alert=True)
         return
-    await call.answer("Перемешано")
+    await call.answer(tr("mus.shuffled_alert", "Перемешано"))
     tracks = music.shuffle_playlist(user, name)
     await storage.save(call.from_user.id)
 
     rows = []
     for t in tracks:
         artist = t.get("artist") or ""
-        title = t.get("title") or t.get("name") or "Трек"
+        title = t.get("title") or t.get("name") or tr("mus.track", "Трек")
         label = f"{artist} — {title}" if artist else title
         rows.append([InlineKeyboardButton(
             text=f"🎲 {label[:50]}",
@@ -69904,49 +70988,61 @@ async def shuffle(call, user: dict) -> None:
     names = [pl.get("name") for pl in music.playlists_of(user)]
     shuffle_idx = names.index(name) if name in names else name
     rows.append([InlineKeyboardButton(
-        text="🎲 Ещё раз", callback_data=f"mus:shuf:{shuffle_idx}")])
-    rows.append([InlineKeyboardButton(text="◀️ К музыке",
+        text=tr("mus.shuffle_again", "🎲 Ещё раз"),
+        callback_data=f"mus:shuf:{shuffle_idx}")])
+    rows.append([InlineKeyboardButton(text=tr("mus.to_music", "◀️ К музыке"),
                                       callback_data="mus:menu")])
-    await safe_edit(call, f"🎲 <b>«{name[:40]}» перемешан</b>",
+    await safe_edit(call, tr("mus.shuffled_title", "🎲 <b>«{name}» перемешан</b>")
+                    .format(name=name[:40]),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data.startswith("mus:toggle:"))
 async def toggle(call, user: dict) -> None:
     # mus:toggle:<индекс плейлиста>:<трек>
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     parts = call.data.split(":", 3)
     if len(parts) < 4:
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(tr("mus.stale", "Запрос устарел."), show_alert=True)
         return
     playlist, track_id = _playlist_name(user, parts[2]), parts[3]
     if not playlist:
-        await call.answer("Плейлист не найден.", show_alert=True)
+        await call.answer(tr("mus.playlist_not_found", "Плейлист не найден."),
+                          show_alert=True)
         return
     result = music.toggle_in_playlist(user, playlist, track_id)
     if result is None:
-        await call.answer("Плейлист не найден.", show_alert=True)
+        await call.answer(tr("mus.playlist_not_found", "Плейлист не найден."),
+                          show_alert=True)
         return
     await storage.save(call.from_user.id)
-    await call.answer("Добавлен в плейлист." if result else "Убран из плейлиста.")
+    await call.answer(tr("mus.added_to_playlist", "Добавлен в плейлист.")
+                      if result else tr("mus.removed_from_playlist",
+                                        "Убран из плейлиста."))
     await track_card(call, user)
 
 
 @router.callback_query(F.data.startswith("mus:pl:"))
 async def playlist_view(call, user: dict) -> None:
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     name = _playlist_name(user, call.data.split(":", 2)[2])
     await call.answer()
     if not name:
-        await safe_edit(call, "Плейлист не найден.", _menu(user, _role_of(call)))
+        await safe_edit(call, tr("mus.playlist_not_found", "Плейлист не найден."),
+                        _menu(user, _role_of(call)))
         return
     tracks = music.playlist_tracks(user, name)
     if not tracks:
-        await safe_edit(call, f"🎵 Плейлист «{name}» пуст.",
+        await safe_edit(call, tr("mus.playlist_empty", "🎵 Плейлист «{name}» пуст.")
+                        .format(name=name),
                         _menu(user, _role_of(call)))
         return
     rows = []
     for t in tracks:
         artist = t.get("artist") or ""
-        title = t.get("title") or t.get("name") or "Трек"
+        title = t.get("title") or t.get("name") or tr("mus.track", "Трек")
         label = f"{artist} — {title}" if artist else title
         rows.append([InlineKeyboardButton(
             text=f"🎵 {label[:50]}",
@@ -69954,23 +71050,29 @@ async def playlist_view(call, user: dict) -> None:
     names = [pl.get("name") for pl in music.playlists_of(user)]
     shuffle_idx = names.index(name) if name in names else name
     rows.append([InlineKeyboardButton(
-        text="🎲 Перемешать", callback_data=f"mus:shuf:{shuffle_idx}")])
-    rows.append([InlineKeyboardButton(text="◀️ К музыке",
+        text=tr("mus.shuffle", "🎲 Перемешать"),
+        callback_data=f"mus:shuf:{shuffle_idx}")])
+    rows.append([InlineKeyboardButton(text=tr("mus.to_music", "◀️ К музыке"),
                                       callback_data="mus:menu")])
-    await safe_edit(call, f"🎵 <b>Плейлист «{name[:40]}»</b>",
+    await safe_edit(call, tr("mus.playlist_title", "🎵 <b>Плейлист «{name}»</b>")
+                    .format(name=name[:40]),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data == "mus:newpl")
 async def new_playlist(call, state) -> None:
+    lang = i18n.language_of(_user_of(call))
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     await call.answer()
     await state.set_state(Form.playlist_name)
     await safe_edit(
         call,
-        "➕ <b>Новый плейлист</b>\n\nПришлите название одним сообщением.\n"
-        "<i>/cancel — отмена.</i>",
+        tr("mus.new_playlist_prompt",
+           "➕ <b>Новый плейлист</b>\n\nПришлите название одним сообщением.\n"
+           "<i>/cancel — отмена.</i>"),
         InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="◀️ Отмена", callback_data="mus:menu")]]),
+            InlineKeyboardButton(text=tr("mus.cancel", "◀️ Отмена"),
+                                 callback_data="mus:menu")]]),
     )
 
 
@@ -69980,15 +71082,19 @@ async def take_playlist_name(message: Message, state, user: dict) -> None:
     text = (message.text or "").strip()
     if text.startswith("/"):
         return
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     if not music.create_playlist(user, text):
         await message.answer(
-            "❌ Не вышло: лимит плейлистов или имя уже занято.",
-            reply_markup=back_kb("mus:menu", "◀️ К музыке"))
+            tr("mus.create_failed",
+               "❌ Не вышло: лимит плейлистов или имя уже занято."),
+            reply_markup=back_kb("mus:menu", tr("mus.to_music", "◀️ К музыке")))
         return
     await storage.save(message.from_user.id)
     await message.answer(
-        f"✅ Плейлист «{music.safe_title(text)}» создан.",
-        reply_markup=back_kb("mus:menu", "◀️ К музыке"))
+        tr("mus.created", "✅ Плейлист «{name}» создан.")
+        .format(name=music.safe_title(text)),
+        reply_markup=back_kb("mus:menu", tr("mus.to_music", "◀️ К музыке")))
 
 
 def _user_of(call) -> dict:
@@ -70052,19 +71158,22 @@ async def _enrich(user_id: int, track_id: str) -> None:
 async def smart_menu(call) -> None:
     await call.answer()
     user = _user_of(call)
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     rows: list[list[InlineKeyboardButton]] = []
     for kind, icon in (("genre", "🎼"), ("artist", "🎤")):
         for index, (value, count) in enumerate(music.smart_choices(user, kind)):
             rows.append([InlineKeyboardButton(
                 text=f"{icon} {value} ({count})",
                 callback_data=f"mus:sm:{kind[0]}:{index}")])
-    rows.append([InlineKeyboardButton(text="◀️ К музыке",
+    rows.append([InlineKeyboardButton(text=tr("mus.to_music", "◀️ К музыке"),
                                       callback_data="mus:menu")])
     await safe_edit(
         call,
-        "🎛 <b>Собрать подборку</b>\n\n"
-        "Плейлист соберётся из ваших треков с этим жанром или артистом. "
-        "Повторное нажатие пересоберёт его — новые треки добавятся.",
+        tr("mus.smart_title",
+           "🎛 <b>Собрать подборку</b>\n\n"
+           "Плейлист соберётся из ваших треков с этим жанром или артистом. "
+           "Повторное нажатие пересоберёт его — новые треки добавятся."),
         InlineKeyboardMarkup(inline_keyboard=rows),
     )
 
@@ -70075,16 +71184,21 @@ async def smart_build(call) -> None:
     # не влезут в 64 байта, а русские буквы занимают по два.
     parts = call.data.split(":", 3)
     if len(parts) < 4:
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(i18n.t("mus.stale", i18n.DEFAULT, "Запрос устарел."),
+                          show_alert=True)
         return
     _prefix, _sm, letter, raw_index = parts
     kind = "genre" if letter == "g" else "artist"
     user = _user_of(call)
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr_lang(lang, key, ru)
     choices = music.smart_choices(user, kind)
     try:
         value = choices[int(raw_index)][0]
     except (ValueError, IndexError):
-        await call.answer("Список изменился — откройте заново.", show_alert=True)
+        await call.answer(tr("mus.list_changed",
+                             "Список изменился — откройте заново."),
+                          show_alert=True)
         return
 
     ok, result = music.build_smart_playlist(user, kind, value)
@@ -70092,9 +71206,12 @@ async def smart_build(call) -> None:
         await call.answer(result, show_alert=True)
         return
     await storage.save(call.from_user.id)
-    await call.answer(f"Подборка «{result}» собрана.")
-    await safe_edit(call, f"✅ Подборка «{esc(result)}» собрана.\n\n"
-                          f"{music.describe(user, _role_of(call))}",
+    await call.answer(tr("mus.smart_alert", "Подборка «{name}» собрана.")
+                      .format(name=result))
+    await safe_edit(call,
+                    tr("mus.smart_done", "✅ Подборка «{name}» собрана.\n\n{describe}")
+                    .format(name=esc(result),
+                            describe=music.describe(user, _role_of(call))),
                     _menu(user, _role_of(call)))
 RADAR_FILE_173
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_search.py"
@@ -70133,13 +71250,17 @@ from aiogram.types import (
     Message,
 )
 
-from .. import features, music, music_social as social, musicsearch, shortener, storage, subscription
+from .. import features, i18n, music, music_social as social, musicsearch, shortener, storage, subscription
 from ..states import Form
 from ..textutils import esc
 from ..tg import safe_edit
 
 log = logging.getLogger("radar.handlers.music_search")
 router = Router(name="music_search")
+
+
+def _tr(lang: str, key: str, russian: str) -> str:
+    return i18n.t(key, lang, russian)
 _downloads = asyncio.Semaphore(2)
 DOWNLOAD_TIMEOUT = 360
 # Сколько секунд ждать завершения синхронного потока yt-dlp после отмены
@@ -70158,42 +71279,59 @@ def _callback_safe(text: str, limit: int = 58) -> str:
     return encoded[:limit].decode("utf-8", "ignore")
 
 
-def menu_kb() -> InlineKeyboardMarkup:
+def menu_kb(lang: str = i18n.DEFAULT) -> InlineKeyboardMarkup:
     """Статичная главная клавиатура каталога (для возвратов без счётчика)."""
+    tr = lambda key, ru: _tr(lang, key, ru)
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🏆 Топ", callback_data="mss:tops"),
-         InlineKeyboardButton(text="⭐ Избранное", callback_data="msc:saved")],
-        [InlineKeyboardButton(text="🔍 Поиск", callback_data="msc:ask")],
-        [InlineKeyboardButton(text="🎵 Плейлисты", callback_data="mss:list")],
-        [InlineKeyboardButton(text="🕘 История", callback_data="msc:history"),
-         InlineKeyboardButton(text="🎲 Случайный", callback_data="msc:random")],
-        [InlineKeyboardButton(text="🏆 Топ плейлистов", callback_data="mss:toppl")],
-        [InlineKeyboardButton(text="👤 Профиль", callback_data="mss:profile"),
-         InlineKeyboardButton(text="ℹ️ Помощь", callback_data="msc:help")],
-        [InlineKeyboardButton(text="◀️ К моей музыке", callback_data="mus:menu")],
+        [InlineKeyboardButton(text=tr("msc.top", "🏆 Топ"), callback_data="mss:tops"),
+         InlineKeyboardButton(text=tr("msc.favorites", "⭐ Избранное"),
+                              callback_data="msc:saved")],
+        [InlineKeyboardButton(text=tr("msc.search", "🔍 Поиск"), callback_data="msc:ask")],
+        [InlineKeyboardButton(text=tr("msc.playlists", "🎵 Плейлисты"),
+                              callback_data="mss:list")],
+        [InlineKeyboardButton(text=tr("msc.history", "🕘 История"),
+                              callback_data="msc:history"),
+         InlineKeyboardButton(text=tr("msc.random", "🎲 Случайный"),
+                              callback_data="msc:random")],
+        [InlineKeyboardButton(text=tr("msc.top_playlists", "🏆 Топ плейлистов"),
+                              callback_data="mss:toppl")],
+        [InlineKeyboardButton(text=tr("msc.profile", "👤 Профиль"),
+                              callback_data="mss:profile"),
+         InlineKeyboardButton(text=tr("msc.help", "ℹ️ Помощь"), callback_data="msc:help")],
+        [InlineKeyboardButton(text=tr("msc.to_my_music", "◀️ К моей музыке"),
+                              callback_data="mus:menu")],
     ])
 
 
-async def menu_kb_full(user_id: str | int) -> InlineKeyboardMarkup:
+async def menu_kb_full(user_id: str | int, lang: str = i18n.DEFAULT) -> InlineKeyboardMarkup:
     """Главная клавиатура со счётчиком плейлистов, как в not_a_music."""
     playlists = await social.user_playlists(user_id)
+    tr = lambda key, ru: _tr(lang, key, ru)
     rows: list[list[InlineKeyboardButton]] = [
-        [InlineKeyboardButton(text="🏆 Топ", callback_data="mss:tops"),
-         InlineKeyboardButton(text="⭐ Избранное", callback_data="msc:saved")],
-        [InlineKeyboardButton(text="🔍 Поиск", callback_data="msc:ask")],
-        [InlineKeyboardButton(text=f"🎵 Плейлисты ({len(playlists)})", callback_data="mss:list")],
-        [InlineKeyboardButton(text="🕘 История", callback_data="msc:history"),
-         InlineKeyboardButton(text="🎲 Случайный", callback_data="msc:random")],
-        [InlineKeyboardButton(text="🏆 Топ плейлистов", callback_data="mss:toppl")],
-        [InlineKeyboardButton(text="👤 Профиль", callback_data="mss:profile"),
-         InlineKeyboardButton(text="ℹ️ Помощь", callback_data="msc:help")],
-        [InlineKeyboardButton(text="◀️ К моей музыке", callback_data="mus:menu")],
+        [InlineKeyboardButton(text=tr("msc.top", "🏆 Топ"), callback_data="mss:tops"),
+         InlineKeyboardButton(text=tr("msc.favorites", "⭐ Избранное"),
+                              callback_data="msc:saved")],
+        [InlineKeyboardButton(text=tr("msc.search", "🔍 Поиск"), callback_data="msc:ask")],
+        [InlineKeyboardButton(text=tr("msc.playlists_count", "🎵 Плейлисты ({n})")
+                              .format(n=len(playlists)), callback_data="mss:list")],
+        [InlineKeyboardButton(text=tr("msc.history", "🕘 История"),
+                              callback_data="msc:history"),
+         InlineKeyboardButton(text=tr("msc.random", "🎲 Случайный"),
+                              callback_data="msc:random")],
+        [InlineKeyboardButton(text=tr("msc.top_playlists", "🏆 Топ плейлистов"),
+                              callback_data="mss:toppl")],
+        [InlineKeyboardButton(text=tr("msc.profile", "👤 Профиль"),
+                              callback_data="mss:profile"),
+         InlineKeyboardButton(text=tr("msc.help", "ℹ️ Помощь"), callback_data="msc:help")],
+        [InlineKeyboardButton(text=tr("msc.to_my_music", "◀️ К моей музыке"),
+                              callback_data="mus:menu")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def menu_text() -> str:
-    return (
+def menu_text(lang: str = i18n.DEFAULT) -> str:
+    return _tr(
+        lang, "msc.menu_text",
         "🎧 <b>Музыкальный каталог</b>\n\n"
         "Ищите бесплатные записи SoundCloud; при недоступности используется "
         "YouTube. Нажмите на трек, чтобы прослушать его в Telegram."
@@ -70204,30 +71342,35 @@ def _enabled() -> bool:
     return features.enabled("music_search")
 
 
-def track_label(track: dict[str, Any]) -> str:
+def track_label(track: dict[str, Any], lang: str = i18n.DEFAULT) -> str:
     return musicsearch.track_display_name(
-        str(track.get("artist") or ""), str(track.get("title") or "Трек")
-    ) or "Трек"
+        str(track.get("artist") or ""),
+        str(track.get("title") or _tr(lang, "mus.track", "Трек"))
+    ) or _tr(lang, "mus.track", "Трек")
 
 
-def track_card_text(track: dict[str, Any] | None) -> str:
+def track_card_text(track: dict[str, Any] | None,
+                    lang: str = i18n.DEFAULT) -> str:
     """Текст карточки трека: название и длительность."""
     if not track:
-        return "🎵 <b>Трек недоступен</b>"
+        return _tr(lang, "msc.track_unavailable", "🎵 <b>Трек недоступен</b>")
     duration = int(track.get("duration") or 0)
     length = f"\n⏱ {duration // 60}:{duration % 60:02d}" if duration else ""
-    return f"🎵 <b>{esc(track_label(track))}</b>{length}"
+    return f"🎵 <b>{esc(track_label(track, lang))}</b>{length}"
 
 
 async def track_kb(track_id: str, user: dict, *, back: str = "msc:menu",
                    next_cb: str | None = None, role: str | None = None,
-                   uid: str | int | None = None) -> InlineKeyboardMarkup:
+                   uid: str | int | None = None,
+                   lang: str = i18n.DEFAULT) -> InlineKeyboardMarkup:
     uid_key = str(uid if uid is not None else (user.get("id") or user.get("uid") or ""))
     state = await social.reaction_state(track_id, uid_key)
     saved = track_id in music.saved_tracks(user)
     local = music.find_by_source(user, track_id)
+    tr = lambda key, ru: _tr(lang, key, ru)
     rows: list[list[InlineKeyboardButton]] = [
-        [InlineKeyboardButton(text="▶️ Слушать", callback_data=f"msc:play:{track_id}")],
+        [InlineKeyboardButton(text=tr("msc.listen", "▶️ Слушать"),
+                              callback_data=f"msc:play:{track_id}")],
         [InlineKeyboardButton(
             text=f"{'❤️' if state['liked'] else '🤍'} {state['likes']}",
             callback_data=f"mss:like:{track_id}"),
@@ -70235,54 +71378,67 @@ async def track_kb(track_id: str, user: dict, *, back: str = "msc:menu",
             text=f"{'💔' if state['disliked'] else '👎'} {state['dislikes']}",
             callback_data=f"mss:dislike:{track_id}"),
          InlineKeyboardButton(text=f"👁 {state['views']}", callback_data="msc:noop")],
-        [InlineKeyboardButton(text="⭐ Убрать" if saved else "⭐ В избранное",
+        [InlineKeyboardButton(text=tr("msc.remove_fav", "⭐ Убрать")
+                              if saved else tr("msc.add_fav", "⭐ В избранное"),
                               callback_data=f"mss:save:{track_id}"),
-         InlineKeyboardButton(text="➕ В плейлист", callback_data=f"mss:add:{track_id}")],
+         InlineKeyboardButton(text=tr("msc.add_playlist", "➕ В плейлист"),
+                              callback_data=f"mss:add:{track_id}")],
     ]
     if local:
         # Трек уже в локальной библиотеке: предлагаем и локальные плейлисты.
         for idx, pl in enumerate(music.playlists_of(user)):
             mark = "➖" if local["id"] in (pl.get("tracks") or []) else "➕"
             rows.append([InlineKeyboardButton(
-                text=f"{mark} «{pl['name'][:30]}» (мои треки)",
+                text=tr("msc.local_playlist", "{mark} «{name}» (мои треки)")
+                    .format(mark=mark, name=pl['name'][:30]),
                 callback_data=f"mss:localpl:{idx}:{track_id}")])
     if subscription.active(user, role):
         if local:
-            rows.append([InlineKeyboardButton(text="✅ Уже в «Моих треках»",
-                                              callback_data="msc:noop")])
+            rows.append([InlineKeyboardButton(
+                text=tr("msc.already_local", "✅ Уже в «Моих треках»"),
+                callback_data="msc:noop")])
         else:
-            rows.append([InlineKeyboardButton(text="💾 Сохранить в мои треки",
-                                              callback_data=f"mss:tolocal:{track_id}")])
+            rows.append([InlineKeyboardButton(
+                text=tr("msc.save_local", "💾 Сохранить в мои треки"),
+                callback_data=f"mss:tolocal:{track_id}")])
     if next_cb:
-        rows.append([InlineKeyboardButton(text="▶️ Слушать следующий", callback_data=next_cb)])
-    rows.append([InlineKeyboardButton(text="✈️ Поделиться", switch_inline_query=f"track:{track_id}")])
-    rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data=back)])
+        rows.append([InlineKeyboardButton(
+            text=tr("msc.listen_next", "▶️ Слушать следующий"), callback_data=next_cb)])
+    rows.append([InlineKeyboardButton(text=tr("msc.share", "✈️ Поделиться"),
+                                      switch_inline_query=f"track:{track_id}")])
+    rows.append([InlineKeyboardButton(text=tr("msc.back", "◀️ Назад"),
+                                      callback_data=back)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _tracks_text(tracks: list[dict[str, Any]]) -> str:
+def _tracks_text(tracks: list[dict[str, Any]],
+                 lang: str = i18n.DEFAULT) -> str:
     lines = []
     for index, track in enumerate(tracks, 1):
         duration = int(track.get("duration") or 0)
         length = f" · {duration // 60}:{duration % 60:02d}" if duration else ""
-        lines.append(f"{index}. {esc(track_label(track))}{length}")
+        lines.append(f"{index}. {esc(track_label(track, lang))}{length}")
     return "\n".join(lines)
 
 
 def _tracks_kb(tracks: list[dict[str, Any]], *, page: int = 1,
-               has_next: bool = False, back: str = "msc:menu") -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=f"🎵 {track_label(track)[:55]}",
+               has_next: bool = False, back: str = "msc:menu",
+               lang: str = i18n.DEFAULT) -> InlineKeyboardMarkup:
+    tr = lambda key, ru: _tr(lang, key, ru)
+    rows = [[InlineKeyboardButton(text=f"🎵 {track_label(track, lang)[:55]}",
                                   callback_data=f"msc:track:{track['id']}")]
             for track in tracks if track.get("id")]
     if page > 1 or has_next:
         nav = []
         if page > 1:
             nav.append(InlineKeyboardButton(text="◀️", callback_data=f"msc:page:{page - 1}"))
-        nav.append(InlineKeyboardButton(text=f"Стр. {page}", callback_data="msc:noop"))
+        nav.append(InlineKeyboardButton(text=tr("msc.page", "Стр. {page}")
+                                        .format(page=page), callback_data="msc:noop"))
         if has_next:
             nav.append(InlineKeyboardButton(text="▶️", callback_data=f"msc:page:{page + 1}"))
         rows.append(nav)
-    rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data=back)])
+    rows.append([InlineKeyboardButton(text=tr("msc.catalog", "◀️ Каталог"),
+                                      callback_data=back)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -70302,26 +71458,30 @@ async def _set_queue(state, key: str, queue: list[str], index: int = 0) -> None:
 
 
 async def _show_search(target: Message | Any, query: str, page: int = 1,
-                       *, edit: bool = False, state=None) -> None:
+                       *, edit: bool = False, state=None,
+                       lang: str = i18n.DEFAULT) -> None:
     client = musicsearch.MusicSearchClient(metadata=musicsearch.catalog_get)
+    tr = lambda key, ru: _tr(lang, key, ru)
     try:
         result = await client.search_track(query, page=page)
     except Exception as exc:  # noqa: BLE001
         log.info("Музыкальный поиск недоступен: %s", exc)
-        text = "❌ Каталог сейчас недоступен. Попробуйте ещё раз немного позже."
+        text = tr("msc.catalog_unavailable",
+                  "❌ Каталог сейчас недоступен. Попробуйте ещё раз немного позже.")
         if edit:
-            await safe_edit(target, text, menu_kb())
+            await safe_edit(target, text, menu_kb(lang))
         else:
-            await target.answer(text, reply_markup=menu_kb())
+            await target.answer(text, reply_markup=menu_kb(lang))
         return
     tracks = result.get("items") or []
     await musicsearch.catalog_merge(tracks)
     if not tracks:
-        text = f"😔 По запросу «{esc(query)}» ничего не найдено."
+        text = tr("msc.not_found", "😔 По запросу «{query}» ничего не найдено.")\
+            .format(query=esc(query))
     else:
-        text = f"🔍 <b>{esc(query)}</b>\n\n{_tracks_text(tracks)}"
+        text = f"🔍 <b>{esc(query)}</b>\n\n{_tracks_text(tracks, lang)}"
     last_page = int((result.get("paginationInfo") or {}).get("lastPage") or page)
-    markup = _tracks_kb(tracks, page=page, has_next=last_page > page)
+    markup = _tracks_kb(tracks, page=page, has_next=last_page > page, lang=lang)
     if state is not None:
         await state.update_data(music_query=query)
         await _set_queue(
@@ -70337,27 +71497,31 @@ async def _show_search(target: Message | Any, query: str, page: int = 1,
 
 @router.message(Command("findmusic", "catalog"))
 async def cmd_catalog(message: Message, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await message.answer("🎧 Поиск музыки отключён администратором.")
+        await message.answer(_tr(lang, "msc.disabled_admin",
+                                 "🎧 Поиск музыки отключён администратором."))
         return
     query = (message.text or "").split(maxsplit=1)
     if len(query) > 1 and query[1].strip():
         social.remember_query(user, query[1])
         await state.update_data(music_query=query[1].strip())
         await storage.save(message.from_user.id)
-        await _show_search(message, query[1].strip(), state=state)
+        await _show_search(message, query[1].strip(), state=state, lang=lang)
         return
-    await message.answer(menu_text(), reply_markup=menu_kb())
+    await message.answer(menu_text(lang), reply_markup=menu_kb(lang))
 
 
 @router.callback_query(F.data == "msc:menu")
 async def catalog_menu(call, state) -> None:
     await state.clear()
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(i18n.t("msc.disabled_alert", i18n.DEFAULT,
+                                 "Поиск музыки отключён."), show_alert=True)
         return
+    lang = i18n.language_of(storage.get_user(call.from_user.id))
     await call.answer()
-    await safe_edit(call, menu_text(), await menu_kb_full(call.from_user.id))
+    await safe_edit(call, menu_text(lang), await menu_kb_full(call.from_user.id, lang))
 
 
 @router.callback_query(F.data == "msc:noop")
@@ -70368,25 +71532,34 @@ async def noop(call) -> None:
 @router.callback_query(F.data == "msc:ask")
 async def ask_query(call, user: dict) -> None:
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(i18n.language_of(user), "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr(lang, key, ru)
     queries = social.recent_queries(user)
     rows: list[list[InlineKeyboardButton]] = []
     for index, item in enumerate(queries):
         rows.append([InlineKeyboardButton(
             text=f"🔁 {item[:35]}",
             callback_data=f"msc:q:{index}")])
-    rows.append([InlineKeyboardButton(text="✏️ Новый запрос", callback_data="msc:typed")])
-    rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:cancel")])
+    rows.append([InlineKeyboardButton(text=tr("msc.new_query", "✏️ Новый запрос"),
+                                      callback_data="msc:typed")])
+    rows.append([InlineKeyboardButton(text=tr("msc.catalog", "◀️ Каталог"),
+                                      callback_data="msc:cancel")])
     await call.answer()
-    await safe_edit(call, "🔍 <b>Поиск</b>\n\nНажмите недавний запрос или введите новый.",
+    await safe_edit(call,
+                    tr("msc.search_prompt",
+                       "🔍 <b>Поиск</b>\n\nНажмите недавний запрос или введите новый."),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data.startswith("msc:q:"))
 async def quick_query(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     # Индекс в списке недавних запросов, а не обрезанный текст: иначе
     # длинный запрос (до MAX_QUERY=200) сохранялся в истории усечённым.
@@ -70398,25 +71571,30 @@ async def quick_query(call, user: dict, state) -> None:
     else:
         query = raw
     if not query:
-        await call.answer("Запрос устарел — введите новый.", show_alert=True)
+        await call.answer(_tr(lang, "msc.stale_query",
+                              "Запрос устарел — введите новый."), show_alert=True)
         return
     social.remember_query(user, query)
     await state.update_data(music_query=query)
     await storage.save(call.from_user.id)
     await call.answer()
-    await _show_search(call, query, edit=True, state=state)
+    await _show_search(call, query, edit=True, state=state, lang=lang)
 
 
 @router.callback_query(F.data == "msc:typed")
 async def typed_query(call, state) -> None:
+    lang = i18n.language_of(storage.get_user(call.from_user.id))
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     await state.set_state(Form.music_query)
     await call.answer()
-    await safe_edit(call, "🔍 Введите исполнителя и название трека:",
+    await safe_edit(call, _tr(lang, "msc.type_query",
+                              "🔍 Введите исполнителя и название трека:"),
                     InlineKeyboardMarkup(inline_keyboard=[[
-                        InlineKeyboardButton(text="◀️ Отмена", callback_data="msc:cancel")
+                        InlineKeyboardButton(text=_tr(lang, "msc.cancel", "◀️ Отмена"),
+                                             callback_data="msc:cancel")
                     ]]))
 
 
@@ -70424,55 +71602,65 @@ async def typed_query(call, state) -> None:
 async def cancel(call, state) -> None:
     await state.clear()
     await call.answer()
-    await safe_edit(call, menu_text(), await menu_kb_full(call.from_user.id))
+    lang = i18n.language_of(storage.get_user(call.from_user.id))
+    await safe_edit(call, menu_text(lang), await menu_kb_full(call.from_user.id, lang))
 
 
 @router.message(Form.music_query)
 async def take_query(message: Message, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
         await state.clear()
         return
     if (message.text or "").strip().lower() == "/cancel":
         await state.clear()
-        await message.answer("Поиск отменён.", reply_markup=menu_kb())
+        await message.answer(_tr(lang, "msc.query_cancelled", "Поиск отменён."),
+                             reply_markup=menu_kb(lang))
         return
     query = (message.text or "").strip()[:musicsearch.MusicSearchClient.MAX_QUERY]
     if not query:
-        await message.answer("Введите текст запроса.")
+        await message.answer(_tr(lang, "msc.enter_query", "Введите текст запроса."))
         return
     social.remember_query(user, query)
     await state.update_data(music_query=query)
-    await _show_search(message, query, state=state)
+    await _show_search(message, query, state=state, lang=lang)
 
 
 @router.callback_query(F.data.startswith("msc:page:"))
 async def search_page(call, state) -> None:
+    lang = i18n.language_of(storage.get_user(call.from_user.id))
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     raw_page = call.data.rsplit(":", 1)[1]
     if not raw_page.isdigit():
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(_tr(lang, "mus.stale", "Запрос устарел."), show_alert=True)
         return
     page = max(1, int(raw_page))
     query = str((await state.get_data()).get("music_query") or "")
     await call.answer()
     if not query:
-        await safe_edit(call, "Запрос устарел. Найдите трек ещё раз.", menu_kb())
+        await safe_edit(call, _tr(lang, "msc.stale_retry",
+                                  "Запрос устарел. Найдите трек ещё раз."),
+                        menu_kb(lang))
         return
-    await _show_search(call, query, page, edit=True, state=state)
+    await _show_search(call, query, page, edit=True, state=state, lang=lang)
 
 
 @router.callback_query(F.data == "msc:next")
 async def play_next(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     data = await state.get_data()
     queue = list(data.get("music_queue") or [])
     index = int(data.get("music_queue_index") or 0) + 1
     if index >= len(queue):
-        await call.answer("Это последний трек в выдаче.", show_alert=True)
+        await call.answer(_tr(lang, "msc.last_track",
+                              "Это последний трек в выдаче."), show_alert=True)
         return
     await state.update_data(music_queue_index=index)
     track_id = str(queue[index])
@@ -70482,21 +71670,25 @@ async def play_next(call, user: dict, state) -> None:
     if track:
         next_cb = "msc:next" if index < len(queue) - 1 else None
         await call.bot.send_message(
-            call.from_user.id, track_card_text(track),
+            call.from_user.id, track_card_text(track, lang),
             reply_markup=await track_kb(track_id, user, role=None,
-                                       uid=call.from_user.id, next_cb=next_cb),
+                                       uid=call.from_user.id, next_cb=next_cb,
+                                       lang=lang),
         )
 
 
 @router.callback_query(F.data.startswith("msc:track:"))
 async def track_card(call, user: dict, role: str, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     track = await musicsearch.catalog_get(track_id)
     if not track:
-        await call.answer("Метаданные устарели, повторите поиск.", show_alert=True)
+        await call.answer(_tr(lang, "msc.meta_stale",
+                              "Метаданные устарели, повторите поиск."), show_alert=True)
         return
     data = await state.get_data()
     queue = [str(item) for item in (data.get("music_queue") or []) if item]
@@ -70505,29 +71697,33 @@ async def track_card(call, user: dict, role: str, state) -> None:
     if index >= 0:
         await state.update_data(music_queue_index=index)
     await call.answer()
-    await safe_edit(call, track_card_text(track),
+    await safe_edit(call, track_card_text(track, lang),
                     await track_kb(track_id, user, role=role,
-                                   uid=call.from_user.id, next_cb=next_cb))
+                                   uid=call.from_user.id, next_cb=next_cb,
+                                   lang=lang))
 
 
 async def send_track(call, user: dict, track_id: str) -> None:
     """Отдать file_id либо скачать во временный буфер и закэшировать ответ."""
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track = await musicsearch.catalog_get(track_id)
     if not track:
-        await call.answer("Трек не найден. Повторите поиск.", show_alert=True)
+        await call.answer(_tr(lang, "msc.track_not_found",
+                              "Трек не найден. Повторите поиск."), show_alert=True)
         return
     await call.answer()
     chat_id = call.message.chat.id if call.message else call.from_user.id
     cached = await musicsearch.file_id_get(track_id)
-    caption = f"🎵 {esc(track_label(track))}"
+    caption = f"🎵 {esc(track_label(track, lang))}"
     if cached:
         try:
             await call.bot.send_audio(
                 chat_id, cached, caption=caption,
-                title=str(track.get("title") or "Трек")[:64],
+                title=str(track.get("title") or _tr(lang, "mus.track", "Трек"))[:64],
                 performer=str(track.get("artist") or "")[:64] or None,
                 duration=int(track.get("duration") or 0) or None,
                 request_timeout=600,
@@ -70541,8 +71737,10 @@ async def send_track(call, user: dict, track_id: str) -> None:
             await storage.save(call.from_user.id)
             return
 
-    progress = await call.bot.send_message(chat_id, "⏳ Подбираю аудиодорожку…")
-    reporter = musicsearch.TelegramProgressReporter(progress.edit_text, track_label(track))
+    progress = await call.bot.send_message(
+        chat_id, _tr(lang, "msc.picking_audio", "⏳ Подбираю аудиодорожку…"))
+    reporter = musicsearch.TelegramProgressReporter(progress.edit_text,
+                                                    track_label(track, lang))
     try:
         async with _downloads:
             client = musicsearch.MusicSearchClient(metadata=musicsearch.catalog_get)
@@ -70554,11 +71752,11 @@ async def send_track(call, user: dict, track_id: str) -> None:
             if not payload or len(payload) > musicsearch.MAX_DOWNLOAD_BYTES:
                 raise musicsearch.TrackUnavailable("недопустимый размер аудио")
             ext = str(getattr(buffer, "ext", "") or "bin").lower().lstrip(".")
-            filename = f"{track_label(track)[:80] or 'track'}.{ext}"
+            filename = f"{track_label(track, lang)[:80] or 'track'}.{ext}"
             if ext in ("mp3", "m4a"):
                 sent = await call.bot.send_audio(
                     chat_id, BufferedInputFile(payload, filename=filename), caption=caption,
-                    title=str(track.get("title") or "Трек")[:64],
+                    title=str(track.get("title") or _tr(lang, "mus.track", "Трек"))[:64],
                     performer=str(track.get("artist") or "")[:64] or None,
                     duration=int(track.get("duration") or 0) or None,
                     request_timeout=600,
@@ -70573,13 +71771,16 @@ async def send_track(call, user: dict, track_id: str) -> None:
         finally:
             buffer.close()
     except (TimeoutError, asyncio.TimeoutError):
-        await progress.edit_text("⏱ Загрузка заняла слишком много времени. Попробуйте позже.")
+        await progress.edit_text(_tr(lang, "msc.slow_download",
+                                     "⏱ Загрузка заняла слишком много времени. "
+                                     "Попробуйте позже."))
         return
     except Exception as exc:  # noqa: BLE001
         log.info("Трек %s не скачан: %s", track_id, exc)
         await progress.edit_text(
-            "❌ Не удалось получить полноценную бесплатную запись. "
-            "Возможны DRM, премиум-превью или ограничение источника."
+            _tr(lang, "msc.download_failed",
+                "❌ Не удалось получить полноценную бесплатную запись. "
+                "Возможны DRM, премиум-превью или ограничение источника.")
         )
         return
     file_id = (getattr(getattr(sent, "audio", None), "file_id", "")
@@ -70648,34 +71849,42 @@ async def _download_track_payload(call, track_id: str):
 
 @router.callback_query(F.data.startswith("mss:tolocal:"))
 async def save_to_local(call, user: dict, role: str, state=None) -> None:
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr(lang, key, ru)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(tr("msc.disabled_alert", "Поиск музыки отключён."), show_alert=True)
         return
 
     if not subscription.active(user, role):
-        await call.answer("Сохранение в личную библиотеку — только по подписке.",
+        await call.answer(tr("msc.subscription_only",
+                             "Сохранение в личную библиотеку — только по подписке."),
                           show_alert=True)
         return
     if len(music.tracks_of(user)) >= music.track_limit(user, role):
-        await call.answer(f"Хранилище заполнено ({music.track_limit(user, role)} треков).",
+        await call.answer(tr("msc.storage_full",
+                             "Хранилище заполнено ({n} треков).")
+                          .format(n=music.track_limit(user, role)),
                           show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     track = await musicsearch.catalog_get(track_id)
     if not track:
-        await call.answer("Трек не найден.", show_alert=True)
+        await call.answer(_tr(lang, "msc.track_not_found",
+                              "Трек не найден. Повторите поиск."), show_alert=True)
         return
-    await call.answer("Сохраняю…")
+    await call.answer(_tr(lang, "msc.saving", "Сохраняю…"))
     if call.message:
         try:
-            await call.message.edit_text("⏳ Сохраняю трек в личную библиотеку…")
+            await call.message.edit_text(_tr(lang, "msc.saving_local",
+                                             "⏳ Сохраняю трек в личную библиотеку…"))
         except Exception:  # noqa: BLE001
             pass
     payload, ext = await _download_track_payload(call, track_id)
     if payload is None:
         if call.message:
             try:
-                await call.message.edit_text("❌ Не удалось сохранить: источник недоступен.")
+                await call.message.edit_text(_tr(lang, "msc.save_failed",
+                                                 "❌ Не удалось сохранить: источник недоступен."))
             except Exception:  # noqa: BLE001
                 pass
         return
@@ -70684,25 +71893,29 @@ async def save_to_local(call, user: dict, role: str, state=None) -> None:
     if len(music.tracks_of(user)) >= music.track_limit(user, role):
         if call.message:
             try:
-                await call.message.edit_text("❌ Хранилище заполнено — трек не сохранён.")
+                await call.message.edit_text(_tr(lang, "msc.not_saved",
+                                                 "❌ Хранилище заполнено — трек не сохранён."))
             except Exception:  # noqa: BLE001
                 pass
         return
     new_id = secrets_module.token_hex(8)
-    if not music.add_track(user, new_id, name=str(track.get("title") or "Трек"), ext=ext,
-                           size=len(payload), artist=str(track.get("artist") or ""),
+    if not music.add_track(user, new_id, name=str(track.get("title") or _tr(lang, "mus.track", "Трек")),
+                           ext=ext, size=len(payload), artist=str(track.get("artist") or ""),
                            title=str(track.get("title") or ""), source=track_id):
         if call.message:
             try:
-                await call.message.edit_text("❌ Хранилище заполнено — трек не сохранён.")
+                await call.message.edit_text(_tr(lang, "msc.not_saved",
+                                                 "❌ Хранилище заполнено — трек не сохранён."))
             except Exception:  # noqa: BLE001
                 pass
         return
     await _set_queue(state, _queue_page_key("local", 0), [new_id])
     await music.store(new_id, ext, payload)
     await storage.save(call.from_user.id)
-    text = (f"✅ Сохранено в «Мои треки»: <b>{esc(track_label(track))[:80]}</b>\n"
-            + music.describe(user, role))
+    text = _tr(lang, "msc.saved_local",
+               "✅ Сохранено в «Мои треки»: <b>{label}</b>\n{describe}") \
+        .format(label=esc(track_label(track, lang))[:80],
+                describe=music.describe(user, role))
     if call.message:
         try:
             await call.message.edit_text(text)
@@ -70719,46 +71932,52 @@ async def toggle_local_playlist(call, user: dict, role: str) -> None:
     ``mss:localpl:<индекс плейлиста>:<каталоговый id>`` — плейлист берём
     по индексу, чтобы имя могло содержать любые символы.
     """
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr(lang, key, ru)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(tr("msc.disabled_alert", "Поиск музыки отключён."), show_alert=True)
         return
     parts = call.data.split(":", 3)
     if len(parts) < 4:
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(tr("mus.stale", "Запрос устарел."), show_alert=True)
         return
     try:
         idx = int(parts[2])
     except ValueError:
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(tr("mus.stale", "Запрос устарел."), show_alert=True)
         return
     catalog_id = parts[3]
     playlists = music.playlists_of(user)
     if idx < 0 or idx >= len(playlists):
-        await call.answer("Плейлист не найден.", show_alert=True)
+        await call.answer(tr("mus.playlist_not_found", "Плейлист не найден."), show_alert=True)
         return
     local = music.find_by_source(user, catalog_id)
     if local is None:
-        await call.answer("Сначала сохраните трек в «Мои треки».", show_alert=True)
+        await call.answer(tr("msc.save_first", "Сначала сохраните трек в «Мои треки»."),
+                          show_alert=True)
         return
     playlist = playlists[idx]
     result = music.toggle_in_playlist(user, playlist["name"], local["id"])
     if result is None:
-        await call.answer("Плейлист не найден.", show_alert=True)
+        await call.answer(tr("mus.playlist_not_found", "Плейлист не найден."), show_alert=True)
         return
     await storage.save(call.from_user.id)
-    await call.answer("Добавлен в плейлист." if result else "Убран из плейлиста.")
+    await call.answer(tr("mus.added_to_playlist", "Добавлен в плейлист.")
+                      if result else tr("mus.removed_from_playlist", "Убран из плейлиста."))
     # Вернуть каталоговую карточку с обновлёнными метками.
     await track_card(call, user, role)
 
 
 def _list_nav(prefix: str, page: int, total: int,
-              *, clear: str | None = None) -> list[InlineKeyboardButton]:
+              *, clear: str | None = None,
+              lang: str = i18n.DEFAULT) -> list[InlineKeyboardButton]:
     """Навигация по спискам избранного и истории."""
     nav = []
     if page > 1:
         nav.append(InlineKeyboardButton(
             text="◀️", callback_data=f"msc:{prefix}:{page - 1}"))
-    nav.append(InlineKeyboardButton(text=f"Стр. {page}", callback_data="msc:noop"))
+    nav.append(InlineKeyboardButton(text=_tr(lang, "msc.page", "Стр. {page}")
+                                    .format(page=page), callback_data="msc:noop"))
     if page * _PAGE_SIZE < total:
         nav.append(InlineKeyboardButton(
             text="▶️", callback_data=f"msc:{prefix}:{page + 1}"))
@@ -70766,6 +71985,8 @@ def _list_nav(prefix: str, page: int, total: int,
 
 
 async def _show_saved(call, user: dict, state, page: int = 1) -> None:
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr(lang, key, ru)
     all_ids = music.saved_tracks(user)
     start = (page - 1) * _PAGE_SIZE
     chunk = all_ids[start:start + _PAGE_SIZE]
@@ -70777,29 +71998,32 @@ async def _show_saved(call, user: dict, state, page: int = 1) -> None:
     queue = [item["id"] for item in tracks]
     rows = []
     for track in tracks:
-        label = track_label(track)[:40]
+        label = track_label(track, lang)[:40]
         rows.append([
             InlineKeyboardButton(text=f"▶️ {label}", callback_data=f"msc:track:{track['id']}"),
             InlineKeyboardButton(text="❌", callback_data=f"mss:frem:{track['id']}"),
         ])
     if len(all_ids) > _PAGE_SIZE:
-        rows.append(_list_nav("savedpage", page, len(all_ids)))
-    rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:menu")])
+        rows.append(_list_nav("savedpage", page, len(all_ids), lang=lang))
+    rows.append([InlineKeyboardButton(text=tr("msc.catalog", "◀️ Каталог"),
+                                      callback_data="msc:menu")])
     if len(queue) > 1:
-        rows.append([InlineKeyboardButton(text="▶️ Слушать всё",
+        rows.append([InlineKeyboardButton(text=tr("msc.play_all", "▶️ Слушать всё"),
                                           callback_data="msc:queue:saved")])
     await _set_queue(state, _queue_page_key("saved", page), queue)
     if state is not None:
         await state.update_data(music_saved_page=page)
-    await safe_edit(call, f"⭐ <b>Избранное</b> ({len(all_ids)})\n\n"
-                    + (_tracks_text(tracks) or "Пока пусто."),
+    await safe_edit(call, tr("msc.favorites_title", "⭐ <b>Избранное</b> ({n})\n\n{empty}")
+                    .format(n=len(all_ids),
+                            empty=_tracks_text(tracks, lang) or tr("msc.empty", "Пока пусто.")),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data == "msc:saved")
 async def saved(call, user: dict, state) -> None:
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(i18n.language_of(user), "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     await call.answer()
     await _show_saved(call, user, state, 1)
@@ -70807,12 +72031,14 @@ async def saved(call, user: dict, state) -> None:
 
 @router.callback_query(F.data.startswith("msc:savedpage:"))
 async def saved_page(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     raw = call.data.rsplit(":", 1)[1]
     if not raw.isdigit():
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(_tr(lang, "mus.stale", "Запрос устарел."), show_alert=True)
         return
     await call.answer()
     await _show_saved(call, user, state, max(1, int(raw)))
@@ -70820,19 +72046,23 @@ async def saved_page(call, user: dict, state) -> None:
 
 @router.callback_query(F.data.startswith("mss:frem:"))
 async def fav_remove(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     music.toggle_saved(user, track_id)
     await storage.save(call.from_user.id)
-    await call.answer("Убрано из избранного")
+    await call.answer(_tr(lang, "msc.removed_fav", "Убрано из избранного"))
     data = await state.get_data() if state is not None else {}
     page = max(1, int(data.get("music_saved_page") or 1))
     await _show_saved(call, user, state, page)
 
 
 async def _show_history(call, user: dict, state, page: int = 1) -> None:
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr(lang, key, ru)
     all_items = social.history_of(user)
     start = (page - 1) * _PAGE_SIZE
     items = all_items[start:start + _PAGE_SIZE]
@@ -70844,31 +72074,35 @@ async def _show_history(call, user: dict, state, page: int = 1) -> None:
     queue = [item["id"] for item in tracks]
     rows = []
     for track in tracks:
-        label = track_label(track)[:40]
+        label = track_label(track, lang)[:40]
         rows.append([
             InlineKeyboardButton(text=f"▶️ {label}", callback_data=f"msc:track:{track['id']}"),
             InlineKeyboardButton(text="❌", callback_data=f"mss:hrem:{track['id']}"),
         ])
     if len(all_items) > _PAGE_SIZE:
-        rows.append(_list_nav("histpage", page, len(all_items)))
+        rows.append(_list_nav("histpage", page, len(all_items), lang=lang))
     if items:
-        rows.append([InlineKeyboardButton(text="🗑 Очистить историю", callback_data="mss:hclr")])
-    rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:menu")])
+        rows.append([InlineKeyboardButton(text=tr("msc.clear_history", "🗑 Очистить историю"),
+                                          callback_data="mss:hclr")])
+    rows.append([InlineKeyboardButton(text=tr("msc.catalog", "◀️ Каталог"),
+                                      callback_data="msc:menu")])
     if len(queue) > 1:
-        rows.append([InlineKeyboardButton(text="▶️ Слушать всё",
+        rows.append([InlineKeyboardButton(text=tr("msc.play_all", "▶️ Слушать всё"),
                                           callback_data="msc:queue:history")])
     await _set_queue(state, _queue_page_key("history", page), queue)
     if state is not None:
         await state.update_data(music_history_page=page)
-    await safe_edit(call, f"🕘 <b>История за 30 дней</b> ({len(all_items)})\n\n"
-                    + (_tracks_text(tracks) or "Пока пусто."),
+    await safe_edit(call, tr("msc.history_title", "🕘 <b>История за 30 дней</b> ({n})\n\n{empty}")
+                    .format(n=len(all_items),
+                            empty=_tracks_text(tracks, lang) or tr("msc.empty", "Пока пусто.")),
                     InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data == "msc:history")
 async def history(call, user: dict, state) -> None:
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(i18n.language_of(user), "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     await call.answer()
     await _show_history(call, user, state, 1)
@@ -70876,12 +72110,14 @@ async def history(call, user: dict, state) -> None:
 
 @router.callback_query(F.data.startswith("msc:histpage:"))
 async def history_page(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     raw = call.data.rsplit(":", 1)[1]
     if not raw.isdigit():
-        await call.answer("Запрос устарел.", show_alert=True)
+        await call.answer(_tr(lang, "mus.stale", "Запрос устарел."), show_alert=True)
         return
     await call.answer()
     await _show_history(call, user, state, max(1, int(raw)))
@@ -70889,13 +72125,15 @@ async def history_page(call, user: dict, state) -> None:
 
 @router.callback_query(F.data.startswith("mss:hrem:"))
 async def hist_remove(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     social.remove_history(user, track_id)
     await storage.save(call.from_user.id)
-    await call.answer("Убрано из истории")
+    await call.answer(_tr(lang, "msc.removed_history", "Убрано из истории"))
     data = await state.get_data() if state is not None else {}
     page = max(1, int(data.get("music_history_page") or 1))
     await _show_history(call, user, state, page)
@@ -70903,12 +72141,14 @@ async def hist_remove(call, user: dict, state) -> None:
 
 @router.callback_query(F.data == "mss:hclr")
 async def hist_clear(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     social.clear_history(user)
     await storage.save(call.from_user.id)
-    await call.answer("История очищена")
+    await call.answer(_tr(lang, "msc.history_cleared", "История очищена"))
     await _show_history(call, user, state, 1)
 
 
@@ -70925,66 +72165,80 @@ async def play_history_queue(call, user: dict, state) -> None:
 
 
 async def _play_list_queue(call, user: dict, state, prefix: str) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     data = await state.get_data() if state is not None else {}
     queue = [str(item) for item in (data.get("music_queue") or []) if item]
     key = str(data.get("music_queue_key") or "")
     if not queue or not key.startswith(f"music_queue:{prefix}:"):
-        await call.answer("Список устарел — откройте его заново.", show_alert=True)
+        await call.answer(_tr(lang, "msc.stale_list",
+                              "Список устарел — откройте его заново."), show_alert=True)
         return
     await call.answer()
     await send_track(call, user, queue[0])
     track = await musicsearch.catalog_get(queue[0])
     if track:
         await call.bot.send_message(
-            call.from_user.id, track_card_text(track),
+            call.from_user.id, track_card_text(track, lang),
             reply_markup=await track_kb(
                 queue[0], user, role=None, uid=call.from_user.id,
-                next_cb="msc:next" if len(queue) > 1 else None,
+                next_cb="msc:next" if len(queue) > 1 else None, lang=lang,
             ),
         )
 
 
 @router.callback_query(F.data == "msc:random")
 async def random_track(call, user: dict, role: str, state) -> None:
+    lang = i18n.language_of(user)
     if not _enabled():
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track = await social.random_track()
     await call.answer()
     if not track:
-        await safe_edit(call, "Каталог пока пуст — сначала выполните поиск.", menu_kb())
+        await safe_edit(call, _tr(lang, "msc.catalog_empty",
+                                  "Каталог пока пуст — сначала выполните поиск."),
+                        menu_kb(lang))
         return
     await _set_queue(state, _queue_page_key("random", 1), [str(track["id"])])
-    await safe_edit(call, f"🎲 <b>{esc(track_label(track))}</b>",
-                    await track_kb(track["id"], user, role=role, uid=call.from_user.id))
+    await safe_edit(call, _tr(lang, "msc.search_head", "🎲 <b>{query}</b>")
+                    .format(query=esc(track_label(track, lang))),
+                    await track_kb(track["id"], user, role=role, uid=call.from_user.id,
+                                   lang=lang))
 
 
 @router.callback_query(F.data == "msc:help")
 async def help_section(call) -> None:
+    lang = i18n.language_of(storage.get_user(call.from_user.id))
+    tr = lambda key, ru: _tr(lang, key, ru)
     await call.answer()
     base = (shortener.base_url() or "").rstrip("/")
-    rows = ([[InlineKeyboardButton(text="📄 Политика конфиденциальности",
+    rows = ([[InlineKeyboardButton(text=tr("msc.privacy", "📄 Политика конфиденциальности"),
                                    url=f"{base}/privacy")],
-             [InlineKeyboardButton(text="📄 Пользовательское соглашение",
+             [InlineKeyboardButton(text=tr("msc.terms", "📄 Пользовательское соглашение"),
                                    url=f"{base}/terms")]] if base else [])
-    rows.append([InlineKeyboardButton(text="◀️ Каталог", callback_data="msc:menu")])
-    await safe_edit(call,
+    rows.append([InlineKeyboardButton(text=tr("msc.catalog", "◀️ Каталог"),
+                                      callback_data="msc:menu")])
+    await safe_edit(call, tr("msc.about",
         "ℹ️ <b>О каталоге</b>\n\n"
         "Источники: бесплатные общедоступные записи SoundCloud и YouTube. "
         "DRM, SoundCloud Go+ и короткие превью не загружаются.\n\n"
         "Бот хранит только Telegram file_id, названия, ссылки и ваши настройки. "
         "Аудиофайлы на сервере постоянно не сохраняются. История удаляется "
         "через 30 дней. Используйте контент в рамках правил источника и "
-        "пользовательского соглашения «Радара».",
+        "пользовательского соглашения «Радара»."),
         InlineKeyboardMarkup(inline_keyboard=rows))
 
 
-async def _inline_track_result(track: dict[str, Any]):
+async def _inline_track_result(track: dict[str, Any],
+                               lang: str = i18n.DEFAULT):
+    tr = lambda key, ru: _tr(lang, key, ru)
     track_id = str(track["id"])
-    label = track_label(track)
+    label = track_label(track, lang)
     cached = await musicsearch.file_id_get(track_id)
     if cached:
         return InlineQueryResultCachedAudio(
@@ -70995,16 +72249,19 @@ async def _inline_track_result(track: dict[str, Any]):
         )
     values = {
         "type": "article", "id": track_id[:64], "title": label[:64],
-        "description": "Прослушайте трек в боте — тогда он отправится файлом",
+        "description": tr("msc.inline_desc",
+                          "Прослушайте трек в боте — тогда он отправится файлом"),
         "input_message_content": InputTextMessageContent(
             message_text=(
                 f"🎵 {esc(label)}\n\n"
-                "Чтобы отправить этот трек MP3-файлом, сначала прослушайте его "
-                "в боте (кнопка «Слушать»), после чего «Поделиться» отправит файл."
+                + tr("msc.inline_hint",
+                     "Чтобы отправить этот трек MP3-файлом, сначала прослушайте его "
+                     "в боте (кнопка «Слушать»), после чего «Поделиться» отправит файл.")
             )
         ),
         "reply_markup": InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="▶️ Слушать в боте", callback_data=f"msc:play:{track_id}")
+            InlineKeyboardButton(text=tr("msc.listen_in_bot", "▶️ Слушать в боте"),
+                                 callback_data=f"msc:play:{track_id}")
         ]]),
     }
     cover = str((track.get("imageInfo") or {}).get("imageUrl") or "")
@@ -71021,6 +72278,8 @@ def _register_inline(func):
 
 @_register_inline
 async def inline_search(query: InlineQuery) -> None:
+    lang = i18n.language_of(storage.get_user(str(query.from_user.id)))
+    tr = lambda key, ru: _tr(lang, key, ru)
     if not _enabled() or storage.get_user(str(query.from_user.id)) is None:
         await query.answer([], cache_time=10, is_personal=True)
         return
@@ -71031,7 +72290,7 @@ async def inline_search(query: InlineQuery) -> None:
         if not track:
             await query.answer([], cache_time=5, is_personal=True)
             return
-        result = await _inline_track_result({**track, "id": track_id})
+        result = await _inline_track_result({**track, "id": track_id}, lang)
         await query.answer([result], cache_time=10, is_personal=True)
         return
     if text.startswith("playlist:"):
@@ -71045,12 +72304,16 @@ async def inline_search(query: InlineQuery) -> None:
         result = InlineQueryResultArticle(
             id=f"playlist_{playlist_id}",
             title=item["name"][:64],
-            description=f"Плейлист · {len(item['tracks'])} треков · 👍 {item['likes']}",
+            description=tr("msc.inline_playlist_desc",
+                           "Плейлист · {count} треков · 👍 {likes}")
+                        .format(count=len(item['tracks']), likes=item['likes']),
             input_message_content=InputTextMessageContent(
-                message_text=f"🎶 <b>{esc(item['name'])}</b>\nПлейлист музыкального каталога"
+                message_text=tr("msc.inline_playlist_text",
+                                "🎶 <b>{name}</b>\nПлейлист музыкального каталога")
+                             .format(name=esc(item['name']))
             ),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="🎶 Открыть плейлист",
+                InlineKeyboardButton(text=tr("msc.open_playlist", "🎶 Открыть плейлист"),
                                      callback_data=f"mss:pl:{playlist_id}")
             ]]),
         )
@@ -71058,7 +72321,8 @@ async def inline_search(query: InlineQuery) -> None:
         return
     if not text:
         await query.answer([], cache_time=10, is_personal=True,
-                           switch_pm_text="Найти музыку", switch_pm_parameter="music")
+                           switch_pm_text=tr("msc.switch_pm", "Найти музыку"),
+                           switch_pm_parameter="music")
         return
     try:
         async with musicsearch.MusicSearchClient(metadata=musicsearch.catalog_get) as client:
@@ -71069,7 +72333,7 @@ async def inline_search(query: InlineQuery) -> None:
         return
     tracks = found.get("items") or []
     await musicsearch.catalog_merge(tracks)
-    results = [await _inline_track_result(track) for track in tracks[:20]]
+    results = [await _inline_track_result(track, lang) for track in tracks[:20]]
     await query.answer(results, cache_time=30, is_personal=True)
 RADAR_FILE_174
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_social.py"
@@ -71087,7 +72351,7 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from .. import features, music, music_social as social, musicsearch, storage
+from .. import features, i18n, music, music_social as social, musicsearch, storage
 from ..states import Form
 from ..textutils import esc
 from ..tg import safe_edit
@@ -71095,6 +72359,14 @@ from . import music_search as search
 from .music_search import _PAGE_SIZE, _queue_page_key, _set_queue
 
 router = Router(name="music_social")
+
+
+def _lang(call) -> str:
+    return i18n.language_of(storage.get_user(call.from_user.id))
+
+
+def _tr(lang: str, key: str, russian: str) -> str:
+    return i18n.t(key, lang, russian)
 
 
 async def _feature_guard(handler, event, data):
@@ -71105,7 +72377,8 @@ async def _feature_guard(handler, event, data):
         if state:
             await state.clear()
         if callback:
-            await event.answer("Поиск музыки отключён.", show_alert=True)
+            await event.answer(_tr(_lang(event), "msc.disabled_alert",
+                                   "Поиск музыки отключён."), show_alert=True)
         return None
     starts_form = callback in ("mss:new", "mss:about") or callback.startswith("mss:newfor:")
     if callback and state and not starts_form:
@@ -71126,57 +72399,73 @@ async def _edit_or_send(call, text: str, markup: InlineKeyboardMarkup) -> None:
         await call.bot.send_message(call.from_user.id, text, reply_markup=markup)
 
 
-def _back(callback: str = "msc:menu") -> list[InlineKeyboardButton]:
-    return [InlineKeyboardButton(text="◀️ Назад", callback_data=callback)]
+def _back(callback: str = "msc:menu", lang: str = i18n.DEFAULT) -> list[InlineKeyboardButton]:
+    return [InlineKeyboardButton(text=_tr(lang, "msc.back", "◀️ Назад"),
+                                 callback_data=callback)]
 
 
 @router.callback_query(F.data.startswith("mss:like:"))
 async def like(call, user: dict, role: str) -> None:
+    lang = i18n.language_of(user)
     if not features.enabled("music_search"):
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     active, likes, dislikes = await social.toggle_like(track_id, call.from_user.id)
-    await call.answer("Лайк поставлен" if active else "Лайк убран")
+    await call.answer(_tr(lang, "mss.like_on", "Лайк поставлен")
+                      if active else _tr(lang, "mss.like_off", "Лайк убран"))
     track = await musicsearch.catalog_get(track_id)
-    await _edit_or_send(call, search.track_card_text(track),
-                    await search.track_kb(track_id, user, role=role, uid=call.from_user.id))
+    await _edit_or_send(call, search.track_card_text(track, lang),
+                    await search.track_kb(track_id, user, role=role, uid=call.from_user.id,
+                                          lang=lang))
 
 
 @router.callback_query(F.data.startswith("mss:dislike:"))
 async def dislike(call, user: dict, role: str) -> None:
+    lang = i18n.language_of(user)
     if not features.enabled("music_search"):
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     active, _, _ = await social.toggle_dislike(track_id, call.from_user.id)
-    await call.answer("Дизлайк поставлен" if active else "Дизлайк убран")
+    await call.answer(_tr(lang, "mss.dislike_on", "Дизлайк поставлен")
+                      if active else _tr(lang, "mss.dislike_off", "Дизлайк убран"))
     track = await musicsearch.catalog_get(track_id)
-    await _edit_or_send(call, search.track_card_text(track),
-                    await search.track_kb(track_id, user, role=role, uid=call.from_user.id))
+    await _edit_or_send(call, search.track_card_text(track, lang),
+                    await search.track_kb(track_id, user, role=role, uid=call.from_user.id,
+                                          lang=lang))
 
 
 @router.callback_query(F.data.startswith("mss:save:"))
 async def save(call, user: dict, role: str) -> None:
+    lang = i18n.language_of(user)
     if not features.enabled("music_search"):
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(_tr(lang, "msc.disabled_alert",
+                              "Поиск музыки отключён."), show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     changed = music.toggle_saved(user, track_id)
     if changed is None:
-        await call.answer(f"Лимит избранного: {music.MAX_SAVED}.", show_alert=True)
+        await call.answer(_tr(lang, "mss.fav_limit", "Лимит избранного: {n}.")
+                          .format(n=music.MAX_SAVED), show_alert=True)
         return
     await storage.save(call.from_user.id)
-    await call.answer("Добавлено в избранное" if changed else "Убрано из избранного")
+    await call.answer(_tr(lang, "mss.fav_on", "Добавлено в избранное")
+                      if changed else _tr(lang, "msc.removed_fav", "Убрано из избранного"))
     track = await musicsearch.catalog_get(track_id)
-    await _edit_or_send(call, search.track_card_text(track),
-                    await search.track_kb(track_id, user, role=role, uid=call.from_user.id))
+    await _edit_or_send(call, search.track_card_text(track, lang),
+                    await search.track_kb(track_id, user, role=role, uid=call.from_user.id,
+                                          lang=lang))
 
 
 @router.callback_query(F.data.startswith("mss:add:"))
 async def add_to_playlist(call) -> None:
+    lang = _lang(call)
+    tr = lambda key, ru: _tr(lang, key, ru)
     if not features.enabled("music_search"):
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(tr("msc.disabled_alert", "Поиск музыки отключён."), show_alert=True)
         return
     track_id = call.data.split(":", 2)[2]
     playlists = await social.user_playlists(call.from_user.id)
@@ -71184,59 +72473,73 @@ async def add_to_playlist(call) -> None:
         text=f"{'➖' if track_id in item['tracks'] else '➕'} {item['name'][:45]}",
         callback_data=f"mss:toggle:{item['id']}:{track_id}"
     )] for item in playlists]
-    rows.append([InlineKeyboardButton(text="➕ Новый плейлист",
+    rows.append([InlineKeyboardButton(text=tr("mss.new_playlist", "➕ Новый плейлист"),
                                       callback_data=f"mss:newfor:{track_id}")])
-    rows.append(_back(f"msc:track:{track_id}"))
+    rows.append(_back(f"msc:track:{track_id}", lang))
     await call.answer()
-    text = ("Выберите плейлист:" if playlists
-            else "У вас пока нет плейлистов. Введите название — плейлист "
-                 "будет создан, и трек добавится в него сразу.")
+    text = (tr("mss.choose_playlist", "Выберите плейлист:") if playlists
+            else tr("mss.no_playlists",
+                    "У вас пока нет плейлистов. Введите название — плейлист "
+                    "будет создан, и трек добавится в него сразу."))
     await _edit_or_send(call, text, InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data.startswith("mss:toggle:"))
 async def toggle_track(call) -> None:
+    lang = _lang(call)
+    tr = lambda key, ru: _tr(lang, key, ru)
     _, _, playlist_id, track_id = call.data.split(":", 3)
     changed = await social.toggle_public_track(playlist_id, call.from_user.id, track_id)
     if changed is None:
-        await call.answer("Нет доступа или плейлист заполнен.", show_alert=True)
+        await call.answer(tr("mss.no_access", "Нет доступа или плейлист заполнен."),
+                          show_alert=True)
         return
-    await call.answer("Трек добавлен" if changed else "Трек убран")
+    await call.answer(tr("mss.track_added", "Трек добавлен")
+                      if changed else tr("mss.track_removed", "Трек убран"))
     playlists = await social.user_playlists(call.from_user.id)
     rows = [[InlineKeyboardButton(
         text=f"{'➖' if track_id in item['tracks'] else '➕'} {item['name'][:45]}",
         callback_data=f"mss:toggle:{item['id']}:{track_id}"
     )] for item in playlists]
-    rows.extend([[InlineKeyboardButton(text="➕ Новый плейлист",
+    rows.extend([[InlineKeyboardButton(text=tr("mss.new_playlist", "➕ Новый плейлист"),
                                        callback_data=f"mss:newfor:{track_id}")],
-                 _back(f"msc:track:{track_id}")])
-    await _edit_or_send(call, "Выберите плейлист:", InlineKeyboardMarkup(inline_keyboard=rows))
+                 _back(f"msc:track:{track_id}", lang)])
+    await _edit_or_send(call, tr("mss.choose_playlist", "Выберите плейлист:"),
+                        InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data == "mss:list")
 async def playlists(call) -> None:
+    lang = _lang(call)
+    tr = lambda key, ru: _tr(lang, key, ru)
     if not features.enabled("music_search"):
-        await call.answer("Поиск музыки отключён.", show_alert=True)
+        await call.answer(tr("msc.disabled_alert", "Поиск музыки отключён."), show_alert=True)
         return
     own = await social.user_playlists(call.from_user.id)
     rows = [[InlineKeyboardButton(
         text=f"{'🌐' if item['is_public'] else '🔒'} {item['name'][:40]} ({len(item['tracks'])})",
         callback_data=f"mss:pl:{item['id']}"
     )] for item in own]
-    rows.append([InlineKeyboardButton(text="➕ Новый плейлист", callback_data="mss:new")])
-    rows.append([InlineKeyboardButton(text="🏆 Публичные плейлисты", callback_data="mss:toppl")])
-    rows.append(_back())
+    rows.append([InlineKeyboardButton(text=tr("mss.new_playlist", "➕ Новый плейлист"),
+                                      callback_data="mss:new")])
+    rows.append([InlineKeyboardButton(text=tr("mss.public_playlists", "🏆 Публичные плейлисты"),
+                                      callback_data="mss:toppl")])
+    rows.append(_back(lang=lang))
     await call.answer()
-    await _edit_or_send(call, "📚 <b>Мои плейлисты</b>" + ("\n\nПока пусто." if not own else ""),
-                    InlineKeyboardMarkup(inline_keyboard=rows))
+    await _edit_or_send(call,
+                        tr("mss.my_playlists", "📚 <b>Мои плейлисты</b>")
+                        + (("\n\n" + tr("msc.empty", "Пока пусто.")) if not own else ""),
+                        InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 async def _ask_name(call, state, track_id: str = "") -> None:
+    lang = _lang(call)
     await state.set_state(Form.public_playlist_name)
     await state.update_data(music_pending_track=track_id)
     await call.answer()
-    await _edit_or_send(call, "Введите название нового публичного плейлиста (до 60 символов):",
-                    InlineKeyboardMarkup(inline_keyboard=[_back("mss:list")]))
+    await _edit_or_send(call, _tr(lang, "mss.ask_name",
+                                  "Введите название нового публичного плейлиста (до 60 символов):"),
+                        InlineKeyboardMarkup(inline_keyboard=[_back("mss:list", lang)]))
 
 
 @router.callback_query(F.data == "mss:new")
@@ -71250,39 +72553,47 @@ async def new_playlist_for(call, state) -> None:
 
 
 @router.message(Form.public_playlist_name)
-async def create_playlist(message: Message, state) -> None:
+async def create_playlist(message: Message, state, user: dict) -> None:
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr(lang, key, ru)
     if not features.enabled("music_search"):
         await state.clear()
         return
     if (message.text or "").strip().lower() == "/cancel":
         await state.clear()
-        await message.answer("Создание плейлиста отменено.", reply_markup=search.menu_kb())
+        await message.answer(tr("mss.create_cancelled", "Создание плейлиста отменено."),
+                             reply_markup=search.menu_kb(lang))
         return
     data = await state.get_data()
     item = await social.create_public_playlist(message.from_user.id, message.text or "")
     await state.clear()
     if not item:
-        await message.answer("❌ Достигнут лимит плейлистов.", reply_markup=search.menu_kb())
+        await message.answer(tr("mss.limit_reached", "❌ Достигнут лимит плейлистов."),
+                             reply_markup=search.menu_kb(lang))
         return
     track_id = str(data.get("music_pending_track") or "")
     if track_id:
         await social.toggle_public_track(item["id"], message.from_user.id, track_id)
-    await message.answer(f"✅ Плейлист «{esc(item['name'])}» создан.",
-                         reply_markup=search.menu_kb())
+    await message.answer(tr("mss.created", "✅ Плейлист «{name}» создан.")
+                         .format(name=esc(item['name'])),
+                         reply_markup=search.menu_kb(lang))
 
 
 @router.callback_query(F.data.startswith("mss:pl:"))
 async def playlist(call) -> None:
+    lang = _lang(call)
     playlist_id = call.data.split(":", 2)[2]
     item = await social.public_playlist_view(playlist_id, call.from_user.id)
     if not item:
-        await call.answer("Плейлист недоступен.", show_alert=True)
+        await call.answer(_tr(lang, "mss.unavailable", "Плейлист недоступен."), show_alert=True)
         return
     await call.answer()
-    await _render_playlist(call, item)
+    await _render_playlist(call, item, lang=lang)
 
 
-async def _render_playlist(call, item: dict, offset: int = 0) -> None:
+async def _render_playlist(call, item: dict, offset: int = 0,
+                           lang: str = i18n.DEFAULT) -> None:
+    tr = lambda key, ru: _tr(lang, key, ru)
     playlist_id = item["id"]
     rows = []
     tracks = []
@@ -71295,7 +72606,7 @@ async def _render_playlist(call, item: dict, offset: int = 0) -> None:
         full = {**track, "id": track_id}
         tracks.append(full)
         owner = item["founder_id"] == str(call.from_user.id)
-        row = [InlineKeyboardButton(text=f"▶️ {search.track_label(full)[:40]}",
+        row = [InlineKeyboardButton(text=f"▶️ {search.track_label(full, lang)[:40]}",
                                     callback_data=f"msc:play:{track_id}")]
         if owner:
             row.append(InlineKeyboardButton(text="🗑",
@@ -71306,34 +72617,41 @@ async def _render_playlist(call, item: dict, offset: int = 0) -> None:
         nav = []
         if offset > 0:
             nav.append(InlineKeyboardButton(
-                text="◀️ Предыдущие", callback_data=f"mss:plpage:{playlist_id}:{max(0, offset - 50)}"))
+                text=tr("mss.prev", "◀️ Предыдущие"),
+                callback_data=f"mss:plpage:{playlist_id}:{max(0, offset - 50)}"))
         if offset + 50 < total:
             nav.append(InlineKeyboardButton(
-                text="Следующие ▶️", callback_data=f"mss:plpage:{playlist_id}:{offset + 50}"))
+                text=tr("mss.next", "Следующие ▶️"),
+                callback_data=f"mss:plpage:{playlist_id}:{offset + 50}"))
         if nav:
             rows.append(nav)
     if tracks and offset == 0:
-        rows.append([InlineKeyboardButton(text="▶️ Слушать всё",
+        rows.append([InlineKeyboardButton(text=tr("msc.play_all", "▶️ Слушать всё"),
                                           callback_data=f"mss:playall:{playlist_id}")])
     rows.append([InlineKeyboardButton(text=f"❤️ {item['likes']}",
                                       callback_data=f"mss:pllike:{playlist_id}"),
                  InlineKeyboardButton(text=f"👁 {item['views']}", callback_data="msc:noop")])
-    rows.append([InlineKeyboardButton(text="✈️ Поделиться",
+    rows.append([InlineKeyboardButton(text=tr("msc.share", "✈️ Поделиться"),
                                       switch_inline_query=f"playlist:{playlist_id}")])
     if owner:
-        rows.append([InlineKeyboardButton(text="🗑 Очистить плейлист",
+        rows.append([InlineKeyboardButton(text=tr("mss.clear_playlist", "🗑 Очистить плейлист"),
                                           callback_data=f"mss:plclr:{playlist_id}")])
-        rows.append([InlineKeyboardButton(text="🗑 Удалить плейлист",
+        rows.append([InlineKeyboardButton(text=tr("mss.delete_playlist", "🗑 Удалить плейлист"),
                                           callback_data=f"mss:pldel:{playlist_id}")])
-    rows.append(_back("mss:list" if owner else "mss:toppl"))
-    text = (f"🎶 <b>{esc(item['name'])}</b>\n"
-            f"Треков: {len(item['tracks'])} · 👁 {item['views']} · 👍 {item['likes']}\n\n"
-            + (search._tracks_text(tracks) or "Пока нет доступных треков."))
+    rows.append(_back("mss:list" if owner else "mss:toppl", lang))
+    text = (tr("msc.playlist_header", "🎶 <b>{name}</b>")
+            .format(name=esc(item['name'])) + "\n"
+            + tr("mss.playlist_line", "Треков: {count} · 👁 {views} · 👍 {likes}")
+              .format(count=len(item['tracks']), views=item['views'], likes=item['likes'])
+            + "\n\n"
+            + (search._tracks_text(tracks, lang) or tr("mss.no_tracks",
+                                                        "Пока нет доступных треков.")))
     await _edit_or_send(call, text, InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data.startswith("mss:plpage:"))
 async def playlist_page(call) -> None:
+    lang = _lang(call)
     parts = call.data.split(":")
     if len(parts) != 4:
         await call.answer()
@@ -71344,22 +72662,24 @@ async def playlist_page(call) -> None:
         return
     item = await social.public_playlist_view(playlist_id, call.from_user.id, count_view=False)
     if not item:
-        await call.answer("Плейлист недоступен.", show_alert=True)
+        await call.answer(_tr(lang, "mss.unavailable", "Плейлист недоступен."), show_alert=True)
         return
     await call.answer()
-    await _render_playlist(call, item, int(offset))
+    await _render_playlist(call, item, int(offset), lang=lang)
 
 
 @router.callback_query(F.data.startswith("mss:playall:"))
 async def playlist_play_all(call, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     playlist_id = call.data.split(":", 2)[2]
     item = await social.public_playlist_view(playlist_id, call.from_user.id, count_view=False)
     if not item:
-        await call.answer("Плейлист недоступен.", show_alert=True)
+        await call.answer(_tr(lang, "mss.unavailable", "Плейлист недоступен."), show_alert=True)
         return
     queue = [str(track_id) for track_id in item["tracks"] if track_id]
     if not queue:
-        await call.answer("В плейлисте нет треков.", show_alert=True)
+        await call.answer(_tr(lang, "mss.playlist_empty", "В плейлисте нет треков."),
+                          show_alert=True)
         return
     await call.answer()
     await _set_queue(state, _queue_page_key("playlist", playlist_id), queue)
@@ -71369,102 +72689,127 @@ async def playlist_play_all(call, user: dict, state) -> None:
         track = await musicsearch.catalog_get(queue[0])
         if track:
             await call.bot.send_message(
-                call.from_user.id, search.track_card_text(track),
+                call.from_user.id, search.track_card_text(track, lang),
                 reply_markup=await search.track_kb(
                     queue[0], user, role=None, uid=call.from_user.id,
-                    next_cb="msc:next",
+                    next_cb="msc:next", lang=lang,
                 ),
             )
 
 
 @router.callback_query(F.data.startswith("mss:plrem:"))
 async def playlist_remove_track(call) -> None:
+    lang = _lang(call)
+    tr = lambda key, ru: _tr(lang, key, ru)
     _, _, playlist_id, track_id = call.data.split(":", 3)
     changed = await social.toggle_public_track(playlist_id, call.from_user.id, track_id)
     if changed is None:
-        await call.answer("Удалить трек может только владелец.", show_alert=True)
+        await call.answer(tr("mss.owner_remove", "Удалить трек может только владелец."),
+                          show_alert=True)
         return
-    await call.answer("Трек убран из плейлиста" if not changed else "Трек добавлен в плейлист")
+    await call.answer(tr("mss.track_removed_from", "Трек убран из плейлиста")
+                      if not changed else tr("mss.track_added_to", "Трек добавлен в плейлист"))
     item = await social.public_playlist_view(playlist_id, call.from_user.id, count_view=False)
     if item:
-        await _render_playlist(call, item)
+        await _render_playlist(call, item, lang=lang)
 
 
 @router.callback_query(F.data.startswith("mss:plclr:"))
 async def playlist_clear(call) -> None:
+    lang = _lang(call)
     playlist_id = call.data.split(":", 2)[2]
     if not await social.clear_public_playlist(playlist_id, call.from_user.id):
-        await call.answer("Очистить может только владелец.", show_alert=True)
+        await call.answer(_tr(lang, "mss.owner_clear", "Очистить может только владелец."),
+                          show_alert=True)
         return
-    await call.answer("Плейлист очищен")
+    await call.answer(_tr(lang, "mss.cleared", "Плейлист очищен"))
     item = await social.public_playlist_view(playlist_id, call.from_user.id, count_view=False)
     if item:
-        await _render_playlist(call, item)
+        await _render_playlist(call, item, lang=lang)
 
 
 @router.callback_query(F.data.startswith("mss:pllike:"))
 async def playlist_like(call) -> None:
+    lang = _lang(call)
     playlist_id = call.data.split(":", 2)[2]
     active = await social.toggle_playlist_like(playlist_id, call.from_user.id)
     if active is None:
-        await call.answer("Плейлист недоступен.", show_alert=True)
+        await call.answer(_tr(lang, "mss.unavailable", "Плейлист недоступен."), show_alert=True)
         return
-    await call.answer("Лайк поставлен" if active else "Лайк убран")
+    await call.answer(_tr(lang, "mss.like_on", "Лайк поставлен")
+                      if active else _tr(lang, "mss.like_off", "Лайк убран"))
     item = await social.public_playlist_view(playlist_id, call.from_user.id, count_view=False)
     if item:
-        await _render_playlist(call, item)
+        await _render_playlist(call, item, lang=lang)
 
 
 @router.callback_query(F.data.startswith("mss:pldel:"))
 async def playlist_delete(call) -> None:
+    lang = _lang(call)
     playlist_id = call.data.split(":", 2)[2]
     if not await social.delete_public_playlist(playlist_id, call.from_user.id):
-        await call.answer("Удалить может только владелец.", show_alert=True)
+        await call.answer(_tr(lang, "mss.owner_delete", "Удалить может только владелец."),
+                          show_alert=True)
         return
-    await call.answer("Плейлист удалён")
-    await _edit_or_send(call, "🗑 Плейлист удалён.", search.menu_kb())
+    await call.answer(_tr(lang, "mss.deleted", "Плейлист удалён"))
+    await _edit_or_send(call, _tr(lang, "mss.deleted_msg", "🗑 Плейлист удалён."),
+                        search.menu_kb(lang))
 
 
 @router.callback_query(F.data == "mss:tops")
 async def tops(call, state) -> None:
+    lang = _lang(call)
     tracks = await social.top_tracks(_PAGE_SIZE)
     queue = [str(item["id"]) for item in tracks if item.get("id")]
     await _set_queue(state, _queue_page_key("tops", 1), queue)
     await call.answer()
-    await _edit_or_send(call, "🏆 <b>Топ треков</b>\n\n" +
-                    (search._tracks_text(tracks) or "Пока нет прослушиваний."),
-                    search._tracks_kb(tracks, back="msc:menu"))
+    await _edit_or_send(call,
+                        _tr(lang, "mss.top_tracks", "🏆 <b>Топ треков</b>\n\n{empty}")
+                        .format(empty=search._tracks_text(tracks, lang)
+                                or _tr(lang, "mss.no_plays", "Пока нет прослушиваний.")),
+                        search._tracks_kb(tracks, back="msc:menu", lang=lang))
 
 
 @router.callback_query(F.data == "mss:toppl")
 async def top_playlists(call) -> None:
+    lang = _lang(call)
+    tr = lambda key, ru: _tr(lang, key, ru)
     items = await social.top_playlists(20)
     rows = [[InlineKeyboardButton(text=f"🎶 {item['name'][:40]} · 👍 {item['likes']}",
                                   callback_data=f"mss:pl:{item['id']}")] for item in items]
-    rows.append(_back())
+    rows.append(_back(lang=lang))
     await call.answer()
-    await _edit_or_send(call, "🏆 <b>Публичные плейлисты</b>" +
-                    ("\n\nПока пусто." if not items else ""),
-                    InlineKeyboardMarkup(inline_keyboard=rows))
+    await _edit_or_send(call,
+                        tr("mss.top_playlists", "🏆 <b>Публичные плейлисты</b>")
+                        + (("\n\n" + tr("msc.empty", "Пока пусто.")) if not items else ""),
+                        InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data == "mss:profile")
 async def profile(call, user: dict) -> None:
+    lang = i18n.language_of(user)
+    tr = lambda key, ru: _tr(lang, key, ru)
     value = social.profile(user)
     numbers = await social.stats(user, call.from_user.id)
-    text = (
-        "👤 <b>Музыкальный профиль</b>\n\n"
-        f"Прослушано: {numbers['played']}\nЛайков: {numbers['likes']}\n"
-        f"Избранное: {numbers['saved']}\nПлейлисты: {numbers['playlists']}\n"
-        f"Видимость: {'скрыт' if value['hidden'] else 'виден'}\n"
-        f"О себе: {esc(value['about']) if value['about'] else 'не заполнено'}"
-    )
+    text = tr("mss.profile",
+              "👤 <b>Музыкальный профиль</b>\n\n"
+              "Прослушано: {played}\nЛайков: {likes}\n"
+              "Избранное: {saved}\nПлейлисты: {playlists}\n"
+              "Видимость: {visibility}\nО себе: {about}") \
+        .format(played=numbers['played'], likes=numbers['likes'],
+                saved=numbers['saved'], playlists=numbers['playlists'],
+                visibility=tr("mss.hidden", "скрыт") if value['hidden']
+                else tr("mss.visible", "виден"),
+                about=esc(value['about']) if value['about']
+                else tr("mss.not_filled", "не заполнено"))
     await call.answer()
     await _edit_or_send(call, text, InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✏️ О себе", callback_data="mss:about")],
-        [InlineKeyboardButton(text="🙈 Показывать профиль" if value["hidden"] else "🙈 Скрыть профиль",
+        [InlineKeyboardButton(text=tr("mss.edit_about", "✏️ О себе"),
+                              callback_data="mss:about")],
+        [InlineKeyboardButton(text=tr("mss.show_profile", "🙈 Показывать профиль")
+                              if value["hidden"] else tr("mss.hide_profile", "🙈 Скрыть профиль"),
                               callback_data="mss:visible")],
-        _back(),
+        _back(lang=lang),
     ]))
 
 
@@ -71472,28 +72817,33 @@ async def profile(call, user: dict) -> None:
 async def visible(call, user: dict) -> None:
     social.set_profile(user, hidden=not social.profile(user)["hidden"])
     await storage.save(call.from_user.id)
-    await call.answer("Настройка сохранена")
+    await call.answer(_tr(i18n.language_of(user), "mss.saved", "Настройка сохранена"))
     await profile(call, user)
 
 
 @router.callback_query(F.data == "mss:about")
 async def about(call, state) -> None:
+    lang = _lang(call)
     await state.set_state(Form.music_about)
     await call.answer()
-    await _edit_or_send(call, "Введите текст «О себе» (до 500 символов):",
-                    InlineKeyboardMarkup(inline_keyboard=[_back("mss:profile")]))
+    await _edit_or_send(call, _tr(lang, "mss.ask_about",
+                                  "Введите текст «О себе» (до 500 символов):"),
+                        InlineKeyboardMarkup(inline_keyboard=[_back("mss:profile", lang)]))
 
 
 @router.message(Form.music_about)
 async def take_about(message: Message, user: dict, state) -> None:
+    lang = i18n.language_of(user)
     if (message.text or "").strip().lower() == "/cancel":
         await state.clear()
-        await message.answer("Изменение профиля отменено.", reply_markup=search.menu_kb())
+        await message.answer(_tr(lang, "mss.about_cancelled", "Изменение профиля отменено."),
+                             reply_markup=search.menu_kb(lang))
         return
     social.set_profile(user, about=message.text or "")
     await storage.save(message.from_user.id)
     await state.clear()
-    await message.answer("✅ Профиль обновлён.", reply_markup=search.menu_kb())
+    await message.answer(_tr(lang, "mss.about_updated", "✅ Профиль обновлён."),
+                         reply_markup=search.menu_kb(lang))
 RADAR_FILE_175
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/__init__.py"
 cat > "support/__init__.py" <<'RADAR_FILE_176'
@@ -71544,6 +72894,7 @@ from .db.engine import Database
 from .db.repo import SupportRepository, ticket_number
 from .handlers import client, group, operator
 from .handlers.common import notify_message, safe
+from .i18n import t
 
 log = logging.getLogger("support")
 
@@ -71582,12 +72933,15 @@ async def sla_worker(repo: SupportRepository, bot: Bot, config: Settings) -> Non
             if overdue:
                 moderators = await repo.moderators()
                 for ticket in overdue:
-                    text = f"⚠️ SLA {ticket_number(ticket)} просрочен; приоритет high."
+                    number = ticket_number(ticket)
+                    text = t("sla_overdue", "ru", number=number)
                     for moderator in moderators:
                         await safe(bot.send_message(moderator.external_id, text), where="SLA-уведомление")
-                    if ticket.group_id and ticket.thread_id:
+                    topic = await repo.topic_for_ticket(ticket.id)
+                    if topic:
+                        group_id, thread_id = topic
                         await safe(bot.send_message(
-                            ticket.group_id, text, message_thread_id=ticket.thread_id
+                            group_id, text, message_thread_id=thread_id
                         ), where="SLA в топик")
         except asyncio.CancelledError:
             raise
@@ -71687,6 +73041,78 @@ TEXTS = {
         "en": "Too many messages in a row. Please wait a moment.",
     },
     "error": {"ru": "Не удалось выполнить действие. Попробуйте позже.", "en": "The action failed. Please try later."},
+    "no_tickets": {"ru": "Тикетов пока нет.", "en": "No tickets yet."},
+    "create_hint": {
+        "ru": "Создайте обращение командой /support, затем напишите сообщение.",
+        "en": "Create a ticket with /support, then send your message.",
+    },
+    "faq_hint": {
+        "ru": "Если не помогло, создайте тикет.",
+        "en": "If this did not help, create a ticket.",
+    },
+    "faq_button": {"ru": "Создать тикет", "en": "Create ticket"},
+    "rate_thanks": {"ru": "Спасибо за оценку!", "en": "Thanks for your rating!"},
+    "rate_denied": {
+        "ru": "Оценить может автор закрытого тикета",
+        "en": "Only the author of a closed ticket can rate it",
+    },
+    "bad_rating": {"ru": "Некорректная оценка", "en": "Invalid rating"},
+    "queue_empty": {"ru": "Очередь пуста.", "en": "The queue is empty."},
+    "reply_format": {"ru": "Формат: /reply #2026-1 ответ", "en": "Format: /reply #2026-1 your reply"},
+    "reply_not_found": {
+        "ru": "Тикет не найден или закрыт.",
+        "en": "Ticket not found or closed.",
+    },
+    "reply_added": {
+        "ru": "Ответ добавлен в {number}.",
+        "en": "Reply added to {number}.",
+    },
+    "priority_format": {
+        "ru": "Формат: /priority #2026-1 low|normal|high",
+        "en": "Format: /priority #2026-1 low|normal|high",
+    },
+    "priority_changed": {
+        "ru": "Приоритет {number}: {priority}.",
+        "en": "Priority of {number}: {priority}.",
+    },
+    "export_failed": {
+        "ru": "Не удалось сформировать экспорт.",
+        "en": "Could not generate the export.",
+    },
+    "block_format": {"ru": "Формат: /block TELEGRAM_ID", "en": "Format: /block TELEGRAM_ID"},
+    "unblock_format": {"ru": "Формат: /unblock TELEGRAM_ID", "en": "Format: /unblock TELEGRAM_ID"},
+    "blocked_done": {"ru": "Пользователь заблокирован.", "en": "User blocked."},
+    "blocked_fail": {
+        "ru": "Нельзя заблокировать этого пользователя.",
+        "en": "This user cannot be blocked.",
+    },
+    "unblocked_done": {"ru": "Пользователь разблокирован.", "en": "User unblocked."},
+    "unblocked_fail": {"ru": "Пользователь не найден.", "en": "User not found."},
+    "sla_overdue": {
+        "ru": "⚠️ SLA {number} просрочен; приоритет high.",
+        "en": "⚠️ SLA for {number} breached; priority set to high.",
+    },
+    "topic_created": {
+        "ru": "Обращение {number} создано.",
+        "en": "Ticket {number} created.",
+    },
+    "topic_closed": {
+        "ru": "Обращение {number} закрыто.",
+        "en": "Ticket {number} closed.",
+    },
+    "topic_rejected": {
+        "ru": "Сообщение отклонено.",
+        "en": "Message rejected.",
+    },
+    "topic_ticket_closed": {"ru": "Тикет закрыт.", "en": "Ticket is closed."},
+    "topic_limit": {
+        "ru": "Достигнут лимит активных обращений.",
+        "en": "You have reached the limit of open tickets.",
+    },
+    "topic_ticket_closed_ru": {
+        "ru": "Тикет уже закрыт. Создайте новый: /support",
+        "en": "Ticket is closed. Create a new one: /support",
+    },
 }
 
 
@@ -72192,7 +73618,11 @@ def render_dialogue(data: dict[str, Any]) -> str:
             icon, name = "👤", _name(sender)
         else:
             icon, name = "🛡", _name(sender)
-        lines.append(f"[{_time(message.get('created_at'))}] {icon} {name}: {message.get('body', '')}")
+        body = message.get("body", "")
+        file_id = message.get("attachment_file_id") or ""
+        if message.get("kind") == "attachment" and file_id and file_id not in body:
+            body = f"{body} (file_id: {file_id})".strip()
+        lines.append(f"[{_time(message.get('created_at'))}] {icon} {name}: {body}")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -72693,6 +74123,14 @@ class SupportRepository:
             query = query.order_by(Ticket.updated_at.desc()).limit(max(1, min(limit, 200)))
             return list((await active.scalars(query)).all())
 
+    async def topic_for_ticket(self, ticket_id: int) -> tuple[int, int] | None:
+        """Возвращает (group_id, thread_id) тикета вне сессии (для фоновых воркеров)."""
+        async with self.db.session() as active:
+            row = await active.get(Ticket, ticket_id)
+            if row is None or not row.group_id or not row.thread_id:
+                return None
+            return row.group_id, row.thread_id
+
     async def by_topic_any(self, group_id: int, thread_id: int) -> Ticket | None:
         """Технический lookup для группы; чтение содержимого всё равно требует доступа."""
         async with self.db.session() as active:
@@ -72931,6 +74369,15 @@ class SupportRepository:
                 [roles.MODERATOR, roles.ADMIN, roles.SUPERADMIN]
             )))).all())
 
+    async def author_external_id(self, ticket_id: int) -> int | None:
+        """Telegram ID автора тикета вне сессии (для уведомлений о закрытии)."""
+        async with self.db.session() as active:
+            ticket = await active.get(Ticket, ticket_id)
+            if ticket is None:
+                return None
+            author = await active.get(User, ticket.author_id)
+            return author.external_id if author else None
+
     async def pending_deliveries(self, limit: int = 50) -> list[tuple[Ticket, User, TicketMessage]]:
         """Ответы операторов, которые ещё не доставлены автору в Telegram.
 
@@ -73149,20 +74596,25 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 from ..core.export import save_dialogue
 from ..db.models import Ticket, TicketMessage, User
 from ..db.repo import SupportRepository, ticket_number
+from ..i18n import t
+
+
+def _lang(user: Any, default: str = "ru") -> str:
+    return getattr(user, "lang", default) or default
 
 log = logging.getLogger("support.telegram")
 
 
-def rating_keyboard(ticket: Ticket) -> InlineKeyboardMarkup:
+def rating_keyboard(ticket: Ticket, lang: str = "ru") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="👍", callback_data=f"support:rate:{ticket.id}:1"),
         InlineKeyboardButton(text="👎", callback_data=f"support:rate:{ticket.id}:-1"),
     ]])
 
 
-def new_ticket_keyboard() -> InlineKeyboardMarkup:
+def new_ticket_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Создать тикет", callback_data="support:new")
+        InlineKeyboardButton(text=t("faq_button", lang), callback_data="support:new")
     ]])
 
 
@@ -73274,8 +74726,13 @@ async def deliver_export(bot: Bot, repo: SupportRepository, ticket: Ticket,
         payload = handle.read()
     document = BufferedInputFile(payload, filename=os.path.basename(path))
     kwargs = {"message_thread_id": thread_id} if thread_id else {}
+    author_id = (data or {}).get("author", {}).get("external_id")
+    author = await repo.get_user(author_id) if author_id and hasattr(repo, "get_user") else None
+    caption = ticket_number(ticket) if _lang(author) == "ru" else (
+        t("topic_created", "en", number=ticket_number(ticket))
+    )
     await safe(bot.send_document(
-        chat_id, document, caption=ticket_number(ticket), **kwargs
+        chat_id, document, caption=caption, **kwargs
     ), where="TXT-экспорт")
     return path
 RADAR_FILE_197
@@ -73290,6 +74747,8 @@ cat > "support/handlers/client.py" <<'RADAR_FILE_198'
 # --------------------------------------------------------------------------
 
 from __future__ import annotations
+
+from typing import Any
 
 import html
 
@@ -73307,10 +74766,15 @@ from ..db.repo import (
     TicketClosed, UserBlocked, ticket_number,
 )
 from ..i18n import t
+
 from .common import (
     deliver_export, new_ticket_keyboard, notify_message, rating_keyboard, safe, ticket_line,
 )
 from . import operator
+
+
+def _lang(user: Any, default: str = "ru") -> str:
+    return getattr(user, "lang", default) or default
 
 router = Router(name="support_client")
 
@@ -73325,7 +74789,7 @@ async def _user(repo: SupportRepository, message: Message, config: Settings):
 @router.message(F.chat.type == "private", CommandStart())
 async def start(message: Message, repo: SupportRepository, config: Settings) -> None:
     user = await _user(repo, message, config)
-    await message.answer(t("start", user.lang), reply_markup=new_ticket_keyboard())
+    await message.answer(t("start", _lang(user)), reply_markup=new_ticket_keyboard())
 
 
 async def create(message: Message, repo: SupportRepository, config: Settings, actor=None) -> Ticket:
@@ -73338,12 +74802,12 @@ async def create(message: Message, repo: SupportRepository, config: Settings, ac
     try:
         ticket = await repo.create_ticket(user.external_id)
     except UserBlocked:
-        await message.answer(t("blocked", user.lang))
+        await message.answer(t("blocked", _lang(user)))
         return None
     except ActiveLimitReached:
-        await message.answer(t("limit", user.lang, limit=MAX_ACTIVE_TICKETS))
+        await message.answer(t("limit", _lang(user), limit=MAX_ACTIVE_TICKETS))
         return None
-    await message.answer(t("created", user.lang, number=ticket_number(ticket)))
+    await message.answer(t("created", _lang(user), number=ticket_number(ticket)))
     return ticket
 
 
@@ -73363,21 +74827,21 @@ async def support_callback(query: CallbackQuery, repo: SupportRepository, config
 async def tickets(message: Message, repo: SupportRepository, config: Settings) -> None:
     user = await _user(repo, message, config)
     rows = await repo.list_tickets(user.external_id, include_closed=True)
-    await message.answer("\n".join(ticket_line(row) for row in rows) if rows else "Тикетов пока нет.")
+    await message.answer("\n".join(ticket_line(row) for row in rows) if rows else t("no_tickets", _lang(user)))
 
 
 @router.message(F.chat.type == "private", Command("open"))
 async def open_ticket(message: Message, repo: SupportRepository, config: Settings) -> None:
     user = await _user(repo, message, config)
     if user.blocked:
-        await message.answer(t("blocked", user.lang))
+        await message.answer(t("blocked", _lang(user)))
         return
     if await operator.open_ticket_history(message, repo, config, actor=user):
         return
     parts = (message.text or "").split(maxsplit=1)
     ticket = await repo.set_active(parts[1], user.external_id) if len(parts) == 2 else None
     if ticket is None:
-        await message.answer(t("not_found", user.lang))
+        await message.answer(t("not_found", _lang(user)))
         return
     data = await repo.export_data(ticket.id, user.external_id)
     history = "\n".join(
@@ -73393,39 +74857,45 @@ async def close_ticket(message: Message, repo: SupportRepository, config: Settin
     parts = (message.text or "").split(maxsplit=1)
     ticket = await repo.active_ticket(user.external_id) if len(parts) == 1 else await repo.get_ticket(parts[1], user.external_id)
     if ticket is None:
-        await message.answer(t("not_found", user.lang))
+        await message.answer(t("not_found", _lang(user)))
         return
     if not roles.is_moderator(user.role) and ticket.author_id != user.id:
-        await message.answer(t("not_found", user.lang))
+        await message.answer(t("not_found", _lang(user)))
         return
     ticket = await repo.close_ticket(ticket.id, user.external_id)
-    await message.answer(t("closed", user.lang, number=ticket_number(ticket)), reply_markup=rating_keyboard(ticket))
+    await message.answer(t("closed", _lang(user), number=ticket_number(ticket)), reply_markup=rating_keyboard(ticket, _lang(user)))
     await deliver_export(message.bot, repo, ticket, user.external_id, config.export_dir, message.chat.id)
     data = await repo.export_data(ticket.id, user.external_id)
     author_id = (data or {}).get("author", {}).get("external_id")
+    author = await repo.get_user(author_id) if author_id and hasattr(repo, "get_user") else None
     if author_id and author_id != user.external_id:
         await safe(message.bot.send_message(
-            author_id, t("closed", "ru", number=ticket_number(ticket)),
-            reply_markup=rating_keyboard(ticket),
+            author_id, t("closed", _lang(author), number=ticket_number(ticket)),
+            reply_markup=rating_keyboard(ticket, _lang(author)),
         ), where="уведомление автора о закрытии")
         await deliver_export(message.bot, repo, ticket, user.external_id, config.export_dir, author_id)
     if ticket.group_id and ticket.thread_id:
         await safe(message.bot.send_message(
-            ticket.group_id, f"Обращение {ticket_number(ticket)} закрыто.",
+            ticket.group_id, t("topic_closed", _lang(user), number=ticket_number(ticket)),
             message_thread_id=ticket.thread_id,
         ), where="закрытие топика")
 
 
 @router.callback_query(F.data.startswith("support:rate:"))
 async def rate(query: CallbackQuery, repo: SupportRepository) -> None:
+    user = await repo.get_user(query.from_user.id)
+    lang = _lang(user) if user else "ru"
     try:
         _, _, raw_id, raw_rating = (query.data or "").split(":")
         reference, rating = int(raw_id), int(raw_rating)
     except (ValueError, TypeError):
-        await query.answer("Некорректная оценка", show_alert=True)
+        await query.answer(t("bad_rating", lang), show_alert=True)
         return
     accepted = await repo.rate_ticket(reference, query.from_user.id, rating)
-    await query.answer("Спасибо за оценку!" if accepted else "Оценить может автор закрытого тикета", show_alert=not accepted)
+    await query.answer(
+        t("rate_thanks", lang) if accepted else t("rate_denied", lang),
+        show_alert=not accepted,
+    )
     if accepted and query.message:
         await safe(query.message.edit_reply_markup(reply_markup=None))
 
@@ -73435,7 +74905,7 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
                    knowledge: KnowledgeBase) -> None:
     user = await _user(repo, message, config)
     if user.blocked:
-        await message.answer(t("blocked", user.lang))
+        await message.answer(t("blocked", _lang(user)))
         return
     ticket = await repo.active_ticket(user.external_id)
     if ticket is None or ticket.status == "closed":
@@ -73443,11 +74913,11 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
         answer = await knowledge.answer(text, await repo.faq_entries())
         if answer:
             await message.answer(
-                html.escape(answer) + "\n\nЕсли не помогло, создайте тикет.",
-                reply_markup=new_ticket_keyboard(),
+                html.escape(answer) + "\n\n" + t("faq_hint", _lang(user)),
+                reply_markup=new_ticket_keyboard(_lang(user)),
             )
         else:
-            await message.answer("Создайте обращение командой /support, затем напишите сообщение.")
+            await message.answer(t("create_hint", _lang(user)))
         return
     attachment = from_message(message)
     text = describe(attachment) if attachment else (message.text or "").strip()
@@ -73459,16 +74929,16 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
             "attachment" if attachment else "text", attachment,
         )
     except UserBlocked:
-        await message.answer(t("blocked", user.lang))
+        await message.answer(t("blocked", _lang(user)))
         return
     except SpamLimitReached:
-        await message.answer(t("spam", user.lang))
+        await message.answer(t("spam", _lang(user)))
         return
     except TicketClosed:
-        await message.answer("Тикет уже закрыт. Создайте новый: /support")
+        await message.answer(t("topic_ticket_closed_ru", _lang(user)))
         return
     if result is None:
-        await message.answer(t("not_found", user.lang))
+        await message.answer(t("not_found", _lang(user)))
         return
     ticket, stored = result
     await notify_message(message.bot, repo, ticket, user, stored, config.group_id)
@@ -73496,8 +74966,14 @@ from ..core import roles
 from ..core.attachments import describe, from_message
 from ..core.classify import KnowledgeBase
 from ..core.config import Settings
-from ..db.repo import SupportRepository, TicketClosed, ticket_number
+from ..db.repo import SupportRepository, TicketClosed, parse_number, ticket_number
 from .common import deliver_export, notify_message, safe, ticket_line
+from ..i18n import t
+
+
+def _lang(user: Any, default: str = "ru") -> str:
+    return getattr(user, "lang", default) or default
+
 
 router = Router(name="support_operator")
 
@@ -73507,7 +74983,7 @@ async def _moderator(message: Message, repo: SupportRepository, config: Settings
         message.from_user.id, message.from_user.username or "", superadmin_id=config.admin_id
     )
     if not roles.is_moderator(user.role):
-        await message.answer("Недостаточно прав.")
+        await message.answer(t("denied", _lang(user)))
         return None
     return user
 
@@ -73522,7 +74998,7 @@ async def queue(message: Message, repo: SupportRepository, config: Settings) -> 
     user = await _moderator(message, repo, config)
     if user:
         rows = await repo.list_tickets(user.external_id)
-        await message.answer("\n".join(ticket_line(row) for row in rows) if rows else "Очередь пуста.")
+        await message.answer("\n".join(ticket_line(row) for row in rows) if rows else t("queue_empty", _lang(user)))
 
 
 async def open_ticket_history(message: Message, repo: SupportRepository,
@@ -73558,18 +75034,20 @@ async def reply(message: Message, repo: SupportRepository, config: Settings) -> 
     argument = _argument(message)
     reference, _, text = argument.partition(" ")
     if not reference or not text.strip():
-        await message.answer("Формат: /reply #2026-1 ответ")
+        await message.answer(t("reply_format", _lang(user)))
         return
+    parsed = parse_number(reference)
+    ticket_ref: str | int = parsed[1] if parsed else reference
     try:
-        result = await repo.add_message(reference, user.external_id, text.strip())
+        result = await repo.add_message(ticket_ref, user.external_id, text.strip())
     except TicketClosed:
         result = None
     if result is None:
-        await message.answer("Тикет не найден или закрыт.")
+        await message.answer(t("reply_not_found", _lang(user)))
         return
     ticket, stored = result
     await notify_message(message.bot, repo, ticket, user, stored, config.group_id)
-    await message.answer(f"Ответ добавлен в {ticket_number(ticket)}.")
+    await message.answer(t("reply_added", _lang(user), number=ticket_number(ticket)))
 
 
 @router.message(F.chat.type == "private", Command("draft"))
@@ -73582,6 +75060,9 @@ async def draft(message: Message, repo: SupportRepository, config: Settings,
         await message.answer("Gemini выключен: задайте SUPPORT_AI=1 и GEMINI_API_KEY.")
         return
     data = await repo.export_data(_argument(message), user.external_id)
+    if data is None:
+        await message.answer(t("not_found", _lang(user)))
+        return
     questions = [row["body"] for row in (data or {}).get("messages", [])
                  if row["kind"] != "system" and row.get("sender", {})
                  and row["sender"].get("id") == (data or {}).get("ticket", {}).get("author_id")]
@@ -73598,8 +75079,12 @@ async def priority(message: Message, repo: SupportRepository, config: Settings) 
     if not user:
         return
     reference, _, value = _argument(message).partition(" ")
-    ticket = await repo.set_priority(reference, user.external_id, value)
-    await message.answer(f"Приоритет {ticket_number(ticket)}: {ticket.priority}." if ticket else "Формат: /priority #2026-1 low|normal|high")
+    parsed = parse_number(reference)
+    ticket = await repo.set_priority(parsed[1] if parsed else reference, user.external_id, value)
+    await message.answer(
+        t("priority_changed", _lang(user), number=ticket_number(ticket), priority=ticket.priority)
+        if ticket else t("priority_format", _lang(user))
+    )
 
 
 @router.message(F.chat.type == "private", Command("export"))
@@ -73607,13 +75092,15 @@ async def export(message: Message, repo: SupportRepository, config: Settings) ->
     user = await _moderator(message, repo, config)
     if not user:
         return
-    ticket = await repo.get_ticket(_argument(message), user.external_id)
+    reference = _argument(message)
+    parsed = parse_number(reference)
+    ticket = await repo.get_ticket(parsed[1] if parsed else reference, user.external_id)
     if ticket is None:
-        await message.answer("Тикет не найден.")
+        await message.answer(t("not_found", _lang(user)))
         return
     path = await deliver_export(message.bot, repo, ticket, user.external_id, config.export_dir, message.chat.id)
     if path is None:
-        await message.answer("Не удалось сформировать экспорт.")
+        await message.answer(t("export_failed", _lang(user)))
 
 
 def _format_sla_report(report: dict[str, Any]) -> str:
@@ -73680,10 +75167,10 @@ async def block_user(message: Message, repo: SupportRepository, config: Settings
     try:
         target = int(_argument(message))
     except ValueError:
-        await message.answer("Формат: /block TELEGRAM_ID")
+        await message.answer(t("block_format", _lang(user)))
         return
     changed = await repo.set_blocked(user.external_id, target, True)
-    await message.answer("Пользователь заблокирован." if changed else "Нельзя заблокировать этого пользователя.")
+    await message.answer(t("blocked_done", _lang(user)) if changed else t("blocked_fail", _lang(user)))
 
 
 @router.message(F.chat.type == "private", Command("unblock"))
@@ -73694,10 +75181,10 @@ async def unblock_user(message: Message, repo: SupportRepository, config: Settin
     try:
         target = int(_argument(message))
     except ValueError:
-        await message.answer("Формат: /unblock TELEGRAM_ID")
+        await message.answer(t("unblock_format", _lang(user)))
         return
     changed = await repo.set_blocked(user.external_id, target, False)
-    await message.answer("Пользователь разблокирован." if changed else "Пользователь не найден.")
+    await message.answer(t("unblocked_done", _lang(user)) if changed else t("unblocked_fail", _lang(user)))
 
 
 @router.message(F.chat.type == "private", Command("role"))
@@ -73733,7 +75220,9 @@ async def faq_del(message: Message, repo: SupportRepository, config: Settings) -
 @router.message(F.chat.type == "private", Command("delete_ticket"))
 async def delete_ticket(message: Message, repo: SupportRepository, config: Settings) -> None:
     user = await repo.get_or_create_user(message.from_user.id, superadmin_id=config.admin_id)
-    changed = await repo.delete_ticket(_argument(message), user.external_id)
+    reference = _argument(message)
+    parsed = parse_number(reference)
+    changed = await repo.delete_ticket(parsed[1] if parsed else reference, user.external_id)
     await message.answer("Тикет удалён; номер не будет переиспользован." if changed else "Нужна роль admin и существующий номер.")
 RADAR_FILE_199
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/group.py"
@@ -73748,6 +75237,8 @@ cat > "support/handlers/group.py" <<'RADAR_FILE_200'
 
 from __future__ import annotations
 
+from typing import Any
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -73760,6 +75251,12 @@ from ..db.repo import (
     UserBlocked, ticket_number,
 )
 from .common import deliver_export, notify_message, rating_keyboard, safe
+from ..i18n import t
+
+
+def _lang(user: Any, default: str = "ru") -> str:
+    return getattr(user, "lang", default) or default
+
 
 router = Router(name="support_group")
 
@@ -73771,11 +75268,12 @@ async def close_topic(message: Message, repo: SupportRepository, config: Setting
     user = await repo.get_or_create_user(message.from_user.id, superadmin_id=config.admin_id)
     ticket = await repo.by_topic(message.chat.id, message.message_thread_id, user.external_id)
     if ticket is None:
-        await message.answer("Тикет не найден.")
+        await message.answer(t("not_found", _lang(user)), message_thread_id=message.message_thread_id)
         return
     ticket = await repo.close_ticket(ticket.id, user.external_id)
     await safe(message.answer(
-        f"Обращение {ticket_number(ticket)} закрыто.", message_thread_id=message.message_thread_id,
+        t("topic_closed", _lang(user), number=ticket_number(ticket)),
+        message_thread_id=message.message_thread_id,
     ), where="подтверждение закрытия топика")
     await deliver_export(
         message.bot, repo, ticket, user.external_id, config.export_dir,
@@ -73783,10 +75281,11 @@ async def close_topic(message: Message, repo: SupportRepository, config: Setting
     )
     data = await repo.export_data(ticket.id, user.external_id)
     author_id = (data or {}).get("author", {}).get("external_id")
+    author = await repo.get_user(author_id) if author_id and hasattr(repo, "get_user") else None
     if author_id:
         await safe(message.bot.send_message(
-            author_id, f"Обращение {ticket_number(ticket)} закрыто. Оцените ответ:",
-            reply_markup=rating_keyboard(ticket),
+            author_id, t("closed", _lang(author), number=ticket_number(ticket)),
+            reply_markup=rating_keyboard(ticket, _lang(author)),
         ), where="оценка после закрытия топика")
         await deliver_export(
             message.bot, repo, ticket, user.external_id, config.export_dir, author_id,
@@ -73808,7 +75307,7 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         (message.from_user.language_code or "ru")[:2], config.admin_id,
     )
     if user.blocked:
-        await safe(message.answer("Ваш доступ к поддержке заблокирован.",
+        await safe(message.answer(t("blocked", _lang(user)),
                                   message_thread_id=thread_id), where="блокировка в группе")
         return
     ticket = await repo.by_topic(message.chat.id, thread_id, user.external_id) if thread_id else None
@@ -73817,7 +75316,7 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         if thread_id:
             existing = await repo.by_topic_any(message.chat.id, thread_id)
             if existing is not None:
-                await safe(message.answer("Тикет не найден.", message_thread_id=thread_id),
+                await safe(message.answer(t("not_found", _lang(user)), message_thread_id=thread_id),
                            where="чужой топик")
                 return
         category = await knowledge.category(text)
@@ -73827,11 +75326,11 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
                 group_id=config.group_id, thread_id=thread_id,
             )
         except UserBlocked:
-            await safe(message.answer("Ваш доступ к поддержке заблокирован.",
+            await safe(message.answer(t("blocked", _lang(user)),
                                       message_thread_id=thread_id), where="блокировка в группе")
             return
         except ActiveLimitReached:
-            await safe(message.answer("Достигнут лимит активных обращений.",
+            await safe(message.answer(t("topic_limit", _lang(user)),
                                       message_thread_id=thread_id), where="лимит тикетов в группе")
             return
         if not thread_id:
@@ -73844,7 +75343,7 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         # Первое сообщение уже сохранено как subject тикета — дублировать его
         # в новый топик нельзя, иначе пользователь видит текст дважды.
         await safe(message.bot.send_message(
-            config.group_id, f"Обращение {ticket_number(ticket)} создано.",
+            config.group_id, t("topic_created", _lang(user), number=ticket_number(ticket)),
             message_thread_id=thread_id,
         ), where="уведомление о новом обращении")
         return
@@ -73854,11 +75353,11 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
             "attachment" if attachment else "text", attachment,
         )
     except (UserBlocked, SpamLimitReached):
-        await safe(message.answer("Сообщение отклонено.", message_thread_id=thread_id),
+        await safe(message.answer(t("topic_rejected", _lang(user)), message_thread_id=thread_id),
                    where="антиспам в группе")
         return
     except TicketClosed:
-        await safe(message.answer("Тикет закрыт.", message_thread_id=thread_id),
+        await safe(message.answer(t("topic_ticket_closed", _lang(user)), message_thread_id=thread_id),
                    where="закрытый тикет в группе")
         return
     if result is not None:
@@ -77129,7 +78628,7 @@ SUPPORT_BOT_TOKEN=${IN_SUPPORT_TOKEN:-}
 SUPPORT_ADMIN_ID=${IN_ADMIN}
 SUPPORT_GROUP_ID=${IN_SUPPORT_GROUP:-}
 SUPPORT_DB_FILE=data/support/support.db
-SUPPORT_EXPORT_DIR=data/exports
+SUPPORT_EXPORT_DIR=data/support/exports
 DB_PASSWORD=${IN_DBPASS}
 DB_HOST=postgres
 DB_PORT=5432
@@ -77209,8 +78708,36 @@ if [ -n "$(get_env_value SUPPORT_BOT_TOKEN)" ]; then
     if ! printf '%s' "$SUPPORT_ADMIN_VALUE" | grep -Eq '^[0-9]{5,}$'; then
         die_or_rollback "Для бота поддержки задайте числовой SUPPORT_ADMIN_ID в .env"
     fi
-    set_env_value SUPPORT_DB_FILE "data/support.db"
-    set_env_value SUPPORT_EXPORT_DIR "data/exports"
+    # Обновление 6.0.4 → 6.0.5: раньше .env хранил SUPPORT_DB_FILE=data/support.db
+    # (в корне общего тома ./data), а новый compose и панель читают
+    # data/support/support.db внутри примонтированного ./data/support.
+    # Перекладываем существующую базу и экспорты один раз, без потери тикетов,
+    # и не трогаем уже перенесённые или пользовательские пути.
+    SUPPORT_DB_VALUE="$(get_env_value SUPPORT_DB_FILE)"
+    : "${SUPPORT_DB_VALUE:=data/support.db}"
+    if [ "$SUPPORT_DB_VALUE" = "data/support.db" ]; then
+        mkdir -p "$APP_DIR/data/support"
+        for suffix in "" "-wal" "-shm"; do
+            if [ -f "$APP_DIR/data/support.db$suffix" ] \
+                && [ ! -e "$APP_DIR/data/support/support.db$suffix" ]; then
+                mv "$APP_DIR/data/support.db$suffix" "$APP_DIR/data/support/support.db$suffix" \
+                    || die_or_rollback "Не удалось перенести support.db в data/support"
+            fi
+        done
+        set_env_value SUPPORT_DB_FILE "data/support/support.db"
+    fi
+    # Новая установка: .env только что создан со старым путём экспорта,
+    # приводит его к общему тому поддержки; существующие пользовательские
+    # значения SUPPORT_EXPORT_DIR не трогаем.
+    if [ "$(get_env_value SUPPORT_EXPORT_DIR)" = "data/exports" ] \
+        && [ -d "$APP_DIR/data/exports" ]; then
+        mkdir -p "$APP_DIR/data/support"
+        if [ ! -e "$APP_DIR/data/support/exports" ]; then
+            mv "$APP_DIR/data/exports" "$APP_DIR/data/support/exports" \
+                || die_or_rollback "Не удалось перенести каталог экспортов поддержки"
+        fi
+        set_env_value SUPPORT_EXPORT_DIR "data/support/exports"
+    fi
     mkdir -p "$APP_DIR/data/support/exports"
     info "Бот поддержки: отдельный контейнер support_container, данные data/support"
 fi

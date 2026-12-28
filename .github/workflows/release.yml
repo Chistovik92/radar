@@ -74,10 +74,20 @@ jobs:
             # Контрольные суммы для обновления/удаления из панели:
             # radar/updater.py и radar/wipe.py проверяют SHA256 по отдельному
             # .sha256 файлу того же выпуска и отказываются исполнять скрипт,
-            # если суммы нет или она не совпала (Fail Closed).
-            for asset in install.sh tools/uninstall.sh; do
-              sha256sum "$asset" > "$asset.sha256"
-            done
+            # если суммы нет или она не совпала (Fail Closed). Считаем суммы
+            # из того же коммита $sha, на который ставится тег, а не из HEAD:
+            # иначе для исторических pending-версий суммы не совпадут.
+            if [ "$sha" = "$(git rev-parse HEAD)" ]; then
+              for asset in install.sh tools/uninstall.sh; do
+                sha256sum "$asset" > "$asset.sha256"
+              done
+            else
+              for asset in install.sh tools/uninstall.sh; do
+                file_name="$(basename "$asset")"
+                git show "$sha:$asset" | sha256sum | sed "s/-$/$file_name/" \
+                  > "$asset.sha256"
+              done
+            fi
             gh release upload "v$version" \
               install.sh.sha256 tools/uninstall.sh.sha256 --clobber
             echo "Выпущен v$version на $sha (с контрольными суммами)"

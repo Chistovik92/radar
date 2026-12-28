@@ -19,8 +19,14 @@ from ..core import roles
 from ..core.attachments import describe, from_message
 from ..core.classify import KnowledgeBase
 from ..core.config import Settings
-from ..db.repo import SupportRepository, TicketClosed, ticket_number
+from ..db.repo import SupportRepository, TicketClosed, parse_number, ticket_number
 from .common import deliver_export, notify_message, safe, ticket_line
+from ..i18n import t
+
+
+def _lang(user: Any, default: str = "ru") -> str:
+    return getattr(user, "lang", default) or default
+
 
 router = Router(name="support_operator")
 
@@ -30,7 +36,7 @@ async def _moderator(message: Message, repo: SupportRepository, config: Settings
         message.from_user.id, message.from_user.username or "", superadmin_id=config.admin_id
     )
     if not roles.is_moderator(user.role):
-        await message.answer("Недостаточно прав.")
+        await message.answer(t("denied", _lang(user)))
         return None
     return user
 
@@ -45,7 +51,7 @@ async def queue(message: Message, repo: SupportRepository, config: Settings) -> 
     user = await _moderator(message, repo, config)
     if user:
         rows = await repo.list_tickets(user.external_id)
-        await message.answer("\n".join(ticket_line(row) for row in rows) if rows else "Очередь пуста.")
+        await message.answer("\n".join(ticket_line(row) for row in rows) if rows else t("queue_empty", _lang(user)))
 
 
 async def open_ticket_history(message: Message, repo: SupportRepository,
@@ -81,18 +87,20 @@ async def reply(message: Message, repo: SupportRepository, config: Settings) -> 
     argument = _argument(message)
     reference, _, text = argument.partition(" ")
     if not reference or not text.strip():
-        await message.answer("Формат: /reply #2026-1 ответ")
+        await message.answer(t("reply_format", _lang(user)))
         return
+    parsed = parse_number(reference)
+    ticket_ref: str | int = parsed[1] if parsed else reference
     try:
-        result = await repo.add_message(reference, user.external_id, text.strip())
+        result = await repo.add_message(ticket_ref, user.external_id, text.strip())
     except TicketClosed:
         result = None
     if result is None:
-        await message.answer("Тикет не найден или закрыт.")
+        await message.answer(t("reply_not_found", _lang(user)))
         return
     ticket, stored = result
     await notify_message(message.bot, repo, ticket, user, stored, config.group_id)
-    await message.answer(f"Ответ добавлен в {ticket_number(ticket)}.")
+    await message.answer(t("reply_added", _lang(user), number=ticket_number(ticket)))
 
 
 @router.message(F.chat.type == "private", Command("draft"))
@@ -105,6 +113,9 @@ async def draft(message: Message, repo: SupportRepository, config: Settings,
         await message.answer("Gemini выключен: задайте SUPPORT_AI=1 и GEMINI_API_KEY.")
         return
     data = await repo.export_data(_argument(message), user.external_id)
+    if data is None:
+        await message.answer(t("not_found", _lang(user)))
+        return
     questions = [row["body"] for row in (data or {}).get("messages", [])
                  if row["kind"] != "system" and row.get("sender", {})
                  and row["sender"].get("id") == (data or {}).get("ticket", {}).get("author_id")]
@@ -121,8 +132,12 @@ async def priority(message: Message, repo: SupportRepository, config: Settings) 
     if not user:
         return
     reference, _, value = _argument(message).partition(" ")
-    ticket = await repo.set_priority(reference, user.external_id, value)
-    await message.answer(f"Приоритет {ticket_number(ticket)}: {ticket.priority}." if ticket else "Формат: /priority #2026-1 low|normal|high")
+    parsed = parse_number(reference)
+    ticket = await repo.set_priority(parsed[1] if parsed else reference, user.external_id, value)
+    await message.answer(
+        t("priority_changed", _lang(user), number=ticket_number(ticket), priority=ticket.priority)
+        if ticket else t("priority_format", _lang(user))
+    )
 
 
 @router.message(F.chat.type == "private", Command("export"))
@@ -130,13 +145,15 @@ async def export(message: Message, repo: SupportRepository, config: Settings) ->
     user = await _moderator(message, repo, config)
     if not user:
         return
-    ticket = await repo.get_ticket(_argument(message), user.external_id)
+    reference = _argument(message)
+    parsed = parse_number(reference)
+    ticket = await repo.get_ticket(parsed[1] if parsed else reference, user.external_id)
     if ticket is None:
-        await message.answer("Тикет не найден.")
+        await message.answer(t("not_found", _lang(user)))
         return
     path = await deliver_export(message.bot, repo, ticket, user.external_id, config.export_dir, message.chat.id)
     if path is None:
-        await message.answer("Не удалось сформировать экспорт.")
+        await message.answer(t("export_failed", _lang(user)))
 
 
 def _format_sla_report(report: dict[str, Any]) -> str:
@@ -203,10 +220,10 @@ async def block_user(message: Message, repo: SupportRepository, config: Settings
     try:
         target = int(_argument(message))
     except ValueError:
-        await message.answer("Формат: /block TELEGRAM_ID")
+        await message.answer(t("block_format", _lang(user)))
         return
     changed = await repo.set_blocked(user.external_id, target, True)
-    await message.answer("Пользователь заблокирован." if changed else "Нельзя заблокировать этого пользователя.")
+    await message.answer(t("blocked_done", _lang(user)) if changed else t("blocked_fail", _lang(user)))
 
 
 @router.message(F.chat.type == "private", Command("unblock"))
@@ -217,10 +234,10 @@ async def unblock_user(message: Message, repo: SupportRepository, config: Settin
     try:
         target = int(_argument(message))
     except ValueError:
-        await message.answer("Формат: /unblock TELEGRAM_ID")
+        await message.answer(t("unblock_format", _lang(user)))
         return
     changed = await repo.set_blocked(user.external_id, target, False)
-    await message.answer("Пользователь разблокирован." if changed else "Пользователь не найден.")
+    await message.answer(t("unblocked_done", _lang(user)) if changed else t("unblocked_fail", _lang(user)))
 
 
 @router.message(F.chat.type == "private", Command("role"))
@@ -256,5 +273,7 @@ async def faq_del(message: Message, repo: SupportRepository, config: Settings) -
 @router.message(F.chat.type == "private", Command("delete_ticket"))
 async def delete_ticket(message: Message, repo: SupportRepository, config: Settings) -> None:
     user = await repo.get_or_create_user(message.from_user.id, superadmin_id=config.admin_id)
-    changed = await repo.delete_ticket(_argument(message), user.external_id)
+    reference = _argument(message)
+    parsed = parse_number(reference)
+    changed = await repo.delete_ticket(parsed[1] if parsed else reference, user.external_id)
     await message.answer("Тикет удалён; номер не будет переиспользован." if changed else "Нужна роль admin и существующий номер.")

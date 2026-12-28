@@ -11,14 +11,14 @@
 
 | Зона | Отсылки | Агент |
 |---|---|---|
-| **Лендинг (визуал)**: `PageLayout`, `HudOverlay`, `ZolaTerminal`, `RadarScene`, `BlackHole`, `PlanetaryServers`, `Helicarrier`, `HydraTentacles`, `styles.css` + сборка `landing.js`/`landing.css` | уровень допуска 1..7, «ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА», «ПРОЕКТ ИНСАЙТ», «КВАДЖЕТ-КАНАЛ», красный H.Y.D.R.A.-режим, «КОД_17», «ВАРИАНТ #6.0.4 // MULTIVERSE BRANCH» | A1 |
+| **Лендинг (визуал)**: `PageLayout`, `HudOverlay`, `ZolaTerminal`, `RadarScene`, `BlackHole`, `PlanetaryServers`, `Helicarrier`, `HydraTentacles`, `styles.css` + сборка `landing.js`/`landing.css` | уровень допуска 1..7, «ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА», «ПРОЕКТ ИНСАЙТ», «КВАДЖЕТ-КАНАЛ», красный H.Y.D.R.A.-режим, «КОД_17», «ВАРИАНТ #6.0.5 // MULTIVERSE BRANCH» | A1 |
 | **Лендинг (CMS-тексты)**: `landing_content.py`, `content.ts`, `data.ts`, `pages/*` | «Щ.И.Т. / отдел городской разведки», FAQ про ГИДРА/код_17/Мультивселенную, кодовые названия тарифов по уровням допуска, «Хеликерьер-сборки», «Кваджет-канал поддержки» | A2 |
 | **Личный кабинет**: `/dashboard`, `/profile`, `/vpn`, `/subscriptions`, `/partners`, `/support`, пользовательские `settingspages` | «ДОСЬЕ АГЕНТА», «КОД ДОСТУПА Щ.И.Т.», «СЕКТОРЫ НАБЛЮДЕНИЯ», «ПРОВЕРКА Г.И.Д.Р.А.: ИСТОЧНИК ЧИСТ», «ПОВЫШЕНИЕ УРОВНЯ ДОПУСКА», «ПРОЕКТ ИНСАЙТ» | A3 |
 | **Модератор (уровень 2–3)**: `users`, `sources`, `keys`, `agents`, `links`, `events`, `support-tickets` (админ-шапка) | «ОТДЕЛ НАБЛЮДЕНИЯ Щ.И.Т.», «ПРОТОКОЛ Г.И.Д.Р.А.: ПРОВЕРКА СИГНАЛОВ», «ДЕЛА ОПЕРАТИВНИКА», «ЖУРНАЛ // КВАДЖЕТ» | A4 |
 | **Админ (уровень 4–6)**: `features`, `backup`, `maintenance`, `media`, `rustdesk`, `vpn_panels`, `cloud`, `health` | «ДИРЕКТОРАТ Щ.И.Т.», «ХЕЛИКЕРЬЕР: УЗЛЫ И РЕСУРСЫ», «ПРОЕКТ ИНСАЙТ», «АРХИВ МУЛЬТИВСЕЛЕННОЙ», «СКЛАД ДОСЬЕ» | A4 |
 | **Суперадмин (уровень 7)**: `audit`, `settings`, `update`, `wipe`, `chats`, `_announce_preview` | «СОВЕТ Щ.И.Т. // УРОВЕНЬ 7», «ЦЕНТР АУДИТА Г.И.Д.Р.А.», «ПРОТОКОЛ ЗИМНИЙ СОЛДАТ», «КОД_17», «ТЕРМИНАЛ ЗОЛЫ», «АКТИВАЦИЯ H.Y.D.R.A.», «TVA / КОНТРОЛЬ ВЕТОК» | A5 |
 | **Телеграм-бот**: `/start`, `/help`, `keyboards`, `i18n*`, `/privacy`, `/terms` | «Щ.И.Т. // РАДАР ГОРОДСКОЙ РАЗВЕДКИ», «ГИДРА-СКАНЕР ССЫЛОК», «ЗОЛА-АНАЛИТИКА», «АРХИВ ВЕТОК»; без правки callback_data/прав доступа | A6 |
-| **Проверки**: `tests/test_marvel_lore.py`, `tools/lint_lore.py`, `docs/PLAN_MARVEL_LORE.md` | presence-маркеры по 4 зонам, отсутствие чужих логотипов и `dangerouslySetInnerHTML`, инварианты 6.0.4 | A7 |
+| **Проверки**: `tests/test_marvel_lore.py`, `tools/lint_lore.py`, `docs/PLAN_MARVEL_LORE.md` | presence-маркеры по 4 зонам, отсутствие чужих логотипов и `dangerouslySetInnerHTML`, инварианты 6.0.5 | A7 |
 | **Мобильная адаптивность**: `landing/src/mobile.css`, `main.tsx`, `docs/PLAN_MOBILE_LANDING.md` | `<=768/480/360px`, safe-area, `100dvh`, touch-target 44px, без горизонтального скролла, читаемость HUD/терминала/бейджей | A8 |
 | **P0/P1 веб-панели** | XSS `chatpost.py::_TAG_RE` (`<svg/onload=...>`), `site_save` IndexError, CSRF-редирект на `/sources`, `_landing_page()` coroutine | A9 |
 | **Бот поддержки** | аудит `docs/PLAN_SUPPORT.md` vs `support/**` — что заявлено / реализовано / осталось | A10 |

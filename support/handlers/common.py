@@ -19,20 +19,25 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 from ..core.export import save_dialogue
 from ..db.models import Ticket, TicketMessage, User
 from ..db.repo import SupportRepository, ticket_number
+from ..i18n import t
+
+
+def _lang(user: Any, default: str = "ru") -> str:
+    return getattr(user, "lang", default) or default
 
 log = logging.getLogger("support.telegram")
 
 
-def rating_keyboard(ticket: Ticket) -> InlineKeyboardMarkup:
+def rating_keyboard(ticket: Ticket, lang: str = "ru") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="👍", callback_data=f"support:rate:{ticket.id}:1"),
         InlineKeyboardButton(text="👎", callback_data=f"support:rate:{ticket.id}:-1"),
     ]])
 
 
-def new_ticket_keyboard() -> InlineKeyboardMarkup:
+def new_ticket_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Создать тикет", callback_data="support:new")
+        InlineKeyboardButton(text=t("faq_button", lang), callback_data="support:new")
     ]])
 
 
@@ -144,7 +149,12 @@ async def deliver_export(bot: Bot, repo: SupportRepository, ticket: Ticket,
         payload = handle.read()
     document = BufferedInputFile(payload, filename=os.path.basename(path))
     kwargs = {"message_thread_id": thread_id} if thread_id else {}
+    author_id = (data or {}).get("author", {}).get("external_id")
+    author = await repo.get_user(author_id) if author_id and hasattr(repo, "get_user") else None
+    caption = ticket_number(ticket) if _lang(author) == "ru" else (
+        t("topic_created", "en", number=ticket_number(ticket))
+    )
     await safe(bot.send_document(
-        chat_id, document, caption=ticket_number(ticket), **kwargs
+        chat_id, document, caption=caption, **kwargs
     ), where="TXT-экспорт")
     return path
