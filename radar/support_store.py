@@ -1,4 +1,4 @@
-"""Общий доступ к SQLite/PostgreSQL бота поддержки из основного образа (6.1.3, фикс 6.1.5).
+"""Общий доступ к SQLite/PostgreSQL бота поддержки из основного образа (6.1.3, фикс 6.1.6).
 
 Основной образ Docker не содержит пакет ``support`` (он живёт в отдельном
 ``support_image`` и монтирует ``data/support`` как ``/app/data``). Поэтому
@@ -376,6 +376,7 @@ async def add_reply(reference: str | int, external_id: int, body: str) -> str | 
         )
         await active.execute(messages.insert().values(
             ticket_id=ticket["id"], sender_id=user["id"], kind="text", body=body,
+            attachment_file_id="", attachment_type="", attachment_name="",
             created_at=now, delivered=False,
         ))
     return ""
@@ -395,7 +396,9 @@ async def close_ticket(reference: str | int, external_id: int) -> dict[str, Any]
         ))
         await active.execute(messages.insert().values(
             ticket_id=ticket["id"], sender_id=None, kind="system",
-            body=f"тикет закрыт пользователем id {user['external_id']}", created_at=now,
+            body=f"тикет закрыт пользователем id {user['external_id']}",
+            attachment_file_id="", attachment_type="", attachment_name="",
+            created_at=now, delivered=False,
         ))
     return {**ticket, "status": "closed"}
 

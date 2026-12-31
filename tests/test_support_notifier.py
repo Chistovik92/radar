@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Регрессионные тесты 6.1.2/6.1.3/6.1.5: доступ модератора, уведомления и общий слой support.db."""
+"""Регрессионные тесты 6.1.2/6.1.3/6.1.6: доступ модератора, уведомления и общий слой support.db."""
 
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
@@ -97,6 +97,20 @@ class SupportStoreTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"SUPPORT_DATABASE_URL": url, "SUPPORT_DB_FILE": ""}):
                 support_store._engine = None
                 try:
+                    # Реальная схема support_container создаёт NOT NULL-колонки
+                    # вложений; тест обязан ловить их отсутствие в INSERT.
+                    import contextlib
+                    import sqlite3
+                    with contextlib.closing(sqlite3.connect(db_path)) as raw:
+                        with raw:
+                            raw.execute("CREATE TABLE ticket_messages ("
+                                    "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
+                                    "ticket_id INTEGER NOT NULL, sender_id INTEGER, "
+                                    "kind VARCHAR(16) NOT NULL, body TEXT NOT NULL, "
+                                    "attachment_file_id VARCHAR(256) NOT NULL, "
+                                    "attachment_type VARCHAR(32) NOT NULL, "
+                                    "attachment_name VARCHAR(256) NOT NULL, "
+                                    "created_at DATETIME NOT NULL, delivered BOOLEAN NOT NULL DEFAULT 0)")
                     async def flow():
                         await support_store.ensure_schema()
                         from radar.web import support_tickets
@@ -118,6 +132,7 @@ class SupportStoreTest(unittest.TestCase):
                             await active.execute(support_store.messages.insert().values(
                                 ticket_id=7, sender_id=author_id,
                                 kind="text", body="Здравствуйте", created_at=now,
+                                attachment_file_id="", attachment_type="", attachment_name="",
                             ))
                         rows = await support_store.unnotified_messages(0)
                         self.assertEqual(len(rows), 1)

@@ -10,7 +10,7 @@ interface PageLayoutProps {
 
 const HYDRA_GLYPHS = 'ᚼ ᚤ ᛞ ᚱ ᚨ';
 
-export default function PageLayout({ children, version = '6.1.5' }: PageLayoutProps) {
+export default function PageLayout({ children, version = '6.1.6' }: PageLayoutProps) {
   const [hydra, setHydra] = useState(false);
   const [logoClicks, setLogoClicks] = useState(0);
   const [terminalOpen, setTerminalOpen] = useState(false);
