@@ -16,6 +16,7 @@ from typing import Any
 from aiogram import Bot
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
+from ..core import roles
 from ..core.export import save_dialogue
 from ..db.models import Ticket, TicketMessage, User
 from ..db.repo import SupportRepository, ticket_number
@@ -94,13 +95,19 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
                          sender: User, message: TicketMessage, group_id: int,
                          mirror_group: bool = True) -> None:
     """Доставляет копию другой стороне, сохраняя исходный ticket в БД."""
-    operator = sender.id != ticket.author_id
+    from_support_bot = message.sender_id == sender.id
+    operator = roles.is_moderator(sender.role) and sender.id != ticket.author_id
     targets: list[int] = []
     if operator:
         data = await repo.export_data(ticket.id, sender.external_id)
         author_external = (data or {}).get("author", {}).get("external_id")
         if author_external and author_external != sender.external_id:
             targets.append(author_external)
+    elif from_support_bot:
+        # Сообщение уже пришло от автора в личный чат / топик бота поддержки:
+        # возвращать его тому же отправителю и дублировать другим модераторам
+        # не нужно (уведомления о новых обращениях рассылает основной бот).
+        targets = []
     else:
         # Ответ панели может прийти в тикет, открытый тем же оператором:
         # доставляем его в личный чат с ботом поддержки, иначе ответ
@@ -108,15 +115,13 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
         targets.append(sender.external_id)
         data = await repo.export_data(ticket.id, sender.external_id)
         assignee = (data or {}).get("assignee") or {}
-        if assignee.get("external_id"):
+        if assignee.get("external_id") and assignee["external_id"] != sender.external_id:
             targets.append(assignee["external_id"])
-        else:
-            # Пока никто не ответил, уведомляем дежурных операторов —
-            # иначе сообщение клиента остаётся невидимым без ручного /queue.
-            for moderator in await repo.moderators():
-                if moderator.external_id and moderator.external_id != sender.external_id:
-                    targets.append(moderator.external_id)
     text = html.escape(message.body or "")
+    # Копия в личный чат с ботом поддержки нужна только для ответов из панели.
+    # Сообщение, пришедшее из этого же чата, уже видно автору — дубликат
+    # появлялся из-за SSL-ошибки в ответе aiogram, после которой обработчик
+    # всё равно доходил до notify_message.
     for target in dict.fromkeys(targets):
         if message.kind == "attachment":
             await send_attachment(bot, target, message, caption=text)
@@ -124,14 +129,16 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
             await safe(bot.send_message(target, f"{ticket_number(ticket)}\n{text}"), where="ответ клиенту")
     if not mirror_group:
         return
-    if ticket.group_id and ticket.thread_id:
+    # Копия в форум-топик нужна только для ответов из панели: сообщения из
+    # группы уже видны в этом топике, повторная отправка даёт дубликат.
+    if not from_support_bot and (ticket.group_id and ticket.thread_id):
         if message.kind == "attachment":
             await send_attachment(bot, ticket.group_id, message, ticket.thread_id, text)
         elif text:
             await safe(bot.send_message(
                 ticket.group_id, text, message_thread_id=ticket.thread_id
             ), where="сообщение в топик")
-    elif group_id:
+    elif not from_support_bot and group_id:
         ticket = await ensure_group_topic(bot, repo, ticket, group_id)
         if ticket.group_id and ticket.thread_id:
             if message.kind == "attachment":

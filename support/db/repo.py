@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Операции с тикетами; проверка доступа выполняется в каждом публичном методе."""
 
 # --------------------------------------------------------------------------
@@ -15,7 +16,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 
-from ..core import roles, sla
+from ..core import config, roles, sla
 from .engine import Database
 from .models import Meta, Ticket, TicketMessage, User, utcnow
 
@@ -489,6 +490,54 @@ class SupportRepository:
                 return None
             author = await active.get(User, ticket.author_id)
             return author.external_id if author else None
+
+    async def panel_reply_cursor(self) -> int:
+        """Курсор доставки системных ответов панели (0 = ещё не инициализирован)."""
+        async with self.db.session() as active:
+            row = await active.get(Meta, config.PANEL_DELIVERY_KEY)
+            if row is None:
+                return 0
+            value = row.value if isinstance(row.value, dict) else {}
+            try:
+                return int(value.get("last_id", 0))
+            except (TypeError, ValueError):
+                return 0
+
+    async def save_panel_reply_cursor(self, value: int) -> None:
+        async with self.db.session() as active:
+            row = await active.get(Meta, config.PANEL_DELIVERY_KEY)
+            if row is None:
+                active.add(Meta(key=config.PANEL_DELIVERY_KEY, value={"last_id": value}))
+            else:
+                row.value = {"last_id": value}
+
+    async def pending_panel_replies(self, limit: int = 50) -> list[tuple[Ticket, TicketMessage]]:
+        """Системные ответы панели, которые ещё не доставлены в чат поддержки."""
+        last = await self.panel_reply_cursor()
+        if not last:
+            async with self.db.session() as active:
+                latest = await active.scalar(select(TicketMessage.id).order_by(TicketMessage.id.desc()).limit(1))
+            await self.save_panel_reply_cursor(latest or 0)
+            return []
+        async with self.db.session() as active:
+            rows = list((await active.scalars(
+                select(TicketMessage).where(
+                    TicketMessage.id > last,
+                    TicketMessage.kind == "system",
+                    TicketMessage.body != "",
+                ).order_by(TicketMessage.id).limit(max(1, min(limit, 200)))
+            )).all())
+            result: list[tuple[Ticket, TicketMessage]] = []
+            for message in rows:
+                body = " ".join((message.body or "").split())
+                if body.startswith("тикет закрыт пользователем id "):
+                    continue  # закрытие уже отправляется ботом поддержки
+                if body.startswith("SLA ") or "SLA первого ответа просрочен" in body:
+                    continue  # служебная запись SLA, а не ответ оператора
+                ticket = await active.get(Ticket, message.ticket_id)
+                if ticket is not None:
+                    result.append((ticket, message))
+        return result
 
     async def pending_deliveries(self, limit: int = 50) -> list[tuple[Ticket, User, TicketMessage]]:
         """Ответы операторов, которые ещё не доставлены автору в Telegram.

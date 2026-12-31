@@ -133,23 +133,21 @@ async def _panel_replies(repo, after_id: int) -> list[dict[str, Any]]:
         body = " ".join(str(message.get("body") or "").split())
         if body.startswith("тикет закрыт пользователем id "):
             continue  # закрытие уже отправляется ботом поддержки
+        if body.startswith("SLA ") or "SLA первого ответа просрочен" in body:
+            continue  # служебная запись SLA, а не ответ оператора
         result.append({"message": message, "ticket": ticket, "body": body})
     return result
 
 
-async def deliver_panel_replies(repo=None, send=None) -> int:
-    """Доставляет системные ответы панели в чат бота поддержки по тикету.
+async def advance_panel_replies(repo=None) -> int:
+    """Продвигает курсор системных ответов панели без отправки из основного бота.
 
-    Бот поддержки не видит сообщения с ``sender_id=NULL`` (его
-    ``pending_deliveries`` работает только с ответами операторов), поэтому
-    доставку берёт на себя основной бот: он знает Telegram ID модераторов
-    и может писать в личный чат с ботом поддержки, где ведётся диалог по
-    тикету. Ведёт курсор по ``ticket_messages.id`` в ``meta`` support-базы.
+    Ответы панели доставляются в чат бота поддержки его собственным
+    ``delivery_worker``. Основной бот раньше слал «✅ Системный ответ
+    по тикету …» модераторам, из-за чего один и тот же ответ приходил
+    дважды: в боте поддержки и в основном «Радаре». Теперь основной бот
+    только ведёт курсор, чтобы не засылать устаревшие записи при обновлении.
     """
-    repo = repo or support_store
-    if send is None:
-        from radar.tg import send_html as send
-
     state = await _panel_meta(repo)
     if "last_id" not in state:
         async with support_store.engine().begin() as active:
@@ -163,28 +161,9 @@ async def deliver_panel_replies(repo=None, send=None) -> int:
     rows = await _panel_replies(repo, last)
     if not rows:
         return 0
-    recipients = recipient_ids()
-    sent = 0
-    for item in rows:
-        message = item["message"]
-        ticket = item["ticket"]
-        last = max(last, int(message["id"]))
-        body = item["body"][:MAX_BODY] + ("…" if len(item["body"]) > MAX_BODY else "")
-        text = (
-            f"✅ <b>Системный ответ по тикету</b> "
-            f"<code>{html.escape(support_store.ticket_number(ticket))}</code>\n"
-            f"{html.escape(body)}"
-        )
-        for uid in recipients:
-            try:
-                if await send(uid, text):
-                    sent += 1
-            except Exception:  # noqa: BLE001 — один адресат не роняет рассылку
-                log.warning("Не удалось доставить системный ответ модератору %s", uid,
-                            exc_info=True)
-        await asyncio.sleep(0.05)
+    last = max([last] + [int(item["message"]["id"]) for item in rows])
     await _save_panel_meta(repo, {"last_id": last})
-    return sent
+    return len(rows)
 
 
 async def poll_once(repo, send=None) -> int:
@@ -230,7 +209,7 @@ async def run() -> None:
     while True:
         try:
             await poll_once(repo)
-            await deliver_panel_replies(repo)
+            await advance_panel_replies(repo)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001

@@ -34,6 +34,7 @@ def _int(name: str, default: int, minimum: int | None = 0) -> int:
 # Модель по умолчанию зафиксирована на рабочем поколении 3.x:
 # Google закрыл gemini-2.5-flash для новых ключей (см. docs/STATUS.md:400).
 DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
+PANEL_DELIVERY_KEY = "radar_support_panel_delivery"
 GEMINI_CANDIDATES = (
     "gemini-3.6-flash",
     "gemini-3.5-flash",

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 
 from aiogram import Bot, Dispatcher
@@ -21,19 +22,39 @@ from .core.config import Settings
 from .db.engine import Database
 from .db.repo import SupportRepository, ticket_number
 from .handlers import client, group, operator
-from .handlers.common import notify_message, safe
+from .handlers.common import ensure_group_topic, notify_message, safe
 from .i18n import t
 
 log = logging.getLogger("support")
 
 
+async def deliver_panel_replies(repo: SupportRepository, bot: Bot, config: Settings) -> None:
+    """Доставляет системные ответы панели в личный чат с ботом поддержки."""
+    for ticket, message in await repo.pending_panel_replies():
+        target = await repo.author_external_id(ticket.id)
+        if not target:
+            continue
+        text = f"{ticket_number(ticket)}\n{html.escape(message.body or '')}"
+        await safe(bot.send_message(target, text), where="системный ответ панели")
+        if ticket.group_id and ticket.thread_id:
+            await safe(bot.send_message(
+                ticket.group_id, text, message_thread_id=ticket.thread_id,
+            ), where="системный ответ в топик")
+        elif config.group_id:
+            topic = await ensure_group_topic(bot, repo, ticket, config.group_id)
+            if topic.group_id and topic.thread_id:
+                await safe(bot.send_message(
+                    topic.group_id, text, message_thread_id=topic.thread_id,
+                ), where="системный ответ в топик")
+        await repo.save_panel_reply_cursor(message.id)
+
+
 async def delivery_worker(repo: SupportRepository, bot: Bot, config: Settings) -> None:
-    """Доводит до автора ответы операторов, записанные веб-панелью напрямую.
+    """Доводит до автора ответы операторов и системные ответы панели.
 
     Панель пишет в ``support.db`` мимо бота, поэтому обычный путь доставки
     (``notify_message`` в обработчике оператора) для неё не срабатывает.
-    Фоновый цикл находит недоставленные сообщения операторов и отправляет
-    их автору, затем помечает доставленными.
+    Фоновый цикл находит недоставленные сообщения и отправляет их автору.
     """
     while True:
         try:
@@ -47,6 +68,7 @@ async def delivery_worker(repo: SupportRepository, bot: Bot, config: Settings) -
                 except Exception as exc:  # noqa: BLE001 — следующая попытка в новом цикле
                     log.error("Не удалось доставить ответ оператора %s: %s",
                               message.id, exc)
+            await deliver_panel_replies(repo, bot, config)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — следующий цикл должен состояться

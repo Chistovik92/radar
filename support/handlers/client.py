@@ -182,9 +182,7 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
         await message.answer(t("blocked", _lang(user)))
         return
     ticket = await repo.active_ticket(user.external_id)
-    raw_text = await _incoming_text(message, getattr(message, "bot", None), config)
     if ticket is None or ticket.status == "closed":
-        text = raw_text or ""
         answer = await knowledge.answer(text, await repo.faq_entries())
         if answer:
             await message.answer(

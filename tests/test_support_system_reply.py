@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Регрессионные тесты 6.1.7: системные ответы панели и транскрибация голоса."""
+"""Регрессионные тесты 6.1.7/6.1.8: системные ответы и транскрибация голоса."""
 
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
@@ -62,8 +62,7 @@ class PanelSystemReplyTest(unittest.TestCase):
                         sent.append((uid, text))
                         return True
                     # Первый вызов инициализирует курсор по существующим записям
-                    with mock.patch("radar.support_notifier.recipient_ids", return_value=["97361649"]):
-                        self.assertEqual(run(support_notifier.deliver_panel_replies(send=fake_send)), 0)
+                    self.assertEqual(run(support_notifier.advance_panel_replies()), 0)
                     result = run(support_store.add_reply("1", 97361649, "Ответ системы"))
                     self.assertEqual(result, "")
                     async def read():
@@ -78,15 +77,10 @@ class PanelSystemReplyTest(unittest.TestCase):
                     self.assertEqual(rows[0]["body"], "Ответ системы")
                     self.assertTrue(rows[0]["delivered"])
 
-                    with mock.patch("radar.support_notifier.recipient_ids", return_value=["97361649"]):
-                        count = run(support_notifier.deliver_panel_replies(send=fake_send))
+                    count = run(support_notifier.advance_panel_replies())
                     self.assertEqual(count, 1)
-                    self.assertIn("Системный ответ", sent[0][1])
-                    self.assertIn("Ответ системы", sent[0][1])
-                    self.assertNotIn("97361649", sent[0][1])
-                    # Повторный вызов не шлёт то же сообщение дважды
-                    self.assertEqual(run(support_notifier.deliver_panel_replies(send=fake_send)), 0)
-                    self.assertEqual(len(sent), 1)
+                    self.assertEqual(sent, [])
+                    self.assertEqual(run(support_notifier.advance_panel_replies()), 0)
                 finally:
                     if support_store._engine is not None:
                         run(support_store._engine.dispose())
@@ -103,8 +97,15 @@ class PanelSystemReplyTest(unittest.TestCase):
                 support_store._engine = None
                 try:
                     run(support_store.ensure_schema())
+                    # Инициализируем курсор на пустой базе, чтобы проверить
+                    # именно фильтрацию SLA/закрытия, а не инициализацию.
+                    self.assertEqual(run(support_notifier.advance_panel_replies()), 0)
                     async def seed():
                         async with support_store.engine().begin() as active:
+                            await active.execute(support_store.users.insert().values(
+                                id=1, external_id=97361649, username="admin",
+                                role="superadmin", lang="ru", blocked=False,
+                            ))
                             await active.execute(support_store.tickets.insert().values(
                                 id=1, author_id=1, status="open", priority="normal",
                                 subject="Ku", category="other", created_at=NOW,
@@ -129,8 +130,14 @@ class PanelSystemReplyTest(unittest.TestCase):
                     async def fake_send(uid, text):
                         sent.append(text)
                         return True
-                    with mock.patch("radar.support_notifier.recipient_ids", return_value=["97361649"]):
-                        self.assertEqual(run(support_notifier.deliver_panel_replies(send=fake_send)), 0)
+                    # Курсор инициализируется по существующим записям; SLA и
+                    # закрытие не считаются системными ответами панели.
+                    self.assertEqual(run(support_notifier.advance_panel_replies()), 0)
+                    self.assertEqual(sent, [])
+                    result = run(support_store.add_reply("1", 97361649, "Ответ системы после SLA"))
+                    self.assertEqual(result, "")
+                    self.assertEqual(run(support_notifier.advance_panel_replies()), 1)
+                    self.assertEqual(run(support_notifier.advance_panel_replies()), 0)
                     self.assertEqual(sent, [])
                 finally:
                     if support_store._engine is not None:
