@@ -321,6 +321,7 @@ class AccessPageTests(unittest.TestCase):
             mock.patch.object(vpn, "extend", extend),
             mock.patch.object(vpnsales, "recent", recent),
             mock.patch.object(adminpages.features, "enabled", lambda name: True),
+            mock.patch("radar.vpnbot.is_external", lambda: False),
         ]
         for patch in patches:
             patch.start()

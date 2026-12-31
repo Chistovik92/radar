@@ -754,10 +754,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=L("check/selftest — проверка; panels, panel-save, panel-remove, panel-check — "
                "панели; access, issue, deny, extend, on, off, revoke — доступы; orders, "
                "order-confirm, order-retry, order-cancel — заказы; app-revoke — устройства "
-               "приложений",
+               "приложений; sales-mode, sales-bot — режим и адрес внешнего бота продажи",
                "check/selftest — verification; panels, panel-save, panel-remove, panel-check — "
                "panels; access, issue, deny, extend, on, off, revoke — access; orders, "
-               "order-confirm, order-retry, order-cancel — orders; app-revoke — app devices"))
+               "order-confirm, order-retry, order-cancel — orders; app-revoke — app devices; "
+               "sales-mode, sales-bot — sales mode and external bot URL"))
     vpn_cmd.add_argument("items", nargs="*", help=L("аргументы действия (UID, слот, дни, заказ)",
                                                      "action arguments (UID, slot, days, order)"))
     vpn_cmd.add_argument("--set", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕНИЕ",

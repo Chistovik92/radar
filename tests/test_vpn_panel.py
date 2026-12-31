@@ -126,6 +126,11 @@ class PanelPageTests(unittest.TestCase):
         self.assertIn('action="/features/toggle"', page)
         for flag in ("vpn", "vpn_sales", "app_api"):
             self.assertIn(f'name="key" value="{flag}"', page)
+        # Защита: суперадмин задаёт адрес внешнего бота и переключает режим,
+        # а встроенная продажа по умолчанию заморожена.
+        self.assertIn('action="/vpn/sales-mode"', page)
+        self.assertIn('name="key" value="VPN_SALES_BOT"', page)
+        self.assertNotIn('name="key" value="VPN_SALES_MODE"', page)
 
     def test_devices_and_counts_are_shown_without_tokens(self) -> None:
         page = run(panel._vpn_body(self.session))

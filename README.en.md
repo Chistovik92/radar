@@ -1,4 +1,4 @@
-# Radar v6.0.6
+# Radar v6.0.7
 
 [Русская версия](README.md)
 
@@ -524,7 +524,21 @@ record instead of creating a second one. The superadmin binds other
 clients by hand from the person's card; "↩️" removes the binding without
 touching the panel.
 
-### Selling by plan (since 5.0.2) ⚠️ not verified with real payments
+### VPN subscription sales (since 6.0.7)
+
+By default the "🔐 VPN" section shows a button linking to a separate sales
+bot (`VPN_SALES_BOT`, e.g. `https://t.me/YourVpnBot`) that issues
+subscriptions automatically. The mode is set by `VPN_SALES_MODE`
+(`external` by default, `builtin` for the in-bot mechanism). Only the
+superadmin can set the bot URL or switch modes — on the "VPN" page of the
+web panel or in the console (`vpn sales-bot`, `vpn sales-mode`).
+
+The previously built plan-based sales engine is frozen: in `external`
+mode orders are neither created nor confirmed even if the old `vpn_sales`
+flag and plan settings remain in `.env`. Below is the description of that
+frozen mode in case it is switched back on.
+
+### Selling by plan (since 5.0.2, frozen) ⚠️ not verified with real payments
 
 Feature flag `vpn_sales`, off by default — only the superadmin turns
 sales on. Plans are a `VPN_PLANS` line in the keys section:

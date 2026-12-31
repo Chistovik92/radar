@@ -218,6 +218,7 @@ class SalesBase(unittest.TestCase):
             mock.patch.object(vpn, "_setting", lambda key: ""),
             mock.patch.object(vpnsales, "_setting", lambda key: self.values.get(key, "")),
             mock.patch.object(payments, "provider", lambda: self.provider),
+            mock.patch("radar.vpnbot.is_builtin", lambda: True),
         ]
         for patch in self.patches:
             patch.start()
@@ -239,6 +240,14 @@ class ReadinessTests(SalesBase):
         features.set_local("vpn_sales", True)
         self.values["VPN_PLANS"] = ""
         self.assertIn("Тарифы", vpnsales.ready()[1])
+
+    def test_frozen_until_switched_to_builtin(self):
+        from radar import vpnbot
+
+        with mock.patch("radar.vpnbot.is_builtin", lambda: False):
+            self.assertFalse(vpnsales.ready()[0])
+            with self.assertRaises(vpnsales.SaleError):
+                run(vpnsales.create("5", 0))
 
     def test_sales_flag_off_by_default(self):
         self.assertFalse(features.BY_KEY["vpn_sales"].default)

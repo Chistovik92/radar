@@ -156,11 +156,11 @@ def cmd_subs(args) -> int:
 
 VPN_ADMIN = ("panels", "panel-save", "panel-remove", "panel-check", "access", "issue",
              "deny", "extend", "on", "off", "revoke", "orders", "order-confirm",
-             "order-retry", "order-cancel", "app-revoke")
+             "order-retry", "order-cancel", "app-revoke", "sales-mode", "sales-bot")
 
 
 def vpn_admin(args) -> int:
-    from . import appapi, vpn, vpnsales, vpnslots
+    from . import appapi, vpn, vpnbot, vpnsales, vpnslots
     from .web import adminpages
 
     async def run():
@@ -171,6 +171,27 @@ def vpn_admin(args) -> int:
                 cli._err(L("Использование: ", "Usage: ") + usage)
                 return True
             return False
+
+        if action == "sales-mode":
+            value = items[0] if items else ("builtin" if vpnbot.is_external() else "external")
+            ok, message = vpnbot.set_mode(value, "superadmin")
+            if not ok:
+                cli._err(message)
+                return FAILED
+            audit("режим продажи VPN изменён", vpnbot.mode())
+            print(message)
+            return OK
+
+        if action == "sales-bot":
+            if need(1, "vpn sales-bot https://t.me/YourVpnBot"):
+                return FAILED
+            ok, message = vpnbot.set_url(items[0], "superadmin")
+            if not ok:
+                cli._err(message)
+                return FAILED
+            audit("адрес внешнего бота VPN изменён", vpnbot.bot_url())
+            print(message)
+            return OK
 
         if action == "panels":
             rows = []
@@ -278,6 +299,11 @@ def vpn_admin(args) -> int:
             return _result(done, failed, args.json)
 
         if action == "orders":
+            if vpnbot.is_external():
+                print(L("Встроенная продажа заморожена: выбран внешний бот "
+                        "(VPN_SALES_MODE=external).", "Built-in sales are frozen: "
+                        "external bot selected (VPN_SALES_MODE=external)."))
+                return OK
             rows = [{"id": o.get("id"), "uid": o.get("uid"), "status": o.get("status"),
                      "plan": o.get("plan")} for o in await vpnsales.recent(30)]
             cli._out(rows, args.json, lambda data: [
@@ -287,6 +313,10 @@ def vpn_admin(args) -> int:
 
         if action in ("order-confirm", "order-retry", "order-cancel"):
             if need(1, f"vpn {action} ORDER"):
+                return FAILED
+            if vpnbot.is_external():
+                cli._err(L("Встроенная продажа заморожена: выбран внешний бот.",
+                           "Built-in sales are frozen: external bot selected."))
                 return FAILED
             uid = ""
             if action == "order-cancel":

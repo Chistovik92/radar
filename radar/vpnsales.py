@@ -126,7 +126,21 @@ def sale_slots() -> list[str]:
     return [key for key in configured if not wanted or key in wanted]
 
 
+def _require_builtin() -> None:
+    """Заморозка: пока выбран внешний бот, ни один заказ не двигается."""
+    from . import vpnbot
+
+    if not vpnbot.is_builtin():
+        raise SaleError("Встроенная продажа заморожена: выбран внешний бот "
+                        "(VPN_SALES_MODE в разделе VPN веб-панели).")
+
+
 def ready() -> tuple[bool, str]:
+    from . import vpnbot
+
+    if not vpnbot.is_builtin():
+        return False, ("Встроенная продажа заморожена: выбран внешний бот "
+                       "(VPN_SALES_MODE в разделе VPN веб-панели).")
     if not features.enabled("vpn_sales"):
         return False, "Продажа VPN выключена."
     ok, reason = vpn.ready()
@@ -193,6 +207,7 @@ async def create(uid: str | int, index: int) -> dict[str, Any]:
     сменит суперадминистратор цены, пока человек платит, — заплаченное
     всё равно соответствует тому, что было показано.
     """
+    _require_builtin()
     ok, reason = ready()
     if not ok:
         raise SaleError(reason)
@@ -296,6 +311,7 @@ async def check(order_id: str, uid: str | int) -> dict[str, Any]:
     могли оплатить в последнюю минуту, а нажать кнопку — позже (до 5.6.2
     такой человек оставался без оплаченного доступа).
     """
+    _require_builtin()
     raw = (await _load()).get(order_id)
     if raw is None or raw.get("uid") != str(uid):
         raise SaleError("Заказ не найден.")
@@ -322,6 +338,7 @@ async def check(order_id: str, uid: str | int) -> dict[str, Any]:
 
 async def confirm(order_id: str, role: str | None, by: str | int) -> dict[str, Any]:
     """Ручное подтверждение оплаты — только суперадминистратор."""
+    _require_builtin()
     if not vpn.can_decide(role):
         raise SaleError("Подтверждать оплату может только суперадминистратор.")
     moved = await _move(order_id, (NEW,), PAID, paid=int(time.time()), confirmed_by=str(by))
@@ -335,6 +352,7 @@ async def confirm(order_id: str, role: str | None, by: str | int) -> dict[str, A
 
 async def retry(order_id: str, role: str | None) -> dict[str, Any]:
     """Повторить выдачу по оплаченному заказу, где она не удалась."""
+    _require_builtin()
     if not vpn.can_decide(role):
         raise SaleError("Повторять выдачу может только суперадминистратор.")
     moved = await _move(order_id, (FAILED,), PAID)
@@ -344,6 +362,7 @@ async def retry(order_id: str, role: str | None) -> dict[str, Any]:
 
 
 async def cancel(order_id: str, uid: str | int, role: str | None) -> dict[str, Any]:
+    _require_builtin()
     entry = await order(order_id)
     if entry is None or (entry.get("uid") != str(uid) and not vpn.can_decide(role)):
         raise SaleError("Заказ не найден.")

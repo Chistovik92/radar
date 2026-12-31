@@ -311,6 +311,12 @@ async def _person_card(token: str, uid: str, titles: dict[str, str]) -> str:
 
 
 async def _orders_card(token: str) -> str:
+    from .. import vpnbot
+
+    if vpnbot.is_external():
+        return ('<div class="card"><h3>Заказы</h3><p class="muted">Встроенная продажа '
+                "заморожена: выбран внешний бот. Переключить можно на странице "
+                '<a href="/vpn">VPN</a>.</p></div>')
     if not features.enabled("vpn_sales"):
         return ('<div class="card"><h3>Заказы</h3><p class="muted">Продажа выключена — '
                 "включите «Продажа VPN» выше на странице «VPN».</p></div>")
@@ -383,6 +389,11 @@ async def access_act(form: Any, by: str, role: str) -> tuple[str, str]:
             await vpn.revoke(uid, slot, role)
             return "Доступ отозван.", ""
         order_id = str(form.get("order", ""))
+        if action in ("order_confirm", "order_retry", "order_cancel"):
+            from .. import vpnbot
+
+            if vpnbot.is_external():
+                return "", "Встроенная продажа заморожена: выбран внешний бот."
         if action == "order_confirm":
             await vpnsales.confirm(order_id, role, by)
             return "Оплата подтверждена, доступ выдаётся.", ""

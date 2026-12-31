@@ -119,6 +119,7 @@ STRINGS: dict[str, str] = {
     "vpn.traffic_free": "流量：已用 {used}，不限量",
     "vpn.disabled": "⛔ 访问已停用",
     "vpn.buy_button": "💳 购买访问权限",
+    "vpn.external_buy_button": "💳 在机器人中购买 VPN 订阅",
     "vpn.plans_title": "💳 <b>VPN 套餐</b>\n\n续费保留同一个密钥，"
                        "并把天数加到您的剩余时间上。",
     "vpn.order_title": "🧾 <b>订单</b> <code>{id}</code>",

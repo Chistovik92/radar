@@ -825,7 +825,7 @@ def cryptopay_app(state: dict[str, Any]) -> web.Application:
 
 async def run_sale(panels: dict[str, vpnpanels.Panel]) -> tuple[bool, str]:
     """Покупка через Crypto Pay по HTTP: счёт → оплата → «Я оплатил» → выдача."""
-    from radar import payments, vpnsales
+    from radar import payments, vpnbot, vpnsales
 
     invoices: dict[int, dict[str, Any]] = {}
     runner, url = await serve(cryptopay_app(invoices))
@@ -858,6 +858,7 @@ async def run_sale(panels: dict[str, vpnpanels.Panel]) -> tuple[bool, str]:
                 mock.patch.object(vpn, "_setting", lambda key: ""), \
                 mock.patch.object(vpnsales, "_setting", lambda key: values.get(key, "")), \
                 mock.patch.object(payments, "provider", lambda: provider), \
+                mock.patch.object(vpnbot, "is_builtin", lambda: True), \
                 mock.patch.dict(sys.modules, {"radar.storage": storage}), \
                 mock.patch.object(radar, "storage", storage, create=True):
             order = await vpnsales.create("42", 0)

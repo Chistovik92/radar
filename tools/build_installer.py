@@ -175,6 +175,7 @@ MANIFEST = [
     "radar/vpn.py",
     "radar/payments.py",
     "radar/vpnsales.py",
+    "radar/vpnbot.py",
     "radar/handlers/__init__.py",
     "radar/handlers/common.py",
     "radar/handlers/locations.py",

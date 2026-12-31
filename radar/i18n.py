@@ -157,6 +157,7 @@ EN_STRINGS: dict[str, str] = {
     "vpn.traffic_free": "Traffic: {used}, unlimited",
     "vpn.disabled": "⛔ Access is disabled",
     "vpn.buy_button": "💳 Buy access",
+    "vpn.external_buy_button": "💳 Buy VPN subscription in the bot",
     "vpn.plans_title": "💳 <b>VPN plans</b>\n\nRenewal keeps the same key "
                        "and adds the days to what you have left.",
     "vpn.order_title": "🧾 <b>Order</b> <code>{id}</code>",

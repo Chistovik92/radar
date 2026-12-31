@@ -124,6 +124,7 @@ STRINGS: dict[str, str] = {
     "vpn.traffic_free": "Трафік: {used}, без обмежень",
     "vpn.disabled": "⛔ Доступ вимкнено",
     "vpn.buy_button": "💳 Купити доступ",
+    "vpn.external_buy_button": "💳 Купити підписку VPN у боті",
     "vpn.plans_title": "💳 <b>Тарифи VPN</b>\n\nПодовження зберігає той самий ключ "
                        "і додає дні до тих, що залишились.",
     "vpn.order_title": "🧾 <b>Замовлення</b> <code>{id}</code>",

@@ -129,7 +129,8 @@ BY_PATH = {section.path: section for section in SECTIONS}
 
 # Что настраивается на других страницах панели: VPN и подписка бота.
 ELSEWHERE_FLAGS = ("vpn", "vpn_sales", "app_api")
-ELSEWHERE_GROUPS = ("Свои агенты", "Подписка бота", "Продажа VPN")
+ELSEWHERE_GROUPS = ("Свои агенты", "Подписка бота", "Продажа VPN",
+                    "Внешний бот VPN")
 
 NOT_FROM_PANEL = (
     ("SUPERADMIN_ID", "владелец бота: неверное значение оставит бота без хозяина"),

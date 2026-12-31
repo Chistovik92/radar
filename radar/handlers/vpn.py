@@ -163,7 +163,14 @@ async def _menu_view(uid: str, user: dict[str, Any], role: str
             rows.append([_button(i18n.t("vpn.ask_button", lang,
                                         "📨 Запросить доступ"), "vpn:ask")])
 
-    if ok and vpnsales.ready()[0]:
+    from .. import vpnbot
+
+    if vpnbot.is_external():
+        url = vpnbot.bot_url()
+        if url:
+            rows.insert(0, [InlineKeyboardButton(
+                text=vpnbot.button_text(lang), url=url)])
+    elif ok and vpnsales.ready()[0]:
         rows.insert(0, [_button(i18n.t("vpn.buy_button", lang, "💳 Купить доступ"),
                                 "vpn:buy")])
 
@@ -178,7 +185,7 @@ async def _menu_view(uid: str, user: dict[str, Any], role: str
             _button("🩺 Проверить панели", "vpn:check"),
         ])
         rows.append([_button("🔗 Клиенты панелей", "vpn:adopt")])
-        if features.enabled("vpn_sales"):
+        if features.enabled("vpn_sales") and vpnbot.is_builtin():
             rows.append([_button("🧾 Заказы", "vpn:orders")])
 
     if ok and features.enabled("app_api") and vpn.issued_slots(entry):

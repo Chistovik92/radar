@@ -266,6 +266,19 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("PAY_CRYPTOPAY_TESTNET", "Crypto Pay: тестовая сеть",
             "1 — счета в тестовой сети (@CryptoTestnetBot), деньги ненастоящие.",
             "Продажа VPN", secret=False),
+    # --- переключение на внешний бот продажи VPN (с 6.0.7) ---
+    Setting("VPN_SALES_MODE", "Продажа VPN: режим",
+            "external — ссылка на отдельный бот продажи (по умолчанию, "
+            "встроенная продажа заморожена); builtin — ранее собранный "
+            "механизм тарифов и заказов. Менять может только суперадминистратор.",
+            "Внешний бот VPN", secret=False, kind="choice",
+            choices=("external", "builtin"), default="external"),
+    Setting("VPN_SALES_BOT", "Продажа VPN: ссылка на внешний бота",
+            "Адрес отдельного бота, который продаёт и выдаёт подписки, "
+            "например https://t.me/YourVpnBot или @YourVpnBot. "
+            "Задаёт только суперадминистратор.",
+            "Внешний бот VPN", secret=False, where="BotFather → username бота"),
+
     Setting("PAY_CRYPTOPAY_ASSETS", "Crypto Pay: принимаемые монеты",
             "Через запятую, например USDT,TON. Пусто — все, что разрешит Crypto Pay.",
             "Продажа VPN", secret=False),
@@ -612,6 +625,10 @@ def validate_extra(key: str, value: str) -> str:
             return "Нужно целое число."
         if key == "VPN_DAYS" and int(value) < 1:
             return "Срок — не меньше одного дня."
+    elif key == "VPN_SALES_BOT":
+        from . import vpnbot
+
+        return vpnbot.check_url(value)
     return ""
 
 

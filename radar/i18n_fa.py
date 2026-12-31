@@ -123,6 +123,7 @@ STRINGS: dict[str, str] = {
     "vpn.traffic_free": "ترافیک: {used}، نامحدود",
     "vpn.disabled": "⛔ دسترسی غیرفعال است",
     "vpn.buy_button": "💳 خرید دسترسی",
+    "vpn.external_buy_button": "💳 خرید اشتراک VPN در ربات",
     "vpn.plans_title": "💳 <b>طرح‌های VPN</b>\n\nتمدید همان کلید را نگه می‌دارد "
                        "و روزها را به باقی‌ماندهٔ شما اضافه می‌کند.",
     "vpn.order_title": "🧾 <b>سفارش</b> <code>{id}</code>",

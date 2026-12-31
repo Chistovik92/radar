@@ -1511,6 +1511,37 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
         f"<table><tr><th>Слот</th><th>Название</th><th>Вид</th></tr>{slot_rows}</table></div>"
     )
 
+    # --- переключение продажи: внешний бот по умолчанию (6.0.7) ---
+    from .. import vpnbot
+
+    link = vpnbot.bot_url()
+    external = vpnbot.is_external()
+    if external:
+        state = ('<span class="ok">Ссылка на внешний бот: '
+                 f'<a href="{html.escape(link)}" rel="noopener noreferrer">'
+                 f'{html.escape(link)}</a></span>' if link else
+                 '<span class="warn">Адрес внешнего бота ещё не задан — '
+                 'введите его ниже.</span>')
+    else:
+        state = '<span class="ok">Включён встроенный механизм продажи (заморожен).</span>'
+    switch_word = "Включить встроенную продажу" if external else "Вернуть внешний бот"
+    url_row = "".join(
+        _setting_row(item, token, "/vpn")
+        for item in secrets_module.SETTINGS
+        if item.group == "Внешний бот VPN" and item.key == vpnbot.BOT_KEY
+    )
+    parts.append(
+        '<div class="card"><h3>Продажа подписок VPN</h3>'
+        "<p>По умолчанию пользователей ведёт в отдельный бот, который выдаёт "
+        "подписки автоматически. Весь ранее собранный механизм продажи "
+        "заморожен и включается только суперадминистратором.</p>"
+        f"<p>Сейчас: {state}</p>"
+        '<form method="post" action="/vpn/sales-mode">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        f'<button class="ghost" type="submit">{switch_word}</button></form>'
+        f"{url_row}</div>"
+    )
+
     # --- настройки по группам ---
     groups: dict[str, list] = {}
     for setting in secrets_module.SETTINGS:
@@ -1518,7 +1549,10 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
             groups.setdefault(setting.group, []).append(setting)
 
     def card(group: str, opened: bool) -> str:
-        inner = "".join(_setting_row(item, token, "/vpn") for item in groups[group])
+        inner = "".join(
+            _setting_row(item, token, "/vpn") for item in groups[group]
+            if item.key != vpnbot.MODE_KEY
+        )
         attr = " open" if opened else ""
         return (f'<details class="card"{attr}>'
                 f"<summary><b>{html.escape(group)}</b></summary>{inner}</details>")
@@ -1527,6 +1561,8 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
         parts.append(card("VPN", True))
     if "Продажа VPN" in groups:
         parts.append(card("Продажа VPN", False))
+    # Режим и адрес внешнего бота уже вынесены в карточку выше;
+    # в общем списке «Продажа VPN» их дублировать не нужно.
     # Слоты панелей — не десяток ключей, а форма на своей странице (5.9.2.1).
     parts.append(
         '<div class="card"><h3>Панели и доступы</h3>'
@@ -3607,6 +3643,17 @@ async def create_app() -> Any:
             headers=_security_headers(),
         )
 
+    async def vpn_sales_mode(request):
+        """Переключить внешний бот ↔ встроенная продажа. Только суперадминистратор."""
+        from .. import vpnbot
+
+        session, _data = await _guarded_form(request, "superadmin")
+        ok, message = vpnbot.toggle(session.role)
+        audit.record(session.user_key,
+                     "режим продажи VPN изменён" if ok else "отказ в смене режима VPN",
+                     vpnbot.mode())
+        raise web.HTTPFound("/vpn?" + ("ok=" if ok else "err=") + quote(message))
+
     async def vpn_app_revoke(request):
         from .. import appapi
 
@@ -4171,6 +4218,7 @@ async def create_app() -> Any:
         web.post("/settings/restart", settings_restart),
         *[web.get(item.path, _settings_page(item)) for item in _settings_sections()],
         web.get("/vpn", vpn_page),
+        web.post("/vpn/sales-mode", vpn_sales_mode),
         web.post("/vpn/app-revoke", vpn_app_revoke),
         web.get("/vpn/panels", vpn_panels_page),
         web.post("/vpn/panels/save", vpn_panels_save),

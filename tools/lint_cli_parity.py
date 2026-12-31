@@ -107,7 +107,7 @@ PANEL: dict[str, str] = {
     "/chats/invite": "cli:chats", "/chats/announce": "cli:chats",
     "/chats/send": "cli:chats", "/chats/drop": "cli:chats",
     "/settings/restart": "cli:restart",
-    "/vpn/app-revoke": "cli:vpn",
+    "/vpn/app-revoke": "cli:vpn", "/vpn/sales-mode": "cli:vpn",
     "/vpn/panels": "cli:vpn", "/vpn/panels/save": "cli:vpn",
     "/vpn/panels/remove": "cli:vpn", "/vpn/access": "cli:vpn",
     "/vpn/access/act": "cli:vpn", "/subscriptions": "cli:subs",
