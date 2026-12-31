@@ -402,7 +402,7 @@ async def close_ticket(reference: str | int, external_id: int) -> dict[str, Any]
             status="closed", closed_at=now, updated_at=now,
         ))
         await active.execute(messages.insert().values(
-            ticket_id=ticket["id"], sender_id=None, kind="system",
+            ticket_id=ticket["id"], sender_id=None, kind="close",
             body=f"тикет закрыт пользователем id {user['external_id']}",
             attachment_file_id="", attachment_type="", attachment_name="",
             created_at=now, delivered=True,

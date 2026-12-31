@@ -80,7 +80,7 @@ class TicketMessage(Base):
     sender_id: Mapped[int | None] = mapped_column(
         BigIntType, ForeignKey("users.id"), nullable=True
     )
-    kind: Mapped[str] = mapped_column(String(16), default="text")
+    kind: Mapped[str] = mapped_column(String(16), default="text")  # text/attachment/system/close
     body: Mapped[str] = mapped_column(Text, default="")
     attachment_file_id: Mapped[str] = mapped_column(String(256), default="")
     attachment_type: Mapped[str] = mapped_column(String(32), default="")

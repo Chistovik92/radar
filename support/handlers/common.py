@@ -131,6 +131,8 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
         return
     # Копия в форум-топик нужна только для ответов из панели: сообщения из
     # группы уже видны в этом топике, повторная отправка даёт дубликат.
+    # Уведомление о закрытии (6.1.9) доставляется наблюдателем основного
+    # бота, поэтому его не дублируем здесь.
     if not from_support_bot and (ticket.group_id and ticket.thread_id):
         if message.kind == "attachment":
             await send_attachment(bot, ticket.group_id, message, ticket.thread_id, text)
@@ -138,7 +140,9 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
             await safe(bot.send_message(
                 ticket.group_id, text, message_thread_id=ticket.thread_id
             ), where="сообщение в топик")
-    elif not from_support_bot and group_id:
+    # Уведомление о закрытии (6.1.9) приходит в чат бота поддержки из
+    # наблюдателя основного бота; не дублируем его здесь.
+    if not from_support_bot and group_id and message.kind not in ("close", "system"):
         ticket = await ensure_group_topic(bot, repo, ticket, group_id)
         if ticket.group_id and ticket.thread_id:
             if message.kind == "attachment":

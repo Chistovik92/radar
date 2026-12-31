@@ -339,7 +339,7 @@ class SupportRepository:
             ticket.closed_at = closed
             ticket.updated_at = closed
             active.add(TicketMessage(
-                ticket_id=ticket.id, sender_id=None, kind="system",
+                ticket_id=ticket.id, sender_id=None, kind="close",
                 body=f"тикет закрыт пользователем id {user.external_id}", created_at=closed,
             ))
             await active.flush()
@@ -531,7 +531,7 @@ class SupportRepository:
             for message in rows:
                 body = " ".join((message.body or "").split())
                 if body.startswith("тикет закрыт пользователем id "):
-                    continue  # закрытие уже отправляется ботом поддержки
+                    continue  # закрытие отправляется отдельным наблюдателем 6.1.9
                 if body.startswith("SLA ") or "SLA первого ответа просрочен" in body:
                     continue  # служебная запись SLA, а не ответ оператора
                 ticket = await active.get(Ticket, message.ticket_id)

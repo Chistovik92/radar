@@ -126,6 +126,9 @@ async def start_workers() -> bool:
     from radar import support_notifier
 
     spawn(support_notifier.run(), "support-notifier")
+    from radar import support_closer
+
+    spawn(support_closer.run(), "support-closer")
 
     # Канал управления для командной строки (5.9.3): без него radarctl
     # менял бы только базу, а бот держит всё в памяти и затирал бы правки.

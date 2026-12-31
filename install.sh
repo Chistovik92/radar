@@ -7,7 +7,7 @@
 # --------------------------------------------------------------------------
 
 #
-# Система «Радар» v6.1.8 — автономный установщик.
+# Система «Радар» v6.1.9 — автономный установщик.
 #
 #   Надёжный способ — сначала скачать, потом запустить:
 #     curl -fsSLo radar-install.sh https://raw.githubusercontent.com/Chistovik92/radar/main/install.sh
@@ -47,7 +47,7 @@ radar_installer_main() {
 
 set -Eeuo pipefail
 
-VERSION="6.1.8"
+VERSION="6.1.9"
 APP_DIR="${RADAR_HOME:-$HOME/radar_bot}"
 IMAGE_NAME="${RADAR_IMAGE:-radar_image}"
 CONTAINER_NAME="${RADAR_CONTAINER:-radar_container}"
@@ -3104,7 +3104,7 @@ fi
 chown -R 1000:1000 "$APP_DIR/data" 2>/dev/null || chmod -R u+rwX,g+rwX,o-rwx "$APP_DIR/data"
 
 mkdir -p "licenses" "migrations" "migrations/versions" "multitool" "multitool/linkcheck" "radar" "radar/db" "radar/handlers" "radar/platforms" "radar/web" "radar/web/static/landing" "support" "support/core" "support/db" "support/handlers" "tools"
-FILE_COUNT=219
+FILE_COUNT=221
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "requirements.txt"
 cat > "requirements.txt" <<'RADAR_FILE_00'
 aiogram>=3.13,<4
@@ -3828,7 +3828,7 @@ cat > "radar/__init__.py" <<'RADAR_FILE_08'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-__version__ = "6.1.8"
+__version__ = "6.1.9"
 __author__ = "SecretHero"
 __license__ = "GPL-3.0"
 __url__ = "https://github.com/Chistovik92/radar"
@@ -4817,6 +4817,9 @@ from radar import config
 # «Из прошлых версий» дописывались друг к другу и дублировались, а название
 # базы было вписано жестко — при переходе на SQLite оно стало враньем.
 RELEASES: list[tuple[str, list[str]]] = [
+    ("6.1.9", [
+        "✅ <b>Уведомление о закрытии тикета.</b> При закрытии из панели, из бота поддержки или самим пользователем в чат бота поддержки приходит подтверждение «Решено: тикет … закрыт», а всем модераторам и выше в основном боте «Радар» — «✅ Решено: тикет закрыт» с номером и темой. Автор обращения дополнительно получает уведомление о закрытии из основного бота. Рассылка идёт один раз по отдельному курсору в support.db, без дублей.",
+    ]),
     ("6.1.8", [
         "🔧 <b>Без дублей и без копий системных ответов в «Радаре».</b> Сообщения, пришедшие от отправителя в личный чат или форум-топик бота поддержки, больше не возвращаются ему же notify_message и не отправляются повторно в топик — устранены дубликаты в чате. Системный ответ панели доставляется один раз: ботом поддержки в чат по тикету; основной бот перестал слать дополнительную копию «✅ Системный ответ по тикету …» модераторам, оставив только продвижение курсора. Служебные записи SLA и закрытия исключены из доставки.",
     ]),
@@ -21310,7 +21313,7 @@ async def close_ticket(reference: str | int, external_id: int) -> dict[str, Any]
             status="closed", closed_at=now, updated_at=now,
         ))
         await active.execute(messages.insert().values(
-            ticket_id=ticket["id"], sender_id=None, kind="system",
+            ticket_id=ticket["id"], sender_id=None, kind="close",
             body=f"тикет закрыт пользователем id {user['external_id']}",
             attachment_file_id="", attachment_type="", attachment_name="",
             created_at=now, delivered=True,
@@ -21551,8 +21554,237 @@ async def run() -> None:
             log.warning("Ошибка опроса support.db для уведомлений", exc_info=True)
         await asyncio.sleep(POLL_INTERVAL)
 RADAR_FILE_48
+printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/support_closer.py"
+cat > "radar/support_closer.py" <<'RADAR_FILE_49'
+# -*- coding: utf-8 -*-
+"""Оповещения о закрытии тикетов поддержки (6.1.9).
+
+Все три пути закрытия тикета — панель «Радар», бот поддержки
+(личный чат / форум-топик) и сам пользователь через /close — пишут
+в ``ticket_messages`` системную запись ``тикет закрыт пользователем id …``.
+
+Раньше такие записи игнорировались: в чате бота поддержки не приходило
+сообщение о закрытии, а основной бот не уведомлял модераторов и выше.
+Наблюдатель читает новые записи по отдельному курсору в ``meta`` и:
+* рассылает «Решено: тикет … закрыт» всем модераторам и выше из основной
+  базы через ``radar.tg.send_html`` (основной бот «Радар»);
+* отправляет автору тикета уведомление о закрытии из основного бота
+  (если у автора есть чат с «Радаром»), чтобы закрытие было видно и тому,
+  кто открыл обращение;
+* отправляет подтверждение в чат бота поддержки (заявителю), если тот
+  не является автором закрытия.
+"""
+
+# --------------------------------------------------------------------------
+# Система «Радар» — мониторинг городских угроз и аварий ЖКХ
+# Автор: SecretHero · https://github.com/Chistovik92/radar
+# Лицензия: GPL-3.0
+# --------------------------------------------------------------------------
+
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+
+from radar import roles, storage, support_store
+
+log = logging.getLogger("radar.support_closer")
+
+CLOSE_META_KEY = "radar_support_close_notified"
+POLL_INTERVAL = 5.0
+CLOSE_PREFIX = "тикет закрыт пользователем id "
+
+
+def close_text(number: str, subject: str = "") -> str:
+    """Текст уведомления о закрытии тикета для модераторов основного бота."""
+    head = f"✅ <b>Решено: тикет закрыт</b> <code>{html.escape(number)}</code>"
+    if subject:
+        head += f"\nТема: {html.escape(subject[:120])}"
+    return head + "\n\n<i>Открыть раздел «Поддержка» в панели для деталей.</i>"
+
+
+def author_close_text(number: str) -> str:
+    """Уведомление автору обращения из основного бота «Радар»."""
+    return (
+        f"✅ <b>Ваше обращение закрыто</b> <code>{html.escape(number)}</code>\n"
+        "<i>Если вопрос остался — создайте новое обращение в поддержке.</i>"
+    )
+
+
+def support_chat_text(number: str) -> str:
+    """Подтверждение в чате бота поддержки, где ведётся диалог по тикету."""
+    return f"✅ <b>Решено: тикет закрыт</b> <code>{html.escape(number)}</code>"
+
+
+async def _meta(repo) -> dict:
+    async with support_store.engine().begin() as active:
+        row = (await active.execute(
+            support_store.select(support_store.meta)
+            .where(support_store.meta.c.key == CLOSE_META_KEY)
+        )).mappings().first()
+    return dict(row["value"]) if row and isinstance(row["value"], dict) else {}
+
+
+async def _save_meta(repo, value: dict) -> None:
+    async with support_store.engine().begin() as active:
+        row = (await active.execute(
+            support_store.select(support_store.meta)
+            .where(support_store.meta.c.key == CLOSE_META_KEY)
+        )).mappings().first()
+        if row:
+            await active.execute(
+                support_store.meta.update()
+                .where(support_store.meta.c.key == CLOSE_META_KEY)
+                .values(value=value)
+            )
+        else:
+            await active.execute(
+                support_store.meta.insert().values(key=CLOSE_META_KEY, value=value)
+            )
+
+
+async def _close_records(repo, after_id: int) -> list[dict]:
+    async with support_store.engine().begin() as active:
+        rows = (await active.execute(
+            support_store.select(support_store.messages, support_store.tickets)
+            .select_from(support_store.messages.join(
+                support_store.tickets,
+                support_store.messages.c.ticket_id == support_store.tickets.c.id,
+            ))
+            .where(
+                support_store.messages.c.id > after_id,
+                support_store.messages.c.kind.in_(("close", "system")),
+                support_store.messages.c.body.startswith(CLOSE_PREFIX),
+            )
+            .order_by(support_store.messages.c.id)
+            .limit(50)
+        )).mappings().all()
+    result = []
+    for row in rows:
+        message = {key: row[key] for key in support_store.messages.c.keys()}
+        ticket = {key: row[key] for key in support_store.tickets.c.keys()}
+        try:
+            actor_id = int(str(message.get("body") or "").split()[-1])
+        except (IndexError, ValueError):
+            actor_id = 0
+        result.append({"message": message, "ticket": ticket, "actor_id": actor_id})
+    return result
+
+
+def _staff_ids() -> list[str]:
+    return [
+        uid for uid, user in list(storage.users().items())
+        if roles.is_moderator(user.get("role")) and not user.get("blocked")
+        and str(uid).isdigit()
+    ]
+
+
+async def _author_external_id(ticket: dict) -> int | None:
+    async with support_store.engine().begin() as active:
+        row = (await active.execute(
+            support_store.select(support_store.users.c.external_id)
+            .where(support_store.users.c.id == ticket["author_id"])
+        )).scalar()
+        return int(row) if row else None
+
+
+async def _support_bot_send(bot, target: int, text: str) -> bool:
+    from aiogram import Bot
+    from aiogram.client.default import DefaultBotProperties
+    from aiogram.enums import ParseMode
+    import os
+
+    token = os.getenv("SUPPORT_BOT_TOKEN") or ""
+    if not token:
+        return False
+    own = isinstance(bot, Bot)
+    client = bot if own else Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    try:
+        await client.send_message(target, text)
+        return True
+    except Exception:  # noqa: BLE001 — один получатель не роняет рассылку
+        log.warning("Не удалось доставить закрытие в чат бота поддержки %s", target,
+                    exc_info=True)
+        return False
+    finally:
+        if not own:
+            await client.session.close()
+
+
+async def poll_closes(repo, send=None, support_send=None) -> int:
+    """Один проход: разослать уведомления о всех новых закрытиях тикетов."""
+    if send is None:
+        from radar.tg import send_html as send
+    if support_send is None:
+        support_send = _support_bot_send
+
+    state = await _meta(repo)
+    if "last_id" not in state:
+        async with support_store.engine().begin() as active:
+            initial = (await active.execute(
+                support_store.select(support_store.messages.c.id)
+                .order_by(support_store.messages.c.id.desc()).limit(1)
+            )).scalar() or 0
+        await _save_meta(repo, {"last_id": initial})
+        return 0
+    last = int(state["last_id"])
+    records = await _close_records(repo, last)
+    if not records:
+        return 0
+    staff = _staff_ids()
+    sent = 0
+    for item in records:
+        message, ticket = item["message"], item["ticket"]
+        last = max(last, int(message["id"]))
+        number = support_store.ticket_number(ticket)
+        author_id = await _author_external_id(ticket)
+        # 1. Всем модераторам и выше — из основного бота «Радар».
+        for uid in dict.fromkeys(staff):
+            try:
+                if await send(uid, close_text(number, ticket.get("subject") or "")):
+                    sent += 1
+            except Exception:  # noqa: BLE001 — один адресат не роняет рассылку
+                log.warning("Не удалось уведомить %s о закрытии тикета %s",
+                            uid, number, exc_info=True)
+        # 2. Автору, открывшему обращение, — из основного бота «Радар».
+        if author_id and str(author_id) not in staff and item["actor_id"] != author_id:
+            try:
+                if await send(str(author_id), author_close_text(number)):
+                    sent += 1
+            except Exception:  # noqa: BLE001
+                log.warning("Не удалось уведомить автора %s о закрытии %s",
+                            author_id, number, exc_info=True)
+        # 3. В чат бота поддержки — подтверждение о закрытии по тикету.
+        if support_send is not None and author_id and item["actor_id"] != author_id:
+            if await support_send(author_id, support_chat_text(number)):
+                sent += 1
+        await asyncio.sleep(0.05)
+    await _save_meta(repo, {"last_id": last})
+    return sent
+
+
+async def run() -> None:
+    """Фоновый цикл; молчит, если слой поддержки не сконфигурирован."""
+    if not support_store.available():
+        return
+    try:
+        await support_store.ensure_schema()
+        repo = support_store
+    except Exception:  # noqa: BLE001
+        log.warning("Наблюдатель закрытий не запущен: база недоступна", exc_info=True)
+        return
+    while True:
+        try:
+            await poll_closes(repo)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.warning("Ошибка опроса support.db о закрытиях", exc_info=True)
+        await asyncio.sleep(POLL_INTERVAL)
+RADAR_FILE_49
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/__init__.py"
-cat > "radar/web/__init__.py" <<'RADAR_FILE_49'
+cat > "radar/web/__init__.py" <<'RADAR_FILE_50'
 """Веб-панель администратора: отдельный процесс, независимый от бота."""
 
 # --------------------------------------------------------------------------
@@ -21567,9 +21799,9 @@ from . import audit, auth
 from .panel import create_app, run, shutdown
 
 __all__ = ["audit", "auth", "create_app", "run", "shutdown"]
-RADAR_FILE_49
+RADAR_FILE_50
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/auth.py"
-cat > "radar/web/auth.py" <<'RADAR_FILE_50'
+cat > "radar/web/auth.py" <<'RADAR_FILE_51'
 """Аутентификация веб-панели через Telegram Login Widget.
 
 Пароли не заводим намеренно: у каждого пользователя уже есть подтверждённая
@@ -21913,9 +22145,9 @@ def csrf_valid(session: Session | None, value: str) -> bool:
     if not expected or not value:
         return False
     return hmac.compare_digest(expected, str(value))
-RADAR_FILE_50
+RADAR_FILE_51
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/audit.py"
-cat > "radar/web/audit.py" <<'RADAR_FILE_51'
+cat > "radar/web/audit.py" <<'RADAR_FILE_52'
 """Журнал действий в панели: кто, когда и что менял.
 
 Хранится в памяти процесса и в файле рядом с журналами бота. В базу
@@ -21982,9 +22214,9 @@ def clear() -> int:
     count = len(_records)
     _records.clear()
     return count
-RADAR_FILE_51
+RADAR_FILE_52
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/panel.py"
-cat > "radar/web/panel.py" <<'RADAR_FILE_52'
+cat > "radar/web/panel.py" <<'RADAR_FILE_53'
 """Веб-панель администратора: отдельный процесс поверх aiohttp.
 
 Панель запускается своей задачей и падает независимо от бота: исключение
@@ -22179,7 +22411,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.8 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.9 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -22187,7 +22419,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.1.8 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.1.9 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -22766,7 +22998,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.8 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.9 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -22988,7 +23220,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.1.8 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.1.9 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -23281,7 +23513,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.1.8.</p>'
+        'ваш вариант Мультивселенной #6.1.9.</p>'
         + (
             '<p><a class="btn" href="/support-tickets">💬 Ответы на тикеты · чат поддержки</a></p>'
             if support_tickets.available() and roles.is_moderator(user.get("role"))
@@ -24864,7 +25096,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.8 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.9 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'
@@ -26612,9 +26844,9 @@ async def run() -> None:
             )
     except Exception:  # noqa: BLE001
         log.exception("Веб-панель не запустилась — бот продолжает работу")
-RADAR_FILE_52
+RADAR_FILE_53
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/support_tickets.py"
-cat > "radar/web/support_tickets.py" <<'RADAR_FILE_53'
+cat > "radar/web/support_tickets.py" <<'RADAR_FILE_54'
 """Тикеты бота поддержки в веб-панели (6.0.2, общий слой с 6.1.7).
 
 Отдел Щ.И.Т. («ДЕЛА / ТИКЕТЫ ОПЕРАТИВНИКА»): разбор обращений и протокол
@@ -26745,9 +26977,9 @@ async def set_priority(session, reference: str, priority: str) -> tuple[bool, st
     if ticket is None:
         return False, "Не удалось изменить приоритет (доступ или значение)."
     return True, f"Приоритет: {ticket['priority']}."
-RADAR_FILE_53
+RADAR_FILE_54
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/appapi.py"
-cat > "radar/web/appapi.py" <<'RADAR_FILE_54'
+cat > "radar/web/appapi.py" <<'RADAR_FILE_55'
 """HTTP-маршруты API для приложений (5.9.1). Логика — в `radar/appapi.py`.
 
 Все ответы — JSON, ошибки — `{"error": "текст"}`. Работает в той же
@@ -26875,9 +27107,9 @@ def routes(web: Any) -> list[Any]:
         web.get("/api/v1/app/subscriptions", subscriptions),
         web.delete("/api/v1/app/session", logout),
     ]
-RADAR_FILE_54
+RADAR_FILE_55
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/adminpages.py"
-cat > "radar/web/adminpages.py" <<'RADAR_FILE_55'
+cat > "radar/web/adminpages.py" <<'RADAR_FILE_56'
 """Страницы веб-панели: VPN-панели, доступы и заказы, подписка бота (5.9.2.1).
 
 Вынесено из panel.py, где уже три с половиной тысячи строк. Здесь только
@@ -27434,9 +27666,9 @@ async def subscriptions_act(form: Any) -> tuple[str, str]:
         await storage.save(uid)
         return ("Срок снят.", "") if had else ("", "Оплаченного срока не было.")
     return "", "Неизвестное действие."
-RADAR_FILE_55
+RADAR_FILE_56
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/settingspages.py"
-cat > "radar/web/settingspages.py" <<'RADAR_FILE_56'
+cat > "radar/web/settingspages.py" <<'RADAR_FILE_57'
 """Раздел «Настройки» веб-панели: всё, что раньше жило в «Ключах» и «Возможностях» (5.9.2.2).
 
 Человек думает темами — «Discord», «медиа», «журнал», — а не списком
@@ -27743,9 +27975,9 @@ def overview_body(token: str, message: str = "", failed: str = "",
                  f"<table>{rows}</table>"
                  '<p class="muted">Эти значения задаёт установщик при установке и переезде.</p></details>')
     return "".join(parts)
-RADAR_FILE_56
+RADAR_FILE_57
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/landing_content.py"
-cat > "radar/web/landing_content.py" <<'RADAR_FILE_57'
+cat > "radar/web/landing_content.py" <<'RADAR_FILE_58'
 """Схема редактируемого текстового контента публичного лендинга.
 
 В ``meta['landing_content']`` сохраняются только отличия от этих значений.
@@ -28089,9 +28321,9 @@ def changed_pages(stored: Any) -> set[str]:
     if not isinstance(stored, Mapping):
         return set()
     return {key for key in PAGES if isinstance(stored.get(key), Mapping) and bool(stored.get(key))}
-RADAR_FILE_57
+RADAR_FILE_58
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/sitepages.py"
-cat > "radar/web/sitepages.py" <<'RADAR_FILE_58'
+cat > "radar/web/sitepages.py" <<'RADAR_FILE_59'
 """Owner-only редактор текстов лендинга без изменения его разметки."""
 
 # --------------------------------------------------------------------------
@@ -28291,9 +28523,9 @@ def apply_form(page_key: str, form: Mapping[str, Any],
         return {}, "Неизвестная страница"
     values = current or default_content()[page_key]
     return _read_fields(PAGES[page_key].fields, form, values)
-RADAR_FILE_58
+RADAR_FILE_59
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/backup.py"
-cat > "radar/web/backup.py" <<'RADAR_FILE_59'
+cat > "radar/web/backup.py" <<'RADAR_FILE_60'
 """Раздел резервных копий в веб-панели. Логика — в radar/backup.py."""
 
 # --------------------------------------------------------------------------
@@ -28340,9 +28572,9 @@ def body(csrf: str = "") -> str:
         "восстановление не запускается намеренно — это операция, которая "
         "должна выполняться осознанно и с доступом к машине.</div>"
     )
-RADAR_FILE_59
+RADAR_FILE_60
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/landing.py"
-cat > "radar/web/landing.py" <<'RADAR_FILE_60'
+cat > "radar/web/landing.py" <<'RADAR_FILE_61'
 """Публичный React-лендинг и его предсобранные статические ресурсы.
 
 Интерактивная сцена собирается Vite в ``radar/web/static/landing``. Python
@@ -28431,9 +28663,9 @@ async def landing_asset(request: web.Request) -> web.StreamResponse:
     response.headers["Cache-Control"] = "public, max-age=3600"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
-RADAR_FILE_60
+RADAR_FILE_61
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/static/landing/landing.js"
-cat > "radar/web/static/landing/landing.js" <<'RADAR_FILE_61'
+cat > "radar/web/static/landing/landing.js" <<'RADAR_FILE_62'
 (function(){const e=document.createElement("link").relList;if(e&&e.supports&&e.supports("modulepreload"))return;for(const r of document.querySelectorAll('link[rel="modulepreload"]'))i(r);new MutationObserver(r=>{for(const s of r)if(s.type==="childList")for(const o of s.addedNodes)o.tagName==="LINK"&&o.rel==="modulepreload"&&i(o)}).observe(document,{childList:!0,subtree:!0});function t(r){const s={};return r.integrity&&(s.integrity=r.integrity),r.referrerPolicy&&(s.referrerPolicy=r.referrerPolicy),r.crossOrigin==="use-credentials"?s.credentials="include":r.crossOrigin==="anonymous"?s.credentials="omit":s.credentials="same-origin",s}function i(r){if(r.ep)return;r.ep=!0;const s=t(r);fetch(r.href,s)}})();function DS(n){return n&&n.__esModule&&Object.prototype.hasOwnProperty.call(n,"default")?n.default:n}var ix={exports:{}},jd={},rx={exports:{}},un={};/**
  * @license React
  * react.production.min.js
@@ -33275,7 +33507,7 @@ return orthographicDepthToViewZ(depth,cameraNear,cameraFar);
     vec3 photon = mix(vec3(1.0, 0.95, 0.88), vec3(1.0, 0.12, 0.08), uHydra);
     gl_FragColor = vec4(photon * fresnel * 1.8, fresnel * 0.92);
   }
-`;function p8({hydra:n,reducedMotion:e}){const t=B.useRef(null),i=B.useRef(null),r=B.useRef(null),s=B.useMemo(()=>({uTime:{value:0},uHydra:{value:0}}),[]),o=B.useMemo(()=>({uHydra:{value:0}}),[]);return sl(({clock:l},h)=>{var d;t.current&&(e||(t.current.uniforms.uTime.value=l.elapsedTime),t.current.uniforms.uHydra.value=rc.damp(t.current.uniforms.uHydra.value,n?1:0,3.5,h)),i.current&&(i.current.uniforms.uHydra.value=((d=t.current)==null?void 0:d.uniforms.uHydra.value)??0),r.current&&!e&&(r.current.rotation.z=Math.sin(l.elapsedTime*.16)*.035)}),C.jsxs("group",{children:[C.jsxs("mesh",{children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("meshBasicMaterial",{color:"#000000"})]}),C.jsxs("mesh",{scale:1.025,children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("shaderMaterial",{ref:i,uniforms:o,vertexShader:f8,fragmentShader:d8,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{rotation:[-Math.PI/2,0,0],children:[C.jsx("ringGeometry",{args:[1.45,4.25,256,8]}),C.jsx("shaderMaterial",{ref:t,uniforms:s,vertexShader:u8,fragmentShader:h8,side:qi,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("group",{ref:r,children:[C.jsxs("mesh",{scale:[1,1.18,1],children:[C.jsx("torusGeometry",{args:[1.58,.025,12,160]}),C.jsx("meshBasicMaterial",{color:n?"#dc2626":"#fff3e0",transparent:!0,opacity:.72,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{scale:[1.22,1.4,1],rotation:[0,0,Math.PI/2],children:[C.jsx("torusGeometry",{args:[1.58,.012,8,128]}),C.jsx("meshBasicMaterial",{color:n?"#7f1d1d":"#ff9e00",transparent:!0,opacity:.32,depthWrite:!1,blending:$a})]})]}),C.jsx("pointLight",{color:n?"#dc2626":"#ff9e00",intensity:32,distance:18,decay:2}),C.jsx(Ty,{position:[0,-2.35,0],center:!0,distanceFactor:20,zIndexRange:[4,0],children:C.jsxs("div",{className:`singularity-tag ${n?"singularity-tag-hydra":""}`,children:[n?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"TVA / АРХИВ ВЕТОК",C.jsx("small",{children:n?"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17":"ВАРИАНТ РАДАРА #6.1.8"})]})})]})}const m8=`
+`;function p8({hydra:n,reducedMotion:e}){const t=B.useRef(null),i=B.useRef(null),r=B.useRef(null),s=B.useMemo(()=>({uTime:{value:0},uHydra:{value:0}}),[]),o=B.useMemo(()=>({uHydra:{value:0}}),[]);return sl(({clock:l},h)=>{var d;t.current&&(e||(t.current.uniforms.uTime.value=l.elapsedTime),t.current.uniforms.uHydra.value=rc.damp(t.current.uniforms.uHydra.value,n?1:0,3.5,h)),i.current&&(i.current.uniforms.uHydra.value=((d=t.current)==null?void 0:d.uniforms.uHydra.value)??0),r.current&&!e&&(r.current.rotation.z=Math.sin(l.elapsedTime*.16)*.035)}),C.jsxs("group",{children:[C.jsxs("mesh",{children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("meshBasicMaterial",{color:"#000000"})]}),C.jsxs("mesh",{scale:1.025,children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("shaderMaterial",{ref:i,uniforms:o,vertexShader:f8,fragmentShader:d8,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{rotation:[-Math.PI/2,0,0],children:[C.jsx("ringGeometry",{args:[1.45,4.25,256,8]}),C.jsx("shaderMaterial",{ref:t,uniforms:s,vertexShader:u8,fragmentShader:h8,side:qi,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("group",{ref:r,children:[C.jsxs("mesh",{scale:[1,1.18,1],children:[C.jsx("torusGeometry",{args:[1.58,.025,12,160]}),C.jsx("meshBasicMaterial",{color:n?"#dc2626":"#fff3e0",transparent:!0,opacity:.72,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{scale:[1.22,1.4,1],rotation:[0,0,Math.PI/2],children:[C.jsx("torusGeometry",{args:[1.58,.012,8,128]}),C.jsx("meshBasicMaterial",{color:n?"#7f1d1d":"#ff9e00",transparent:!0,opacity:.32,depthWrite:!1,blending:$a})]})]}),C.jsx("pointLight",{color:n?"#dc2626":"#ff9e00",intensity:32,distance:18,decay:2}),C.jsx(Ty,{position:[0,-2.35,0],center:!0,distanceFactor:20,zIndexRange:[4,0],children:C.jsxs("div",{className:`singularity-tag ${n?"singularity-tag-hydra":""}`,children:[n?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"TVA / АРХИВ ВЕТОК",C.jsx("small",{children:n?"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17":"ВАРИАНТ РАДАРА #6.1.9"})]})})]})}const m8=`
   uniform float uTime;
   uniform float uProgress;
   varying vec2 vUv;
@@ -33414,16 +33646,16 @@ return orthographicDepthToViewZ(depth,cameraNear,cameraFar);
 
     gl_FragColor = vec4(color, 1.0);
   }
-`;function A8({hydra:n}){const e=B.useRef(null),t=B.useRef(null);return sl(({clock:i})=>{if(!e.current||!t.current)return;const r=i.getElapsedTime();t.current.uniforms.uTime.value=r,t.current.uniforms.uHydra.value=n?1:0;const s=12,o=.12;e.current.position.x=Math.sin(r*o)*s,e.current.position.z=Math.sin(r*o*2)*s*.5,e.current.position.y=5+Math.sin(r*o*.5)*.8;const l=Math.cos(r*o)*s*o,h=Math.cos(r*o*2)*s*o;e.current.rotation.y=Math.atan2(l,h),e.current.rotation.z=-l*.05,e.current.rotation.x=h*.03}),C.jsxs("mesh",{ref:e,position:[0,5,0],children:[C.jsx("boxGeometry",{args:[3.5,.4,2.2]}),C.jsx("shaderMaterial",{ref:t,vertexShader:E8,fragmentShader:T8,uniforms:{uTime:{value:0},uHydra:{value:0}},side:qi}),C.jsxs("mesh",{position:[0,.35,.2],children:[C.jsx("boxGeometry",{args:[1.2,.5,.8]}),C.jsx("meshStandardMaterial",{color:n?"#1a0505":"#1a2530",metalness:.8,roughness:.3,emissive:n?"#440000":"#002244",emissiveIntensity:.3})]}),C.jsxs("mesh",{position:[0,.21,0],children:[C.jsx("planeGeometry",{args:[3.2,1.8]}),C.jsx("meshBasicMaterial",{color:n?"#220000":"#1a3040",transparent:!0,opacity:.4})]}),C.jsx(Ty,{position:[0,.8,0],center:!0,distanceFactor:22,zIndexRange:[4,0],children:C.jsxs("div",{className:`carrier-tag ${n?"carrier-tag-hydra":""}`,children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА",C.jsx("small",{children:n?"ПЕРЕХВАТ · H.Y.D.R.A.":"БОРТ Щ.И.Т. · ПРОЕКТ: ИНСАЙТ"})]})})]})}function b8({hydra:n,reducedMotion:e,assimilation:t,nodes:i,compact:r}){const s=B.useMemo(()=>new Ae(.0018,.0026),[]);return C.jsxs(C.Fragment,{children:[C.jsx("color",{attach:"background",args:["#030407"]}),C.jsx("fog",{attach:"fog",args:["#030407",18,42]}),C.jsx("ambientLight",{intensity:.24}),C.jsx("directionalLight",{position:[4,8,6],intensity:1.25,color:"#e2e8f0"}),C.jsxs(B.Suspense,{fallback:null,children:[C.jsx(FW,{radius:45,depth:24,count:r?500:e?900:1800,factor:2.6,saturation:.15,fade:!0,speed:e?0:.35}),C.jsx(p8,{hydra:n,reducedMotion:e}),C.jsx(w8,{nodes:i,hydra:n,reducedMotion:e,assimilation:t,compact:r}),C.jsx(v8,{hydra:n,reducedMotion:e,assimilation:t}),!e&&C.jsx(A8,{hydra:n}),!e&&!r&&C.jsxs(o8,{multisampling:0,children:[C.jsx(l8,{mipmapBlur:!0,intensity:n?1.35:.9,luminanceThreshold:.24,luminanceSmoothing:.55}),t?C.jsx(c8,{offset:s,radialModulation:!0,modulationOffset:.25}):C.jsx(C.Fragment,{})]})]}),C.jsx(UW,{makeDefault:!0,enablePan:!1,enableDamping:!e,dampingFactor:.055,minDistance:8,maxDistance:21,minPolarAngle:Math.PI*.23,maxPolarAngle:Math.PI*.76,autoRotate:!e,autoRotateSpeed:.18})]})}function C8(n){const e=!!n.compact,t={...n,reducedMotion:n.reducedMotion||e};return C.jsxs(C.Fragment,{children:[C.jsx(uW,{className:"radar-canvas",camera:{position:[0,3.4,14.5],fov:46,near:.1,far:100},dpr:e?[1,1.1]:[1,1.55],frameloop:t.reducedMotion?"demand":"always",gl:{antialias:!1,alpha:!1,powerPreference:e?"low-power":"high-performance"},children:C.jsx(b8,{...t,compact:e})}),C.jsxs("div",{className:"scene-branch-stamp","aria-hidden":"true",children:["ВАРИАНТ РАДАРА #6.1.8 · MULTIVERSE BRANCH · ",n.hydra?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"Щ.И.Т. // КВАДЖЕТ-КАНАЛ"]})]})}const zA=["КУРЬЕР","АГЕНТ","ОПЕРАТИВНИК","АНАЛИТИК","РУКОВОДИТЕЛЬ СТАНЦИИ","ДИРЕКТОРАТ","СОВЕТ Щ.И.Т. // УРОВЕНЬ 7"];function R8({hydra:n,eventActive:e,nodeCount:t,onLogoClick:i,onWhisper:r}){const[s,o]=B.useState(!0),[l,h]=B.useState([]),d=n?7:3;return C.jsxs(C.Fragment,{children:[C.jsxs("header",{className:"topbar",children:[C.jsxs("button",{className:"brand-button",onClick:i,"aria-label":"Радар — системный логотип",children:[C.jsx("span",{className:"brand-mark",children:C.jsx(ec,{size:21,strokeWidth:1.7})}),C.jsx("span",{className:"brand-name",children:"РАДАР"}),C.jsx("span",{className:"brand-core",children:n?"ZOLA ALGORITHM":"TRISKELION CORE"})]}),C.jsxs("div",{className:"clearance-cluster",children:[C.jsxs("span",{className:`clearance-badge ${n?"clearance-badge-hydra":""}`,title:`Щ.И.Т. // уровень допуска ${d}: ${zA[d-1]}`,children:[C.jsx("span",{className:"clearance-dot"}),"SHIELD CLEARANCE LEVEL ",d,C.jsx("small",{children:zA[d-1]})]}),n&&C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ · ᚤ · ᛞ · ᚱ · ᚨ"})]}),C.jsxs("nav",{className:"main-nav","aria-label":"Навигация по сайту",children:[C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Статус"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"#pricing",children:"Тарифы"})]}),C.jsxs("div",{className:"entry-actions",children:[C.jsxs("a",{className:"entry-link entry-link-download",href:"https://github.com/Chistovik92/HydraVPN/releases",target:"_blank",rel:"noreferrer noopener","aria-label":"Скачать HydraVPN",title:"Скачать HydraVPN",children:[C.jsx(aR,{size:15}),"Скачать"]}),C.jsxs("a",{className:"entry-link",href:"/login",children:[C.jsx(cR,{size:15}),"Личный кабинет"]}),C.jsxs("a",{className:"entry-link entry-link-accent",href:"/login",children:[C.jsx(lR,{size:15}),"Панель управления"]})]})]}),C.jsxs("div",{className:"scene-hud","aria-hidden":"true",children:[C.jsxs("div",{className:"hud-line",children:[C.jsx(WO,{size:13}),e?"ASSIMILATION EVENT":"MONITORING ACTIVE"]}),C.jsxs("div",{className:"hud-line",children:[C.jsx(Y0,{size:13}),t," ORBITAL NODES"]}),C.jsxs("div",{className:"hud-line hud-line-quidget",children:[C.jsx(ec,{size:13}),"КВАДЖЕТ-КАНАЛ // ",n?"ПЕРЕХВАЧЕН":"ЗАЩИЩЁН"]}),C.jsxs("div",{className:"hud-line hud-line-insight",children:["ПРОЕКТ: ИНСАЙТ // ",n?"АКТИВЕН":"НАБЛЮДЕНИЕ"]}),C.jsxs("div",{className:"hud-line hud-line-carrier",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",n?"ПЕРЕХВАТ":"В ВОЗДУХЕ"]}),C.jsx("div",{className:"hud-line hud-line-branch",children:"ВАРИАНТ РАДАРА #6.1.8 · MULTIVERSE BRANCH"}),C.jsx("span",{children:"DRAG TO ORBIT · SCROLL TO EXPLORE"})]}),n&&C.jsxs("div",{className:"hydra-ribbon",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"})]}),n&&C.jsx("button",{className:"whisper-button",onClick:r,children:"// WHISPER: ELEVATOR_PROTOCOL"}),C.jsx(fE,{children:n&&s&&C.jsxs(Vv.aside,{className:"hydra-notice",initial:{opacity:0,transform:"translateY(-12px)"},animate:{opacity:1,transform:"translateY(0px)"},exit:{opacity:0,transform:"translateY(-8px)"},transition:{duration:.24,ease:[.23,1,.32,1]},role:"alert",children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть уведомление",onClick:()=>{o(!1),h(p=>[...p,Date.now(),Date.now()+1].slice(-4))},children:C.jsx(CE,{size:16})}),C.jsx("small",{children:"PROJECT INSIGHT // OVERRIDE · КОД_17"}),C.jsxs("strong",{children:["CUT OFF ONE HEAD,",C.jsx("br",{}),"TWO MORE SHALL TAKE ITS PLACE"]}),C.jsx("span",{className:"hydra-notice-line",children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ УЗЛОВ · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ"})]})}),C.jsx(fE,{children:l.map((p,m)=>C.jsxs(Vv.aside,{className:`telemetry-pop telemetry-pop-${m%2}`,initial:{opacity:0,transform:"translateY(10px) scale(0.97)"},animate:{opacity:1,transform:"translateY(0px) scale(1)"},exit:{opacity:0},transition:{duration:.2,ease:[.23,1,.32,1]},children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть телеметрию",onClick:()=>h(v=>v.filter(y=>y!==p)),children:C.jsx(CE,{size:14})}),C.jsxs("small",{children:["TELEMETRY MIRROR ",String(m+1).padStart(2,"0")]}),C.jsxs("code",{children:["NODE_REPLICATION :: ALPHA/OMEGA",C.jsx("br",{}),"INSIGHT_STATUS :: UNBOUND",C.jsx("br",{}),"CODENAME :: WINTER_SOLDIER / CODE_17"]})]},p))})]})}const P8=[{id:"core",name:"TRISKELION-HUB",alias:"Центр мониторинга",feature:"МЧС и городские службы",radius:4.2,size:.5,speed:.11,phase:.1,tilt:.18,color:"#334155",accent:"#f59e0b",kind:"station"},{id:"archive",name:"CAMP-LEHIGH-VAULT",alias:"Архив событий",feature:"История и источники",radius:5.5,size:.65,speed:-.075,phase:1.3,tilt:-.25,color:"#44403c",accent:"#fbbf24",kind:"archive"},{id:"chrono",name:"STRUCKER-CHRONOS",alias:"Планировщик",feature:"Тихие часы и подборки",radius:6.5,size:.43,speed:.095,phase:2.7,tilt:.32,color:"#164e63",accent:"#22d3ee",kind:"relay"},{id:"weather",name:"VORMIR-RELAY",alias:"Метеорелей",feature:"Погода по координатам",radius:7.4,size:.56,speed:-.06,phase:4.1,tilt:.14,color:"#475569",accent:"#38bdf8",kind:"planet"},{id:"geo",name:"SIBERIA-1991",alias:"Географический узел",feature:"Адресное сопоставление",radius:8.2,size:.72,speed:.048,phase:5.2,tilt:-.35,color:"#3f3f46",accent:"#f59e0b",kind:"planet"},{id:"gateway",name:"TEN-RINGS-GATEWAY",alias:"Шлюз платформ",feature:"Telegram, VK, MAX, Discord",radius:9.1,size:.46,speed:-.055,phase:3.4,tilt:.26,color:"#312e81",accent:"#67e8f9",kind:"relay"}],I8=["[MONITOR] source cycle complete :: matching locations","[AI] batch classified :: cache updated","[DELIVERY] alert queue confirmed","[GEO] address index synchronized","[WEATHER] Open-Meteo relay online","[HEALTH] heartbeat persisted :: watchdog armed","[SHIELD] Щ.И.Т. / ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ :: сводка по адресам сформирована","[HELICARRIER] Хеликерьер в облаке :: синхронизация узлов ветки 6.1.x","[CLEARANCE] Уровень допуска 1 :: Щ.И.Т. Агент :: доступ к тревогам подтверждён","[QUADJET] Кваджет-канал поддержки :: пакет доставлен без потерь","[DOSSIER] Досье агента обновлено :: данные не передаются третьим лицам","[ARCHIVE] Архив Г.И.Д.Р.А. :: детектор гидратации — чисто","[MULTIVERSE] Вариант 6.1.8 :: альтернативная ветка без расхождений базы"],L8=["[16.12.1991] WINTER_SOLDIER_PROTOCOL :: CODE_17 // TARGET: STARK_CONVOY","[ZOLA_AI] Scanning Project Insight targets: Banner_B, Strange_S, Iowa_Valedictorian...","[SEC_CHANNEL] Mitchell Carson -> Ten Rings Syndicate: Yellowjacket_Particles_Transfer [ENCRYPTED]",'[MEMORIAL_HASH] Ezekiel 25:17 — "The path of the righteous man..." [STATUS: DECEASED_OVERRIDE]',"[TRISKELION] ALEXANDER_PIERCE :: HELICARRIER_SYNC // INSIGHT_01/02/03","[ZOLA_AI] STEVEN_ROGERS :: THREAT_STATUS=SUPER_SOLDIER // NICK_FURY: COMPROMISED","[SIBERIA_1991] LONGING_RUSTED_SEVENTEEN :: WINTER_SOLDIER // COMPLIANT","[HYDRA_ARCHIVE] Г.И.Д.Р.А. :: протокол гидратации запущен в пасхалке, данные не передаются","[HELICARRIER] Хеликерьер в облаке перехвачен фракцией Г.И.Д.Р.А. [SIMULATION]","[CLEARANCE] Уровень допуска 7 :: Совет Щ.И.Т. :: запрос на отключение протокола","[MOBIUS] TVA :: варианты веток 6.1.x помечены как аномалии [MULTIVERSE]","[QUADJET] Кваджет-канал :: зашифрованный отчёт Хеликерьера #17","[ZOLA_AI] МАРИЯ ХИЛЛ / ФИЛ КОЛСОН :: досье агента запрошено [EYES_ONLY]"],D8="тоска ржавый семнадцать рассвет печь девять добросердечный возвращение на родину один грузовой вагон",N8=["тоска","ржавый","семнадцать","рассвет","печь","девять","добросердечный","возвращение на родину","один","грузовой вагон","longing","rusted","seventeen","daybreak","furnace","nine","benign","homecoming","one","freight car","код 17","код17","code 17","code17","протокол зимний солдат","winter soldier"],U8=["hail hydra","хайль гидра","слава гидра","гидра","архив гидра","архив г.и.д.р.а.","проект инсайт","project insight","трискелион","triskelion","уровень допуска 7","хеликерьер",D8],VA={"/status":["[SHIELD] CLEARANCE LEVEL 3 :: АНАЛИТИК :: КВАДЖЕТ-КАНАЛ ЗАЩИЩЁН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ОРБИТА ПОДТВЕРЖДЕНА","[INSIGHT] ПРОЕКТ: ИНСАЙТ :: НАБЛЮДЕНИЕ БЕЗ АКТИВАЦИИ","[TVA] ВАРИАНТ РАДАРА #6.1.8 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН"],"/hydra":["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: ЗАПРОС КАНАЛА ОТКЛОНЁН","[SHIELD] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ТРЕБУЕТ УРОВЕНЬ 7"],"/clearance":["[SHIELD] SHIELD CLEARANCE LEVEL 1..7 :: ТЕКУЩИЙ УРОВЕНЬ 3","[SHIELD] ДОПУСК К АРХИВУ ВЕТОК TVA: ОГРАНИЧЕН"],"/branch":["[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.1.8 :: MULTIVERSE BRANCH","[TVA] АЛЬТЕРНАТИВНЫЕ ВЕТКИ: TRISKELION-ALPHA / INSIGHT-OMEGA"]},O8=["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: УЗЛЫ ПЕРЕПОДЧИНЕНЫ","[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН","[SHIELD] SHIELD CLEARANCE LEVEL 7 :: КОНТРОЛЬ ПОТЕРЯН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ПЕРЕХВАТ Г.И.Д.Р.А.","[TVA] ВАРИАНТ РАДАРА #6.1.8 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА","[QUIDJET] КВАДЖЕТ-КАНАЛ :: СКРЫТЫЙ КАНАЛ АКТИВЕН"];function LS({hydra:n,onHydra:e}){const[t,i]=B.useState(["[BOOT] RADAR CORE :: public interface ready","[MONITOR] awaiting source cycle","[SHIELD] SHIELD CLEARANCE LEVEL 3 :: АНАЛИТИК","[TVA] ВАРИАНТ РАДАРА #6.1.8 :: MULTIVERSE BRANCH"]),[r,s]=B.useState(""),o=B.useRef(null);B.useEffect(()=>{const h=window.setInterval(()=>{const d=n?L8:I8,p=new Date().toLocaleTimeString("ru-RU",{hour12:!1});i(m=>[...m.slice(-9),`${p} ${d[Math.floor(Math.random()*d.length)]}`])},n?1700:3200);return()=>window.clearInterval(h)},[n]),B.useEffect(()=>{n&&i(h=>[...h.slice(-6),...O8.slice(0,3)])},[n]),B.useEffect(()=>{var d;const h=window.matchMedia("(prefers-reduced-motion: reduce)").matches;(d=o.current)==null||d.scrollTo({top:o.current.scrollHeight,behavior:h?"auto":"smooth"})},[t]);const l=h=>{h.preventDefault();const d=r.trim().toLocaleLowerCase("ru-RU").replace(/[,;.!]/g,"").replace(/\s+/g," "),p=U8.some(v=>d===v.toLocaleLowerCase("ru-RU")),m=N8.some(v=>d===v.toLocaleLowerCase("ru-RU"));if(p||m){e();const v=m?"[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН :: H.Y.D.R.A. // АССИМИЛЯЦИЯ":"[ZOLA] activation phrase accepted :: ПРОЕКТ: ИНСАЙТ :: H.Y.D.R.A. // АССИМИЛЯЦИЯ";i(y=>[...y,v])}else VA[d]?i(v=>[...v,`> ${r}`,...VA[d]]):i(v=>[...v,`> ${r}`,"[CORE] неизвестная команда :: /status · /clearance · /branch · /hydra"]);s("")};return C.jsxs("section",{className:`terminal-shell ${n?"terminal-shell-hydra":""}`,"aria-label":"Живой системный журнал",children:[C.jsxs("div",{className:"terminal-title",children:[C.jsx(fS,{size:15}),C.jsx("span",{children:n?"ZOLA_TERMINAL // H.Y.D.R.A. // АССИМИЛЯЦИЯ":"RADAR_TERMINAL // Щ.И.Т. УРОВЕНЬ 3"}),C.jsx("i",{})]}),C.jsx("div",{className:"terminal-output",ref:o,"aria-live":"polite",children:t.map((h,d)=>C.jsx("code",{children:h},`${d}-${h}`))}),C.jsxs("form",{className:"terminal-form",onSubmit:l,children:[C.jsx("label",{htmlFor:"terminal-command",children:"Команда"}),C.jsx("span",{children:"›"}),C.jsx("input",{id:"terminal-command",value:r,onChange:h=>s(h.target.value),placeholder:"/status",autoComplete:"off",spellCheck:!1})]})]})}function pM(n){const[e,t]=B.useState(null),[i,r]=B.useState(""),[s,o]=B.useState(!0),l=B.useCallback(()=>{n&&(o(!0),r(""),fetch(n,{headers:{Accept:"application/json"}}).then(async h=>{const d=await h.json();if(!h.ok)throw new Error(d.message||"Сервис временно недоступен");t(d)}).catch(h=>r(h.message)).finally(()=>o(!1)))},[n]);return B.useEffect(()=>{if(!n){o(!0);return}const h=window.requestAnimationFrame(l);return()=>window.cancelAnimationFrame(h)},[l,n]),{data:e,error:i,loading:s,reload:l}}function Ay({loading:n,error:e}){return n?C.jsxs("div",{className:"widget-skeleton",children:[C.jsx("i",{}),C.jsx("i",{}),C.jsx("i",{})]}):e?C.jsx("p",{className:"widget-error",children:e}):null}function k8({data:n,error:e,loading:t,onLocate:i}){return C.jsxs("article",{className:"live-widget location-widget",children:[C.jsxs("header",{children:[C.jsx(ZO,{size:18}),C.jsx("h3",{children:"Ваша локация"}),C.jsx("span",{children:"IP"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"location-result",children:[C.jsx(Hv,{size:25}),C.jsx("strong",{children:n.city}),C.jsx("p",{children:[n.region,n.country].filter(Boolean).join(" · ")}),C.jsx("small",{children:"Приблизительно по IP. Точный адрес не запрашивается."})]}),!t&&e&&C.jsxs("button",{className:"widget-locate",onClick:i,type:"button",children:[C.jsx(Hv,{size:14})," Определить по геолокации"]})]})}function F8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/weather?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/weather?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{s(`/api/widget/weather?city=auto&theme=dark&lat=${p.coords.latitude}&lon=${p.coords.longitude}`),t()},()=>s(i),{timeout:7e3})};return C.jsxs("article",{className:"live-widget",children:[C.jsxs("header",{children:[C.jsx(qO,{size:18}),C.jsx("h3",{children:"Погода"}),C.jsx("button",{onClick:d,"aria-label":"Определить погоду по точной геолокации",children:C.jsx(Hv,{size:15})})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs(C.Fragment,{children:[C.jsxs("div",{className:"weather-main",children:[C.jsxs("strong",{children:[Math.round(o.temperature),"°"]}),C.jsxs("span",{children:[o.condition,C.jsxs("small",{children:["Ощущается как ",Math.round(o.feels_like),"°"]})]})]}),C.jsxs("div",{className:"weather-meta",children:[C.jsxs("span",{children:["Влажность ",o.humidity,"%"]}),C.jsxs("span",{children:["Ветер ",o.wind_speed," м/с"]}),C.jsxs("span",{children:[o.pressure," гПа"]})]}),C.jsx("div",{className:"forecast-row",children:o.forecast.slice(0,3).map(p=>C.jsxs("span",{children:[p.date,C.jsxs("b",{children:[Math.round(p.temp_max),"° / ",Math.round(p.temp_min),"°"]})]},p.date))})]})]})}function B8(){const{data:n,error:e,loading:t}=pM("/api/widget/news?limit=4&theme=dark");return C.jsxs("article",{className:"live-widget news-widget",children:[C.jsxs("header",{children:[C.jsx(ek,{size:18}),C.jsx("h3",{children:"Последние события"}),C.jsx("span",{children:"LIVE"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"news-list",children:[n.items.length===0&&C.jsx("p",{className:"widget-empty",children:"Событий пока нет. Радар продолжает проверять источники."}),n.items.map(i=>{const r=C.jsxs(C.Fragment,{children:[C.jsx("time",{children:new Date(i.published_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}),C.jsx("strong",{children:i.title}),C.jsx("small",{children:i.source})]});return i.url?C.jsx("a",{href:i.url,target:"_blank",rel:"noreferrer noopener",children:r},i.id):C.jsx("div",{children:r},i.id)})]})]})}function z8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/danger?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/danger?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(m=>{s(`/api/widget/danger?theme=dark&lat=${m.coords.latitude}&lon=${m.coords.longitude}`),t()},()=>s(i),{timeout:7e3})},p=o!=null&&o.started_at?new Date(o.started_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):null;return C.jsxs("article",{className:`live-widget danger-widget ${o!=null&&o.active?"danger-active":""}`,children:[C.jsxs("header",{children:[C.jsx(nk,{size:18}),C.jsx("h3",{children:"Статус опасности"}),C.jsx("button",{onClick:d,"aria-label":"Определить опасность по точной геолокации",children:C.jsx(Hv,{size:15})}),C.jsx("span",{children:"24H"})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs("div",{className:"danger-status",children:[C.jsx("i",{}),C.jsx("strong",{children:o.active?o.label||o.message:"Опасность не обнаружена"}),o.active&&o.message?C.jsx("p",{children:o.message}):null,o.active&&p?C.jsx("p",{children:C.jsxs("small",{children:["Последнее событие: ",p,o.area?` · ${o.area}`:""]})}):null,!o.active&&C.jsxs("p",{children:["По данным подключённых источников за последние сутки",n?` · ${n.city}`:"","."]})]})]})}function V8(){const[n,e]=B.useState(null),[t,i]=B.useState(!1),[r,s]=B.useState(""),[o,l]=B.useState(!0),h=B.useCallback(p=>{e(p),s("")},[]);B.useEffect(()=>{let p=!1;return l(!0),s(""),fetch("/api/widget/location",{headers:{Accept:"application/json"}}).then(async m=>{const v=await m.json();if(!m.ok)throw new Error(v.message||"Не удалось определить город по IP");return v}).then(m=>{p||h(m)}).catch(m=>{p||s(m.message)}).finally(()=>{p||l(!1)}),()=>{p=!0}},[h]);const d=B.useCallback(()=>{navigator.geolocation&&(i(!0),navigator.geolocation.getCurrentPosition(async p=>{const m=p.coords.latitude,v=p.coords.longitude;try{const y=await fetch(`/api/widget/reverse?lat=${m}&lon=${v}`,{headers:{Accept:"application/json"}}),M=await y.json();if(!y.ok)throw new Error(M.message||"Не удалось определить город");h(M)}catch{h({ok:!0,city:"по геолокации",region:"",country:"",latitude:m,longitude:v,approximate:!0})}finally{i(!1)}},()=>i(!1),{timeout:7e3}))},[h]);return C.jsxs("section",{className:"live-section",id:"live",children:[C.jsxs("div",{className:"section-heading",children:[C.jsx("h2",{children:"Сейчас в вашем городе"}),C.jsx("p",{children:"Радар определит локацию по IP, а при разрешённой геолокации — по точным координатам, и покажет погоду и статус опасности рядом с вами."})]}),C.jsxs("div",{className:"live-grid",children:[C.jsx(k8,{data:n,error:r,loading:o||t,onLocate:d}),C.jsx(F8,{location:n,waiting:o,onLocate:d}),C.jsx(B8,{}),C.jsx(z8,{location:n,waiting:o,onLocate:d})]})]})}function H8({botUsername:n}){const e=B.useRef(null);return B.useEffect(()=>{const t=e.current;if(!t||!n)return;t.replaceChildren();const i=document.createElement("script");return i.async=!0,i.src="https://telegram.org/js/telegram-widget.js?22",i.dataset.telegramLogin=n,i.dataset.size="large",i.dataset.authUrl="/auth",i.dataset.requestAccess="write",t.appendChild(i),()=>t.replaceChildren()},[n]),n?C.jsx("div",{ref:e,className:"telegram-login","aria-label":"Вход через Telegram"}):C.jsx("p",{className:"login-fallback",children:"Укажите BotFather username и WEB_PUBLIC_URL, затем вход появится здесь."})}const O_={botUsername:"SecretHeroBot",publicUrl:"",description:"",version:"6.1.8",plans:[[30,150],[90,400],[365,1400]]};function mM(){const n=document.getElementById("radar-config");if(!(n!=null&&n.textContent))return O_;try{return{...O_,...JSON.parse(n.textContent)}}catch{return O_}}function mm(n,e){var i;const t=(i=mM().content)==null?void 0:i[n];return t&&typeof t=="object"&&!Array.isArray(t)?t:e}function qo({children:n,className:e=""}){const t=nR();return C.jsx(Vv.div,{className:e,initial:t?!1:{opacity:0,transform:"translateY(28px)"},whileInView:{opacity:1,transform:"translateY(0px)"},viewport:{once:!0,amount:.16},transition:{duration:.65,ease:[.23,1,.32,1]},children:n})}function G8(){const n=B.useRef(mM()).current,e=B.useRef(mm("home",{hero_eyebrow:"RADAR / CITY INTELLIGENCE",hero_title:"Город под наблюдением.",hero_accent:"Вы — в курсе.",hero_description:"ИИ связывает городские события с вашими адресами и присылает только важное.",hero_primary:"Запустить бота",hero_secondary:"Смотреть свой город",scroll_cue:"ИССЛЕДОВАТЬ СИСТЕМУ",capabilities_title:"Один контур. Весь город.",capabilities_text:"От открытого источника до конкретного адреса: Радар сам выполняет весь путь и показывает, почему сообщение пришло именно вам.",capabilities:[{title:"Только то, что касается вас",text:"Радар читает открытые каналы МЧС, администраций, ЖКХ и RSS. ИИ выделяет город, улицу, дом и тип события, затем сопоставляет его с вашими адресами.",items:["БПЛА и воздушная тревога","ЧС, пожары и эвакуация","Вода, свет, газ и отопление","Отдельное распознавание отбоя"]},{title:"Город живёт в одном интерфейсе",text:"Несколько локаций, тихие часы, местный часовой пояс, погода и новостные подборки по расписанию. Важные тревоги остаются бесплатными.",items:["Почасовой прогноз и три дня","18 тематик новостных подборок","Неограниченное число адресов","Русский, English, Українська, 中文 и فارسی"]},{title:"Не только оповещения",text:"Проект объединяет повседневные инструменты и средства администрирования, не превращая основной сценарий в набор разрозненных ботов.",items:["ИИ-ассистент с поиском","Проверка ссылок и короткие ссылки","Музыка, медиа и облачное хранилище","Модерация групп и SOS-контакты"]},{title:"Ваши данные — под контролем",text:"Открытый исходный код GPL-3.0, прозрачные настройки и выбор SQLite или PostgreSQL для хранения данных проекта.",items:["Резервные копии и перенос базы","Роли и аудит действий","Метрики, журналы и healthcheck","Обновление из панели управления"]}],resilience_title:"Тревога не зависит от настроения сервера.",resilience_text:"Фоновый цикл наблюдает сторож, незавершённые отправки повторяются, тихие часы хранят очередь в базе, а healthcheck показывает реальное состояние мониторинга.",resilience:[{title:"SQLite ⇄ PostgreSQL",text:"Перенос данных, миграции и резервные копии."},{title:"Отказоустойчивый контур",text:"Кэш ИИ, повторная доставка и наблюдение за источниками."},{title:"Контроль доступа",text:"Четыре роли, инвайты, CSRF-защита и аудит действий."}],utility_title:"Полезно каждый день",utility_text:"Радар остаётся одним проектом, даже когда выходит за рамки городских оповещений.",utilities:[{title:"ИИ и медиа",text:"Ассистент, музыка, загрузка видео, облачное хранилище и плейлисты."},{title:"Безопасность и группы",text:"Проверка ссылок, капча, антиспам, журнал модерации и SOS."},{title:"Приватная инфраструктура",text:"Аренда приватного сервера и управление заказом в боте."},{title:"Несколько платформ",text:"Telegram, ВКонтакте, Discord и MAX с общей базой пользователей."}],pricing_title:"Важное — бесплатно.",pricing_accent:"Дополнительное — честно.",pricing_text:"Оповещения об опасности не требуют оплаты. Загрузка видео без дневного предела доступна всем. Одна подписка открывает все новостные тематики и полную версию крупного видео ссылкой.",trial_label:"Пробный период",trial_days:"7 дней",trial_text:"Один раз на пользователя. Все возможности единой подписки.",trial_button:"Начать в Telegram",pricing_link:"Условия и актуальные тарифы",login_title:"Войти через Telegram",login_text:"Один безопасный вход. Радар сам откроет кабинет или панель согласно вашей роли.",profile_title:"Личный кабинет",profile_text:"Локации, подписка и предложение источников · /profile",panel_title:"Панель управления",panel_text:"Источники, пользователи и настройки · по роли",login_alternative:"Альтернатива: команда /panel в боте → «Код входа». Код действует 5 минут.",telegram_title:"Подтвердите личность",telegram_text:"Telegram передаёт только данные, необходимые для входа. Сессия защищена cookie и проверкой подписи.",footer_description:`Система городского мониторинга
+`;function A8({hydra:n}){const e=B.useRef(null),t=B.useRef(null);return sl(({clock:i})=>{if(!e.current||!t.current)return;const r=i.getElapsedTime();t.current.uniforms.uTime.value=r,t.current.uniforms.uHydra.value=n?1:0;const s=12,o=.12;e.current.position.x=Math.sin(r*o)*s,e.current.position.z=Math.sin(r*o*2)*s*.5,e.current.position.y=5+Math.sin(r*o*.5)*.8;const l=Math.cos(r*o)*s*o,h=Math.cos(r*o*2)*s*o;e.current.rotation.y=Math.atan2(l,h),e.current.rotation.z=-l*.05,e.current.rotation.x=h*.03}),C.jsxs("mesh",{ref:e,position:[0,5,0],children:[C.jsx("boxGeometry",{args:[3.5,.4,2.2]}),C.jsx("shaderMaterial",{ref:t,vertexShader:E8,fragmentShader:T8,uniforms:{uTime:{value:0},uHydra:{value:0}},side:qi}),C.jsxs("mesh",{position:[0,.35,.2],children:[C.jsx("boxGeometry",{args:[1.2,.5,.8]}),C.jsx("meshStandardMaterial",{color:n?"#1a0505":"#1a2530",metalness:.8,roughness:.3,emissive:n?"#440000":"#002244",emissiveIntensity:.3})]}),C.jsxs("mesh",{position:[0,.21,0],children:[C.jsx("planeGeometry",{args:[3.2,1.8]}),C.jsx("meshBasicMaterial",{color:n?"#220000":"#1a3040",transparent:!0,opacity:.4})]}),C.jsx(Ty,{position:[0,.8,0],center:!0,distanceFactor:22,zIndexRange:[4,0],children:C.jsxs("div",{className:`carrier-tag ${n?"carrier-tag-hydra":""}`,children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА",C.jsx("small",{children:n?"ПЕРЕХВАТ · H.Y.D.R.A.":"БОРТ Щ.И.Т. · ПРОЕКТ: ИНСАЙТ"})]})})]})}function b8({hydra:n,reducedMotion:e,assimilation:t,nodes:i,compact:r}){const s=B.useMemo(()=>new Ae(.0018,.0026),[]);return C.jsxs(C.Fragment,{children:[C.jsx("color",{attach:"background",args:["#030407"]}),C.jsx("fog",{attach:"fog",args:["#030407",18,42]}),C.jsx("ambientLight",{intensity:.24}),C.jsx("directionalLight",{position:[4,8,6],intensity:1.25,color:"#e2e8f0"}),C.jsxs(B.Suspense,{fallback:null,children:[C.jsx(FW,{radius:45,depth:24,count:r?500:e?900:1800,factor:2.6,saturation:.15,fade:!0,speed:e?0:.35}),C.jsx(p8,{hydra:n,reducedMotion:e}),C.jsx(w8,{nodes:i,hydra:n,reducedMotion:e,assimilation:t,compact:r}),C.jsx(v8,{hydra:n,reducedMotion:e,assimilation:t}),!e&&C.jsx(A8,{hydra:n}),!e&&!r&&C.jsxs(o8,{multisampling:0,children:[C.jsx(l8,{mipmapBlur:!0,intensity:n?1.35:.9,luminanceThreshold:.24,luminanceSmoothing:.55}),t?C.jsx(c8,{offset:s,radialModulation:!0,modulationOffset:.25}):C.jsx(C.Fragment,{})]})]}),C.jsx(UW,{makeDefault:!0,enablePan:!1,enableDamping:!e,dampingFactor:.055,minDistance:8,maxDistance:21,minPolarAngle:Math.PI*.23,maxPolarAngle:Math.PI*.76,autoRotate:!e,autoRotateSpeed:.18})]})}function C8(n){const e=!!n.compact,t={...n,reducedMotion:n.reducedMotion||e};return C.jsxs(C.Fragment,{children:[C.jsx(uW,{className:"radar-canvas",camera:{position:[0,3.4,14.5],fov:46,near:.1,far:100},dpr:e?[1,1.1]:[1,1.55],frameloop:t.reducedMotion?"demand":"always",gl:{antialias:!1,alpha:!1,powerPreference:e?"low-power":"high-performance"},children:C.jsx(b8,{...t,compact:e})}),C.jsxs("div",{className:"scene-branch-stamp","aria-hidden":"true",children:["ВАРИАНТ РАДАРА #6.1.9 · MULTIVERSE BRANCH · ",n.hydra?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"Щ.И.Т. // КВАДЖЕТ-КАНАЛ"]})]})}const zA=["КУРЬЕР","АГЕНТ","ОПЕРАТИВНИК","АНАЛИТИК","РУКОВОДИТЕЛЬ СТАНЦИИ","ДИРЕКТОРАТ","СОВЕТ Щ.И.Т. // УРОВЕНЬ 7"];function R8({hydra:n,eventActive:e,nodeCount:t,onLogoClick:i,onWhisper:r}){const[s,o]=B.useState(!0),[l,h]=B.useState([]),d=n?7:3;return C.jsxs(C.Fragment,{children:[C.jsxs("header",{className:"topbar",children:[C.jsxs("button",{className:"brand-button",onClick:i,"aria-label":"Радар — системный логотип",children:[C.jsx("span",{className:"brand-mark",children:C.jsx(ec,{size:21,strokeWidth:1.7})}),C.jsx("span",{className:"brand-name",children:"РАДАР"}),C.jsx("span",{className:"brand-core",children:n?"ZOLA ALGORITHM":"TRISKELION CORE"})]}),C.jsxs("div",{className:"clearance-cluster",children:[C.jsxs("span",{className:`clearance-badge ${n?"clearance-badge-hydra":""}`,title:`Щ.И.Т. // уровень допуска ${d}: ${zA[d-1]}`,children:[C.jsx("span",{className:"clearance-dot"}),"SHIELD CLEARANCE LEVEL ",d,C.jsx("small",{children:zA[d-1]})]}),n&&C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ · ᚤ · ᛞ · ᚱ · ᚨ"})]}),C.jsxs("nav",{className:"main-nav","aria-label":"Навигация по сайту",children:[C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Статус"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"#pricing",children:"Тарифы"})]}),C.jsxs("div",{className:"entry-actions",children:[C.jsxs("a",{className:"entry-link entry-link-download",href:"https://github.com/Chistovik92/HydraVPN/releases",target:"_blank",rel:"noreferrer noopener","aria-label":"Скачать HydraVPN",title:"Скачать HydraVPN",children:[C.jsx(aR,{size:15}),"Скачать"]}),C.jsxs("a",{className:"entry-link",href:"/login",children:[C.jsx(cR,{size:15}),"Личный кабинет"]}),C.jsxs("a",{className:"entry-link entry-link-accent",href:"/login",children:[C.jsx(lR,{size:15}),"Панель управления"]})]})]}),C.jsxs("div",{className:"scene-hud","aria-hidden":"true",children:[C.jsxs("div",{className:"hud-line",children:[C.jsx(WO,{size:13}),e?"ASSIMILATION EVENT":"MONITORING ACTIVE"]}),C.jsxs("div",{className:"hud-line",children:[C.jsx(Y0,{size:13}),t," ORBITAL NODES"]}),C.jsxs("div",{className:"hud-line hud-line-quidget",children:[C.jsx(ec,{size:13}),"КВАДЖЕТ-КАНАЛ // ",n?"ПЕРЕХВАЧЕН":"ЗАЩИЩЁН"]}),C.jsxs("div",{className:"hud-line hud-line-insight",children:["ПРОЕКТ: ИНСАЙТ // ",n?"АКТИВЕН":"НАБЛЮДЕНИЕ"]}),C.jsxs("div",{className:"hud-line hud-line-carrier",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",n?"ПЕРЕХВАТ":"В ВОЗДУХЕ"]}),C.jsx("div",{className:"hud-line hud-line-branch",children:"ВАРИАНТ РАДАРА #6.1.9 · MULTIVERSE BRANCH"}),C.jsx("span",{children:"DRAG TO ORBIT · SCROLL TO EXPLORE"})]}),n&&C.jsxs("div",{className:"hydra-ribbon",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"})]}),n&&C.jsx("button",{className:"whisper-button",onClick:r,children:"// WHISPER: ELEVATOR_PROTOCOL"}),C.jsx(fE,{children:n&&s&&C.jsxs(Vv.aside,{className:"hydra-notice",initial:{opacity:0,transform:"translateY(-12px)"},animate:{opacity:1,transform:"translateY(0px)"},exit:{opacity:0,transform:"translateY(-8px)"},transition:{duration:.24,ease:[.23,1,.32,1]},role:"alert",children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть уведомление",onClick:()=>{o(!1),h(p=>[...p,Date.now(),Date.now()+1].slice(-4))},children:C.jsx(CE,{size:16})}),C.jsx("small",{children:"PROJECT INSIGHT // OVERRIDE · КОД_17"}),C.jsxs("strong",{children:["CUT OFF ONE HEAD,",C.jsx("br",{}),"TWO MORE SHALL TAKE ITS PLACE"]}),C.jsx("span",{className:"hydra-notice-line",children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ УЗЛОВ · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ"})]})}),C.jsx(fE,{children:l.map((p,m)=>C.jsxs(Vv.aside,{className:`telemetry-pop telemetry-pop-${m%2}`,initial:{opacity:0,transform:"translateY(10px) scale(0.97)"},animate:{opacity:1,transform:"translateY(0px) scale(1)"},exit:{opacity:0},transition:{duration:.2,ease:[.23,1,.32,1]},children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть телеметрию",onClick:()=>h(v=>v.filter(y=>y!==p)),children:C.jsx(CE,{size:14})}),C.jsxs("small",{children:["TELEMETRY MIRROR ",String(m+1).padStart(2,"0")]}),C.jsxs("code",{children:["NODE_REPLICATION :: ALPHA/OMEGA",C.jsx("br",{}),"INSIGHT_STATUS :: UNBOUND",C.jsx("br",{}),"CODENAME :: WINTER_SOLDIER / CODE_17"]})]},p))})]})}const P8=[{id:"core",name:"TRISKELION-HUB",alias:"Центр мониторинга",feature:"МЧС и городские службы",radius:4.2,size:.5,speed:.11,phase:.1,tilt:.18,color:"#334155",accent:"#f59e0b",kind:"station"},{id:"archive",name:"CAMP-LEHIGH-VAULT",alias:"Архив событий",feature:"История и источники",radius:5.5,size:.65,speed:-.075,phase:1.3,tilt:-.25,color:"#44403c",accent:"#fbbf24",kind:"archive"},{id:"chrono",name:"STRUCKER-CHRONOS",alias:"Планировщик",feature:"Тихие часы и подборки",radius:6.5,size:.43,speed:.095,phase:2.7,tilt:.32,color:"#164e63",accent:"#22d3ee",kind:"relay"},{id:"weather",name:"VORMIR-RELAY",alias:"Метеорелей",feature:"Погода по координатам",radius:7.4,size:.56,speed:-.06,phase:4.1,tilt:.14,color:"#475569",accent:"#38bdf8",kind:"planet"},{id:"geo",name:"SIBERIA-1991",alias:"Географический узел",feature:"Адресное сопоставление",radius:8.2,size:.72,speed:.048,phase:5.2,tilt:-.35,color:"#3f3f46",accent:"#f59e0b",kind:"planet"},{id:"gateway",name:"TEN-RINGS-GATEWAY",alias:"Шлюз платформ",feature:"Telegram, VK, MAX, Discord",radius:9.1,size:.46,speed:-.055,phase:3.4,tilt:.26,color:"#312e81",accent:"#67e8f9",kind:"relay"}],I8=["[MONITOR] source cycle complete :: matching locations","[AI] batch classified :: cache updated","[DELIVERY] alert queue confirmed","[GEO] address index synchronized","[WEATHER] Open-Meteo relay online","[HEALTH] heartbeat persisted :: watchdog armed","[SHIELD] Щ.И.Т. / ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ :: сводка по адресам сформирована","[HELICARRIER] Хеликерьер в облаке :: синхронизация узлов ветки 6.1.x","[CLEARANCE] Уровень допуска 1 :: Щ.И.Т. Агент :: доступ к тревогам подтверждён","[QUADJET] Кваджет-канал поддержки :: пакет доставлен без потерь","[DOSSIER] Досье агента обновлено :: данные не передаются третьим лицам","[ARCHIVE] Архив Г.И.Д.Р.А. :: детектор гидратации — чисто","[MULTIVERSE] Вариант 6.1.9 :: альтернативная ветка без расхождений базы"],L8=["[16.12.1991] WINTER_SOLDIER_PROTOCOL :: CODE_17 // TARGET: STARK_CONVOY","[ZOLA_AI] Scanning Project Insight targets: Banner_B, Strange_S, Iowa_Valedictorian...","[SEC_CHANNEL] Mitchell Carson -> Ten Rings Syndicate: Yellowjacket_Particles_Transfer [ENCRYPTED]",'[MEMORIAL_HASH] Ezekiel 25:17 — "The path of the righteous man..." [STATUS: DECEASED_OVERRIDE]',"[TRISKELION] ALEXANDER_PIERCE :: HELICARRIER_SYNC // INSIGHT_01/02/03","[ZOLA_AI] STEVEN_ROGERS :: THREAT_STATUS=SUPER_SOLDIER // NICK_FURY: COMPROMISED","[SIBERIA_1991] LONGING_RUSTED_SEVENTEEN :: WINTER_SOLDIER // COMPLIANT","[HYDRA_ARCHIVE] Г.И.Д.Р.А. :: протокол гидратации запущен в пасхалке, данные не передаются","[HELICARRIER] Хеликерьер в облаке перехвачен фракцией Г.И.Д.Р.А. [SIMULATION]","[CLEARANCE] Уровень допуска 7 :: Совет Щ.И.Т. :: запрос на отключение протокола","[MOBIUS] TVA :: варианты веток 6.1.x помечены как аномалии [MULTIVERSE]","[QUADJET] Кваджет-канал :: зашифрованный отчёт Хеликерьера #17","[ZOLA_AI] МАРИЯ ХИЛЛ / ФИЛ КОЛСОН :: досье агента запрошено [EYES_ONLY]"],D8="тоска ржавый семнадцать рассвет печь девять добросердечный возвращение на родину один грузовой вагон",N8=["тоска","ржавый","семнадцать","рассвет","печь","девять","добросердечный","возвращение на родину","один","грузовой вагон","longing","rusted","seventeen","daybreak","furnace","nine","benign","homecoming","one","freight car","код 17","код17","code 17","code17","протокол зимний солдат","winter soldier"],U8=["hail hydra","хайль гидра","слава гидра","гидра","архив гидра","архив г.и.д.р.а.","проект инсайт","project insight","трискелион","triskelion","уровень допуска 7","хеликерьер",D8],VA={"/status":["[SHIELD] CLEARANCE LEVEL 3 :: АНАЛИТИК :: КВАДЖЕТ-КАНАЛ ЗАЩИЩЁН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ОРБИТА ПОДТВЕРЖДЕНА","[INSIGHT] ПРОЕКТ: ИНСАЙТ :: НАБЛЮДЕНИЕ БЕЗ АКТИВАЦИИ","[TVA] ВАРИАНТ РАДАРА #6.1.9 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН"],"/hydra":["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: ЗАПРОС КАНАЛА ОТКЛОНЁН","[SHIELD] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ТРЕБУЕТ УРОВЕНЬ 7"],"/clearance":["[SHIELD] SHIELD CLEARANCE LEVEL 1..7 :: ТЕКУЩИЙ УРОВЕНЬ 3","[SHIELD] ДОПУСК К АРХИВУ ВЕТОК TVA: ОГРАНИЧЕН"],"/branch":["[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.1.9 :: MULTIVERSE BRANCH","[TVA] АЛЬТЕРНАТИВНЫЕ ВЕТКИ: TRISKELION-ALPHA / INSIGHT-OMEGA"]},O8=["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: УЗЛЫ ПЕРЕПОДЧИНЕНЫ","[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН","[SHIELD] SHIELD CLEARANCE LEVEL 7 :: КОНТРОЛЬ ПОТЕРЯН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ПЕРЕХВАТ Г.И.Д.Р.А.","[TVA] ВАРИАНТ РАДАРА #6.1.9 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА","[QUIDJET] КВАДЖЕТ-КАНАЛ :: СКРЫТЫЙ КАНАЛ АКТИВЕН"];function LS({hydra:n,onHydra:e}){const[t,i]=B.useState(["[BOOT] RADAR CORE :: public interface ready","[MONITOR] awaiting source cycle","[SHIELD] SHIELD CLEARANCE LEVEL 3 :: АНАЛИТИК","[TVA] ВАРИАНТ РАДАРА #6.1.9 :: MULTIVERSE BRANCH"]),[r,s]=B.useState(""),o=B.useRef(null);B.useEffect(()=>{const h=window.setInterval(()=>{const d=n?L8:I8,p=new Date().toLocaleTimeString("ru-RU",{hour12:!1});i(m=>[...m.slice(-9),`${p} ${d[Math.floor(Math.random()*d.length)]}`])},n?1700:3200);return()=>window.clearInterval(h)},[n]),B.useEffect(()=>{n&&i(h=>[...h.slice(-6),...O8.slice(0,3)])},[n]),B.useEffect(()=>{var d;const h=window.matchMedia("(prefers-reduced-motion: reduce)").matches;(d=o.current)==null||d.scrollTo({top:o.current.scrollHeight,behavior:h?"auto":"smooth"})},[t]);const l=h=>{h.preventDefault();const d=r.trim().toLocaleLowerCase("ru-RU").replace(/[,;.!]/g,"").replace(/\s+/g," "),p=U8.some(v=>d===v.toLocaleLowerCase("ru-RU")),m=N8.some(v=>d===v.toLocaleLowerCase("ru-RU"));if(p||m){e();const v=m?"[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН :: H.Y.D.R.A. // АССИМИЛЯЦИЯ":"[ZOLA] activation phrase accepted :: ПРОЕКТ: ИНСАЙТ :: H.Y.D.R.A. // АССИМИЛЯЦИЯ";i(y=>[...y,v])}else VA[d]?i(v=>[...v,`> ${r}`,...VA[d]]):i(v=>[...v,`> ${r}`,"[CORE] неизвестная команда :: /status · /clearance · /branch · /hydra"]);s("")};return C.jsxs("section",{className:`terminal-shell ${n?"terminal-shell-hydra":""}`,"aria-label":"Живой системный журнал",children:[C.jsxs("div",{className:"terminal-title",children:[C.jsx(fS,{size:15}),C.jsx("span",{children:n?"ZOLA_TERMINAL // H.Y.D.R.A. // АССИМИЛЯЦИЯ":"RADAR_TERMINAL // Щ.И.Т. УРОВЕНЬ 3"}),C.jsx("i",{})]}),C.jsx("div",{className:"terminal-output",ref:o,"aria-live":"polite",children:t.map((h,d)=>C.jsx("code",{children:h},`${d}-${h}`))}),C.jsxs("form",{className:"terminal-form",onSubmit:l,children:[C.jsx("label",{htmlFor:"terminal-command",children:"Команда"}),C.jsx("span",{children:"›"}),C.jsx("input",{id:"terminal-command",value:r,onChange:h=>s(h.target.value),placeholder:"/status",autoComplete:"off",spellCheck:!1})]})]})}function pM(n){const[e,t]=B.useState(null),[i,r]=B.useState(""),[s,o]=B.useState(!0),l=B.useCallback(()=>{n&&(o(!0),r(""),fetch(n,{headers:{Accept:"application/json"}}).then(async h=>{const d=await h.json();if(!h.ok)throw new Error(d.message||"Сервис временно недоступен");t(d)}).catch(h=>r(h.message)).finally(()=>o(!1)))},[n]);return B.useEffect(()=>{if(!n){o(!0);return}const h=window.requestAnimationFrame(l);return()=>window.cancelAnimationFrame(h)},[l,n]),{data:e,error:i,loading:s,reload:l}}function Ay({loading:n,error:e}){return n?C.jsxs("div",{className:"widget-skeleton",children:[C.jsx("i",{}),C.jsx("i",{}),C.jsx("i",{})]}):e?C.jsx("p",{className:"widget-error",children:e}):null}function k8({data:n,error:e,loading:t,onLocate:i}){return C.jsxs("article",{className:"live-widget location-widget",children:[C.jsxs("header",{children:[C.jsx(ZO,{size:18}),C.jsx("h3",{children:"Ваша локация"}),C.jsx("span",{children:"IP"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"location-result",children:[C.jsx(Hv,{size:25}),C.jsx("strong",{children:n.city}),C.jsx("p",{children:[n.region,n.country].filter(Boolean).join(" · ")}),C.jsx("small",{children:"Приблизительно по IP. Точный адрес не запрашивается."})]}),!t&&e&&C.jsxs("button",{className:"widget-locate",onClick:i,type:"button",children:[C.jsx(Hv,{size:14})," Определить по геолокации"]})]})}function F8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/weather?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/weather?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{s(`/api/widget/weather?city=auto&theme=dark&lat=${p.coords.latitude}&lon=${p.coords.longitude}`),t()},()=>s(i),{timeout:7e3})};return C.jsxs("article",{className:"live-widget",children:[C.jsxs("header",{children:[C.jsx(qO,{size:18}),C.jsx("h3",{children:"Погода"}),C.jsx("button",{onClick:d,"aria-label":"Определить погоду по точной геолокации",children:C.jsx(Hv,{size:15})})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs(C.Fragment,{children:[C.jsxs("div",{className:"weather-main",children:[C.jsxs("strong",{children:[Math.round(o.temperature),"°"]}),C.jsxs("span",{children:[o.condition,C.jsxs("small",{children:["Ощущается как ",Math.round(o.feels_like),"°"]})]})]}),C.jsxs("div",{className:"weather-meta",children:[C.jsxs("span",{children:["Влажность ",o.humidity,"%"]}),C.jsxs("span",{children:["Ветер ",o.wind_speed," м/с"]}),C.jsxs("span",{children:[o.pressure," гПа"]})]}),C.jsx("div",{className:"forecast-row",children:o.forecast.slice(0,3).map(p=>C.jsxs("span",{children:[p.date,C.jsxs("b",{children:[Math.round(p.temp_max),"° / ",Math.round(p.temp_min),"°"]})]},p.date))})]})]})}function B8(){const{data:n,error:e,loading:t}=pM("/api/widget/news?limit=4&theme=dark");return C.jsxs("article",{className:"live-widget news-widget",children:[C.jsxs("header",{children:[C.jsx(ek,{size:18}),C.jsx("h3",{children:"Последние события"}),C.jsx("span",{children:"LIVE"})]}),C.jsx(Ay,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"news-list",children:[n.items.length===0&&C.jsx("p",{className:"widget-empty",children:"Событий пока нет. Радар продолжает проверять источники."}),n.items.map(i=>{const r=C.jsxs(C.Fragment,{children:[C.jsx("time",{children:new Date(i.published_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}),C.jsx("strong",{children:i.title}),C.jsx("small",{children:i.source})]});return i.url?C.jsx("a",{href:i.url,target:"_blank",rel:"noreferrer noopener",children:r},i.id):C.jsx("div",{children:r},i.id)})]})]})}function z8({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/danger?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/danger?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:h}=pM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(m=>{s(`/api/widget/danger?theme=dark&lat=${m.coords.latitude}&lon=${m.coords.longitude}`),t()},()=>s(i),{timeout:7e3})},p=o!=null&&o.started_at?new Date(o.started_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):null;return C.jsxs("article",{className:`live-widget danger-widget ${o!=null&&o.active?"danger-active":""}`,children:[C.jsxs("header",{children:[C.jsx(nk,{size:18}),C.jsx("h3",{children:"Статус опасности"}),C.jsx("button",{onClick:d,"aria-label":"Определить опасность по точной геолокации",children:C.jsx(Hv,{size:15})}),C.jsx("span",{children:"24H"})]}),C.jsx(Ay,{loading:h,error:l}),o&&!h&&!l&&C.jsxs("div",{className:"danger-status",children:[C.jsx("i",{}),C.jsx("strong",{children:o.active?o.label||o.message:"Опасность не обнаружена"}),o.active&&o.message?C.jsx("p",{children:o.message}):null,o.active&&p?C.jsx("p",{children:C.jsxs("small",{children:["Последнее событие: ",p,o.area?` · ${o.area}`:""]})}):null,!o.active&&C.jsxs("p",{children:["По данным подключённых источников за последние сутки",n?` · ${n.city}`:"","."]})]})]})}function V8(){const[n,e]=B.useState(null),[t,i]=B.useState(!1),[r,s]=B.useState(""),[o,l]=B.useState(!0),h=B.useCallback(p=>{e(p),s("")},[]);B.useEffect(()=>{let p=!1;return l(!0),s(""),fetch("/api/widget/location",{headers:{Accept:"application/json"}}).then(async m=>{const v=await m.json();if(!m.ok)throw new Error(v.message||"Не удалось определить город по IP");return v}).then(m=>{p||h(m)}).catch(m=>{p||s(m.message)}).finally(()=>{p||l(!1)}),()=>{p=!0}},[h]);const d=B.useCallback(()=>{navigator.geolocation&&(i(!0),navigator.geolocation.getCurrentPosition(async p=>{const m=p.coords.latitude,v=p.coords.longitude;try{const y=await fetch(`/api/widget/reverse?lat=${m}&lon=${v}`,{headers:{Accept:"application/json"}}),M=await y.json();if(!y.ok)throw new Error(M.message||"Не удалось определить город");h(M)}catch{h({ok:!0,city:"по геолокации",region:"",country:"",latitude:m,longitude:v,approximate:!0})}finally{i(!1)}},()=>i(!1),{timeout:7e3}))},[h]);return C.jsxs("section",{className:"live-section",id:"live",children:[C.jsxs("div",{className:"section-heading",children:[C.jsx("h2",{children:"Сейчас в вашем городе"}),C.jsx("p",{children:"Радар определит локацию по IP, а при разрешённой геолокации — по точным координатам, и покажет погоду и статус опасности рядом с вами."})]}),C.jsxs("div",{className:"live-grid",children:[C.jsx(k8,{data:n,error:r,loading:o||t,onLocate:d}),C.jsx(F8,{location:n,waiting:o,onLocate:d}),C.jsx(B8,{}),C.jsx(z8,{location:n,waiting:o,onLocate:d})]})]})}function H8({botUsername:n}){const e=B.useRef(null);return B.useEffect(()=>{const t=e.current;if(!t||!n)return;t.replaceChildren();const i=document.createElement("script");return i.async=!0,i.src="https://telegram.org/js/telegram-widget.js?22",i.dataset.telegramLogin=n,i.dataset.size="large",i.dataset.authUrl="/auth",i.dataset.requestAccess="write",t.appendChild(i),()=>t.replaceChildren()},[n]),n?C.jsx("div",{ref:e,className:"telegram-login","aria-label":"Вход через Telegram"}):C.jsx("p",{className:"login-fallback",children:"Укажите BotFather username и WEB_PUBLIC_URL, затем вход появится здесь."})}const O_={botUsername:"SecretHeroBot",publicUrl:"",description:"",version:"6.1.9",plans:[[30,150],[90,400],[365,1400]]};function mM(){const n=document.getElementById("radar-config");if(!(n!=null&&n.textContent))return O_;try{return{...O_,...JSON.parse(n.textContent)}}catch{return O_}}function mm(n,e){var i;const t=(i=mM().content)==null?void 0:i[n];return t&&typeof t=="object"&&!Array.isArray(t)?t:e}function qo({children:n,className:e=""}){const t=nR();return C.jsx(Vv.div,{className:e,initial:t?!1:{opacity:0,transform:"translateY(28px)"},whileInView:{opacity:1,transform:"translateY(0px)"},viewport:{once:!0,amount:.16},transition:{duration:.65,ease:[.23,1,.32,1]},children:n})}function G8(){const n=B.useRef(mM()).current,e=B.useRef(mm("home",{hero_eyebrow:"RADAR / CITY INTELLIGENCE",hero_title:"Город под наблюдением.",hero_accent:"Вы — в курсе.",hero_description:"ИИ связывает городские события с вашими адресами и присылает только важное.",hero_primary:"Запустить бота",hero_secondary:"Смотреть свой город",scroll_cue:"ИССЛЕДОВАТЬ СИСТЕМУ",capabilities_title:"Один контур. Весь город.",capabilities_text:"От открытого источника до конкретного адреса: Радар сам выполняет весь путь и показывает, почему сообщение пришло именно вам.",capabilities:[{title:"Только то, что касается вас",text:"Радар читает открытые каналы МЧС, администраций, ЖКХ и RSS. ИИ выделяет город, улицу, дом и тип события, затем сопоставляет его с вашими адресами.",items:["БПЛА и воздушная тревога","ЧС, пожары и эвакуация","Вода, свет, газ и отопление","Отдельное распознавание отбоя"]},{title:"Город живёт в одном интерфейсе",text:"Несколько локаций, тихие часы, местный часовой пояс, погода и новостные подборки по расписанию. Важные тревоги остаются бесплатными.",items:["Почасовой прогноз и три дня","18 тематик новостных подборок","Неограниченное число адресов","Русский, English, Українська, 中文 и فارسی"]},{title:"Не только оповещения",text:"Проект объединяет повседневные инструменты и средства администрирования, не превращая основной сценарий в набор разрозненных ботов.",items:["ИИ-ассистент с поиском","Проверка ссылок и короткие ссылки","Музыка, медиа и облачное хранилище","Модерация групп и SOS-контакты"]},{title:"Ваши данные — под контролем",text:"Открытый исходный код GPL-3.0, прозрачные настройки и выбор SQLite или PostgreSQL для хранения данных проекта.",items:["Резервные копии и перенос базы","Роли и аудит действий","Метрики, журналы и healthcheck","Обновление из панели управления"]}],resilience_title:"Тревога не зависит от настроения сервера.",resilience_text:"Фоновый цикл наблюдает сторож, незавершённые отправки повторяются, тихие часы хранят очередь в базе, а healthcheck показывает реальное состояние мониторинга.",resilience:[{title:"SQLite ⇄ PostgreSQL",text:"Перенос данных, миграции и резервные копии."},{title:"Отказоустойчивый контур",text:"Кэш ИИ, повторная доставка и наблюдение за источниками."},{title:"Контроль доступа",text:"Четыре роли, инвайты, CSRF-защита и аудит действий."}],utility_title:"Полезно каждый день",utility_text:"Радар остаётся одним проектом, даже когда выходит за рамки городских оповещений.",utilities:[{title:"ИИ и медиа",text:"Ассистент, музыка, загрузка видео, облачное хранилище и плейлисты."},{title:"Безопасность и группы",text:"Проверка ссылок, капча, антиспам, журнал модерации и SOS."},{title:"Приватная инфраструктура",text:"Аренда приватного сервера и управление заказом в боте."},{title:"Несколько платформ",text:"Telegram, ВКонтакте, Discord и MAX с общей базой пользователей."}],pricing_title:"Важное — бесплатно.",pricing_accent:"Дополнительное — честно.",pricing_text:"Оповещения об опасности не требуют оплаты. Загрузка видео без дневного предела доступна всем. Одна подписка открывает все новостные тематики и полную версию крупного видео ссылкой.",trial_label:"Пробный период",trial_days:"7 дней",trial_text:"Один раз на пользователя. Все возможности единой подписки.",trial_button:"Начать в Telegram",pricing_link:"Условия и актуальные тарифы",login_title:"Войти через Telegram",login_text:"Один безопасный вход. Радар сам откроет кабинет или панель согласно вашей роли.",profile_title:"Личный кабинет",profile_text:"Локации, подписка и предложение источников · /profile",panel_title:"Панель управления",panel_text:"Источники, пользователи и настройки · по роли",login_alternative:"Альтернатива: команда /panel в боте → «Код входа». Код действует 5 минут.",telegram_title:"Подтвердите личность",telegram_text:"Telegram передаёт только данные, необходимые для входа. Сессия защищена cookie и проверкой подписи.",footer_description:`Система городского мониторинга
 с открытым исходным кодом.`})).current,t=!!nR(),i=typeof window<"u"&&window.matchMedia("(max-width: 768px)").matches,[r,s]=B.useState(!1),[o,l]=B.useState(!1),[h,d]=B.useState(P8),[p,m]=B.useState(null),v=B.useRef(0),y=B.useRef(0),M=B.useRef(void 0),T=B.useCallback(()=>{if(p||t||h.length===0)return;v.current+=1;const P=h[v.current%h.length];m({id:v.current,targetId:P.id,startedAt:performance.now()})},[p,h,t]),w=B.useCallback(()=>{s(!0),t||(v.current+=1,m(P=>P||(h.length?{id:v.current,targetId:h[v.current%h.length].id,startedAt:performance.now()}:null)))},[h,t]);B.useEffect(()=>{document.documentElement.dataset.hydra=r?"active":"inactive"},[r]),B.useEffect(()=>{if(!o)return;const P=document.body.style.overflow;document.body.style.overflow="hidden";const O=k=>{k.key==="Escape"&&l(!1)};return window.addEventListener("keydown",O),()=>{document.body.style.overflow=P,window.removeEventListener("keydown",O)}},[o]),B.useEffect(()=>{if(t)return;const P=window.setTimeout(T,45e3+Math.random()*15e3);return()=>window.clearTimeout(P)},[T,t]),B.useEffect(()=>{if(!p)return;const P=p,O=window.setTimeout(()=>{d(k=>{const F=k.find(D=>D.id===P.targetId);if(!F)return k;const H={...F,id:`${F.id}-alpha-${P.id}`,name:`${F.name}-ALPHA`,phase:F.phase+.5,size:F.size*.82},U={...F,id:`${F.id}-omega-${P.id}`,name:`${F.name}-OMEGA`,phase:F.phase-.65,size:F.size*.72,speed:-F.speed};return[...k.filter(D=>D.id!==P.targetId),H,U].slice(-8)}),m(null)},8100);return()=>window.clearTimeout(O)},[p]);const S=()=>{if(window.clearTimeout(M.current),y.current+=1,y.current>=3){y.current=0,w();return}M.current=window.setTimeout(()=>{y.current=0},700)},R=`https://t.me/${n.botUsername||"SecretHeroBot"}`,b=e.hero_description||n.description;return C.jsxs("div",{className:`site-shell ${r?"hydra-mode":""}`,children:[C.jsx(R8,{hydra:r,eventActive:!!p,nodeCount:h.length,onLogoClick:S,onWhisper:()=>s(!1)},r?"hydra":"radar"),C.jsxs("main",{children:[C.jsxs("section",{className:"hero-section",children:[C.jsx("div",{className:"scene-layer","aria-label":"Орбитальная модель Радара",children:C.jsx(B.Suspense,{fallback:C.jsx("div",{className:"scene-loader",children:"Инициализация ядра…"}),children:C.jsx(C8,{hydra:r,reducedMotion:t,compact:i,assimilation:p,nodes:h,onAssimilationComplete:()=>{}})})}),C.jsx("div",{className:"hero-vignette"}),C.jsx("div",{className:"hero-copy",children:C.jsxs(Vv.div,{initial:t?!1:{opacity:0,transform:"translateY(18px)"},animate:{opacity:1,transform:"translateY(0px)"},transition:{duration:.7,ease:[.23,1,.32,1]},children:[C.jsx("span",{className:"hero-eyebrow",children:r?"ZOLA ALGORITHM // PROJECT INSIGHT // 1972":`${e.hero_eyebrow} / v${n.version}`}),C.jsx("h1",{children:r?C.jsxs(C.Fragment,{children:["HAIL HYDRA.",C.jsx("br",{}),C.jsx("em",{children:"INSIGHT IS INEVITABLE."})]}):C.jsxs(C.Fragment,{children:[e.hero_title,C.jsx("br",{}),C.jsx("em",{children:e.hero_accent})]})}),C.jsx("p",{children:r?"ARNIM ZOLA // ПРОТОКОЛ «ЗИМНИЙ СОЛДАТ» АКТИВЕН. СИСТЕМА ВЫШЛА ИЗ-ПОД КОНТРОЛЯ Щ.И.Т.А. ОРБИТАЛЬНЫЕ УЗЛЫ ПОДЧИНЕНЫ PROJECT INSIGHT.":b}),C.jsxs("div",{className:"hero-actions",children:[C.jsxs("a",{className:"button-primary",href:R,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(rR,{size:18}),e.hero_primary,C.jsx(yu,{size:16})]}),C.jsx("a",{className:"button-secondary",href:"#live",children:e.hero_secondary}),C.jsxs("button",{type:"button",className:"button-secondary mobile-zola-toggle",onClick:()=>l(P=>!P),"aria-expanded":o,children:[C.jsx(fS,{size:16}),o?"Скрыть терминал Золы":"Терминал Золы // Кваджет"]})]})]})}),!o&&C.jsx("div",{className:"hero-terminal",children:C.jsx(LS,{hydra:r,onHydra:w})}),C.jsxs("a",{className:"scroll-cue",href:"#capabilities","aria-label":"Перейти к возможностям",children:[C.jsx("span",{}),e.scroll_cue]})]}),C.jsxs("section",{className:"capabilities-section",id:"capabilities",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.capabilities_title}),C.jsx("p",{children:e.capabilities_text})]}),C.jsx("div",{className:"capability-grid",children:e.capabilities.map((P,O)=>C.jsx(qo,{className:`capability-item capability-item-${O+1}`,children:C.jsxs("article",{children:[C.jsx("span",{className:"capability-number",children:String(O+1).padStart(2,"0")}),C.jsx("h3",{children:P.title}),C.jsx("p",{children:P.text}),C.jsx("ul",{children:P.items.map(k=>C.jsxs("li",{children:[C.jsx(sR,{size:14}),k]},k))})]})},P.title))})]}),C.jsx(V8,{}),C.jsxs("section",{className:"resilience-section",children:[C.jsxs(qo,{className:"resilience-statement",children:[C.jsx(Y0,{size:30}),C.jsx("h2",{children:e.resilience_title}),C.jsx("p",{children:e.resilience_text})]}),C.jsx("div",{className:"resilience-grid",children:e.resilience.map((P,O)=>{const k=[bE,oR,ik][O]||bE;return C.jsxs(qo,{className:"resilience-cell",children:[C.jsx(k,{}),C.jsx("strong",{children:P.title}),C.jsx("span",{children:P.text})]},P.title)})})]}),C.jsxs("section",{className:"utility-section",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.utility_title}),C.jsx("p",{children:e.utility_text})]}),C.jsx("div",{className:"utility-list",children:e.utilities.map((P,O)=>{const k=[AE,fS,v1,ec][O]||AE;return C.jsxs("div",{children:[C.jsx(k,{}),C.jsxs("span",{children:[C.jsx("strong",{children:P.title}),P.text]})]},P.title)})})]}),C.jsxs("section",{className:"pricing-section",id:"pricing",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsxs("h2",{children:[e.pricing_title,C.jsx("br",{}),e.pricing_accent]}),C.jsx("p",{children:e.pricing_text})]}),C.jsxs("div",{className:"pricing-layout",children:[C.jsxs(qo,{className:"trial-card",children:[C.jsx("span",{children:e.trial_label}),C.jsx("strong",{children:e.trial_days}),C.jsx("p",{children:e.trial_text}),C.jsxs("a",{href:R,target:"_blank",rel:"noreferrer noopener",children:[e.trial_button,C.jsx(yu,{size:16})]})]}),C.jsx("div",{className:"plan-list",children:n.plans.map(([P,O])=>C.jsxs("div",{className:"plan-row",children:[C.jsxs("span",{children:[P," дней"]}),C.jsxs("strong",{children:[O," ⭐"]}),C.jsx("small",{children:"Telegram Stars"})]},P))})]}),C.jsxs(_r,{className:"text-link",to:"/pricing",children:[e.pricing_link,C.jsx(yu,{size:15})]})]}),C.jsxs("section",{className:"login-section",id:"login",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.login_title}),C.jsx("p",{children:e.login_text})]}),C.jsxs("div",{className:"login-layout",children:[C.jsxs(qo,{className:"login-options",children:[C.jsxs("a",{href:"/login",children:[C.jsx(cR,{}),C.jsxs("span",{children:[C.jsx("strong",{children:e.profile_title}),C.jsx("small",{children:e.profile_text})]}),C.jsx(yu,{})]}),C.jsxs("a",{href:"/login",children:[C.jsx(lR,{}),C.jsxs("span",{children:[C.jsx("strong",{children:e.panel_title}),C.jsx("small",{children:e.panel_text})]}),C.jsx(yu,{})]}),C.jsx("p",{children:e.login_alternative})]}),C.jsxs(qo,{className:"telegram-card",children:[C.jsx(ec,{size:28}),C.jsx("h3",{children:e.telegram_title}),C.jsx("p",{children:e.telegram_text}),C.jsx(H8,{botUsername:n.botUsername})]})]})]})]}),C.jsxs("footer",{className:"site-footer",children:[C.jsxs("div",{className:"footer-brand",children:[C.jsx(ec,{}),C.jsx("strong",{children:"РАДАР"}),C.jsx("span",{children:e.footer_description.split(`
-`).map((P,O)=>C.jsxs("span",{children:[O>0&&C.jsx("br",{}),P]},O))})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"/downloads",children:"Загрузки"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Конфиденциальность"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Вход"}),C.jsx("a",{href:"/profile",children:"Личный кабинет"}),C.jsx("a",{href:"/login",children:"Панель управления"}),C.jsx("a",{href:R,target:"_blank",rel:"noreferrer noopener",children:"Telegram-бот"})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsx("span",{children:"© 2026 SecretHero · GPL-3.0"}),C.jsxs("span",{children:["v",n.version," · CITY INTELLIGENCE · OPEN SOURCE"]})]})]}),C.jsx("span",{className:"mekbuda","aria-hidden":"true",children:"mekbuda"}),o&&WL.createPortal(C.jsxs("div",{className:"mobile-zola-layer",role:"presentation",children:[C.jsx("div",{className:"mobile-zola-backdrop",onClick:()=>l(!1)}),C.jsxs("div",{className:"mobile-zola-sheet",role:"dialog","aria-modal":"true","aria-label":"Терминал Золы",children:[C.jsx(LS,{hydra:r,onHydra:w}),C.jsx("button",{type:"button",className:"mobile-zola-close",onClick:()=>l(!1),children:"Закрыть канал"})]})]}),document.body)]})}const fv="ᚼ ᚤ ᛞ ᚱ ᚨ";function by({children:n,version:e="6.1.8"}){const[t,i]=B.useState(!1),[r,s]=B.useState(0),[o,l]=B.useState(!1),h=B.useRef(null),d=B.useCallback(()=>{i(!0)},[]),p=B.useCallback(()=>{s(y=>y+1),h.current&&clearTimeout(h.current),h.current=setTimeout(()=>s(0),2e3)},[]);B.useEffect(()=>{r>=3&&(d(),s(0))},[r,d]);const m=B.useCallback(()=>{i(!1)},[]);B.useEffect(()=>{document.documentElement.dataset.hydra=t?"active":"inactive"},[t]),B.useEffect(()=>{const y=M=>{M.key==="`"&&M.ctrlKey&&(M.preventDefault(),l(T=>!T))};return window.addEventListener("keydown",y),()=>window.removeEventListener("keydown",y)},[]);const v=t?7:3;return C.jsxs("div",{className:`page-layout ${t?"hydra-mode":""}`,children:[C.jsxs("header",{className:"page-header",children:[C.jsxs("nav",{className:"page-nav",children:[C.jsxs(_r,{to:"/",className:"logo-link",onClick:p,"aria-label":"Радар — Щ.И.Т. / 5 кликов активируют Г.И.Д.Р.А.",children:[C.jsx(ec,{size:24,style:{cursor:"pointer",minWidth:44,minHeight:44},"aria-hidden":"true"}),C.jsx("span",{children:"РАДАР"}),t&&C.jsx("span",{className:"hydra-glyphs hydra-glyphs-inline","aria-hidden":"true",children:fv})]}),C.jsxs("div",{className:"page-nav-meta",children:[C.jsxs("span",{className:`clearance-badge ${t?"clearance-badge-hydra":""}`,children:[C.jsx(Y0,{size:12}),"SHIELD CLEARANCE LEVEL ",v,C.jsx("small",{children:t?"СОВЕТ Щ.И.Т. // ПЕРЕХВАТ":"АНАЛИТИК · ДОПУСК К СВОДКАМ"})]}),C.jsxs("span",{className:"nav-meta-line",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",t?"ПЕРЕХВАТ":"ОРБИТА ПОДТВЕРЖДЕНА"]})]}),C.jsxs("div",{className:"nav-links",children:[C.jsx(_r,{to:"/",children:"Лендинг"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Проекты"}),C.jsx(_r,{to:"/pricing",children:"Тарифы"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx("a",{href:"/privacy",children:"Политика"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx("a",{href:"/login",children:"Вход"})]})]}),t&&C.jsxs("div",{className:"hydra-ribbon hydra-ribbon-static",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{children:"КВАДЖЕТ-КАНАЛ: СКРЫТЫЙ ДОСТУП"})]})]}),C.jsx("main",{className:"page-content",children:n}),C.jsxs("footer",{className:"page-footer",children:[C.jsxs("div",{className:"footer-columns",children:[C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub репозиторий"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar/releases",target:"_blank",rel:"noreferrer noopener",children:"Релизы"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Политика конфиденциальности"}),C.jsx("a",{href:"/terms",children:"Пользовательское соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx(_r,{to:"/pricing",children:"Тарифы и цены"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Приложения"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPN",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPNforRouters",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN for Routers"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Бот и каналы"}),C.jsx("a",{href:"https://t.me/SecretHeroBot",target:"_blank",rel:"noreferrer noopener",children:"@SecretHeroBot"}),C.jsx("a",{href:"https://t.me/SecretHeroSupport",target:"_blank",rel:"noreferrer noopener",children:"Поддержка (@SecretHeroSupport)"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Технически"}),C.jsx("p",{children:"Python 3.11+ · aiohttp · aiogram"}),C.jsx("p",{children:"SQLite / PostgreSQL (asyncpg)"}),C.jsx("p",{children:"Docker · Caddy · systemd"}),C.jsx("p",{children:"ARM (RK3318) / x64"})]}),C.jsxs("div",{className:"footer-intelligence",children:[C.jsx("strong",{children:"Архив веток"}),C.jsxs("p",{children:["ВАРИАНТ РАДАРА #",e," · MULTIVERSE BRANCH"]}),C.jsx("p",{children:"TVA / АРХИВ ВЕТОК · КВАДЖЕТ-КАНАЛ"}),C.jsx("p",{children:"ПРОЕКТ: ИНСАЙТ · ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА"}),t&&C.jsxs("p",{className:"hydra-footer-line",children:[fv," · H.Y.D.R.A. // АССИМИЛЯЦИЯ · КОД_17"]})]})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsxs("span",{children:["Радар v",e," · ",C.jsx("a",{href:"https://github.com/Chistovik92/radar/blob/main/LICENSE",target:"_blank",rel:"noreferrer noopener",children:"GPL-3.0"})," · Автор: ",C.jsx("a",{href:"https://github.com/Chistovik92",target:"_blank",rel:"noreferrer noopener",children:"SecretHero"})," · mekbuda"]}),C.jsxs("span",{className:"footer-branch-tag",children:["Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #",e]})]})]}),t&&C.jsxs("button",{className:"whisper-button",onClick:m,"aria-label":"Вернуть контроль Щ.И.Т.",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),"// WHISPER: ELEVATOR_PROTOCOL · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ / КОД_17"]}),o&&C.jsx(LS,{hydra:t,onHydra:d})]})}const HA={icon:"🛡",name:"Оповещения об угрозах · Уровень допуска 1 / Щ.И.Т. Агент",price:"0 ₽",period:"бесплатно навсегда",features:["БПЛА / ракетная опасность / воздушная тревога / отбой","МЧС: ЧС, штормовые предупреждения, эвакуация","ЖКХ: вода, свет, газ, отопление — адресно","Базовая погода (текст): текущая, 8 ч, 3 дня","Проверка ссылок — 200/сутки","ИИ-ассистент — базовый лимит","Без рекламы, без трекинга"],button:"Запустить бота"},GA={icon:"📰",name:"Новостные подборки · Уровень допуска 3 / Щ.И.Т. Аналитик",price:"",period:"",features:["18 тематик в одной подписке","ИИ-сводки и доставка по расписанию","Погода картинкой","Скачивание видео без дневного лимита подписчика"],button:"Оформить в боте за Stars"},WA={icon:"🔐",name:"Аренда приватного сервера · Уровень допуска 7 / Щ.И.Т. Директор",price:"Тарифы VPN",period:"срок и цена до оплаты",features:["Аренда приватного сервера","Срок, трафик и число устройств зависят от тарифа","Управление заказом в боте"],button:"Тарифы VPN и загрузка"};function W8(){const n=mM(),e=mm("pricing",{updated:"Обновлено: ноябрь 2026 · Мультивселенная веток 6.1.x",title:"Тарифы и цены · Уровни допуска",subtitle:"Оповещения бесплатно навсегда. Кодовые названия тарифов: «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — цены и планы не меняются",intro:"Радар — честные цены, без скрытых платежей и без «Проекта Инсайт». Все оповещения об угрозах — бесплатно навсегда; уровни допуска в названиях тарифов — только шпионская пасхалка Щ.И.Т.",payment_intro:"Подписка на подборки оплачивается через Telegram Stars. Способы оплаты аренды приватного сервера и итоговая сумма показываются в боте до подтверждения заказа.",free_card:[HA],digest_card:[GA],vpn_card:[WA],notes_title:"Важные замечания · Досье агента:",notes:["Цены подписки указаны в Telegram Stars (⭐); стоимость аренды сервера показывается в выбранном тарифе. Кодовые названия «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — пасхалка, на цены не влияют.","Приватный сервер предоставляется для законного использования по назначению; «Проект Инсайт» в Радаре не строится.","Подписка на подборки оплачивается Stars; доступные способы оплаты аренды зависят от настроек бота. Досье агента хранится только у вас.","Возврат средств: заявка в Кваджет-канал поддержки в течение 14 дней, если сервис не предоставлен.","Сам-хостинг (установка на свой сервер) — полностью бесплатно, код открыт (GPL-3.0); Хеликерьер в облаке остаётся опцией."],comparison_title:"Сравнение: бесплатно vs подписка",comparison_headers:["Функция","Бесплатно","Подписка (Stars)"],comparison:[{cells:["Тревоги БПЛА / МЧС / ЖКХ","✅ Полностью","✅ Полностью"]},{cells:["Погода (текст)","✅ Текущая, 8ч, 3 дня","✅ + картинка, вектор ветра, луна"]},{cells:["Новостные подборки","❌","✅ 18 тем, ИИ-сводки, расписание"]},{cells:["Проверка ссылок","200/сутки","Без лимита"]},{cells:["ИИ-ассистент","Базовый лимит","Расширенный лимит"]},{cells:["Аренда приватного сервера","❌","Отдельно (₽)"]}],pay_title:"Как оплатить · Кваджет-канал",pay_steps:["Откройте бота: @SecretHeroBot","Меню → «Подписки» или «Сервер»","Выберите тариф и один из доступных способов оплаты","Доступ активируется автоматически"],support_question:"Вопросы по оплате? Откройте досье агента или напишите в Кваджет-канал поддержки.",support_link:"Напишите в поддержку"}),t=`https://t.me/${n.botUsername||"SecretHeroBot"}`,i=(s,o,l)=>C.jsxs("div",{className:`pricing-card ${o==="free"?"free":""}`,children:[C.jsx("div",{className:"card-icon",children:s.icon}),C.jsx("h3",{children:s.name}),C.jsxs("div",{className:"price",children:[C.jsx("span",{className:"amount",children:s.price}),C.jsx("span",{className:"period",children:s.period})]}),C.jsx("ul",{className:"features",children:s.features.map(h=>C.jsxs("li",{children:[C.jsx(sR,{size:16})," ",h]},h))}),l?C.jsx(_r,{to:l,className:"cta-button",children:s.button}):C.jsx("a",{href:t,target:"_blank",rel:"noreferrer noopener",className:"cta-button",children:s.button})]},o),r=e.digest_card[0]||GA;return C.jsx(by,{children:C.jsxs("div",{className:"pricing-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:e.updated}),C.jsx("h1",{children:e.title}),C.jsx("p",{className:"page-subtitle",children:e.subtitle})]}),C.jsxs("section",{className:"intro-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.intro})}),C.jsx("p",{children:e.payment_intro})]}),C.jsxs("section",{className:"pricing-grid",children:[i(e.free_card[0]||HA,"free"),n.plans.map(([s,o])=>i({...r,price:`${o} ⭐`,period:`${s} дней`},`digest-${s}`)),i(e.vpn_card[0]||WA,"vpn","/downloads")]}),C.jsxs("section",{className:"notes-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.notes_title})}),C.jsx("ul",{children:e.notes.map(s=>C.jsx("li",{children:s},s))})]}),C.jsxs("section",{className:"comparison-section",children:[C.jsx("h2",{children:e.comparison_title}),C.jsxs("table",{className:"comparison-table",children:[C.jsx("thead",{children:C.jsx("tr",{children:e.comparison_headers.map(s=>C.jsx("th",{children:s},s))})}),C.jsx("tbody",{children:e.comparison.map((s,o)=>C.jsx("tr",{children:s.cells.map((l,h)=>C.jsx("td",{children:l},h))},o))})]})]}),C.jsxs("section",{className:"how-to-pay",children:[C.jsx("h2",{children:e.pay_title}),C.jsx("ol",{children:e.pay_steps.map(s=>C.jsx("li",{children:s},s))}),C.jsxs("p",{children:[e.support_question," ",C.jsx(_r,{to:"/support",children:e.support_link})]})]})]})})}function j8(){const n=mm("support",{updated:"Обновлено: ноябрь 2026",title:"Поддержка",subtitle:"Кваджет-канал поддержки, тикеты, SLA и ответы на частые вопросы",intro:"Радар — бот мониторинга городских угроз и аварий ЖКХ, Щ.И.Т.-подобная аналитическая служба городской безопасности. Мы отвечаем на вопросы по установке, настройке, оплате, багам и предложениям. Архив Г.И.Д.Р.А. и прочие отсылки — безобидные пасхалки, данные никуда не отправляются.",channels_title:"Кваджет-каналы поддержки",channels:[{icon:"🎫",title:"Тикет-бот · Кваджет-канал (рекомендуется)",description:"Создайте тикет — получите номер, статус и ответ в личку. История сохраняется в досье агента.",button:"Открыть @SecretHeroSupportBot",href:"https://t.me/SecretHeroSupportBot"},{icon:"👤",title:"Прямой контакт автора · Дежурный офицер Щ.И.Т.",description:"Для срочных вопросов, безопасности, партнёрства. Отвечаю в рабочее время.",button:"Написать @SecretHeroSupport",href:"https://t.me/SecretHeroSupport"},{icon:"📧",title:"Email · Архив Г.И.Д.Р.А. обращений",description:"Для официальных обращений, договоров, претензий, GDPR-запросов.",button:"admin@hydravpsvpn.ru",href:"mailto:admin@hydravpsvpn.ru"}],sla_title:"SLA — время ответа Кваджет-канала",sla:["Рабочее время: пн–пт 09:00–20:00 (МСК).","Первичный ответ: до 4 часов в рабочее время, до 24 часов — в нерабочее.","Решение типовых вопросов: 1–2 рабочих дня.","Сложные баги / установка: до 5 рабочих дней."],speed_up_title:"Что ускорит помощь",speed_up:["Версия бота/панели (/version в боте или футер панели).","Способ установки: Docker (install.sh) / Docker Compose / ручная.","ОС и архитектура сервера (ARM / x64).","Логи: docker logs radar_container --tail 100 или journalctl -u radar -n 100.","Скриншот ошибки или полный текст traceback.","Что уже пробовали исправить."],faq_title:"Частые вопросы (FAQ) · Досье агента",faq:[{question:"Бот не присылает оповещения",answer:"Проверьте: локации добавлены верно (город/улица/дом)? Включены ли нужные категории в настройках? Не включены ли «тихие часы»? Бот не заблокирован? Источники в городе настроены админом (команда /sources в панели)? Сверьтесь с досье агента в /profile."},{question:"Погода не работает / «нет координат»",answer:"Удалите локацию и добавьте заново — координаты определяются при добавлении. Если город не находится — напишите в поддержку, добавим в геокодер."},{question:"Как купить подписку / арендовать сервер",answer:"В боте: Меню → Подписки / Сервер → выбрать тариф → оплатить Stars или через платёжную систему. Доступ придёт автоматически. Уровень допуска в названии тарифа — только кодовое имя, цены и планы не меняются."},{question:"Хочу установить у себя (self-hosted)",answer:"Требования: Docker, Docker Compose, порт 80/443, домен (для HTTPS и TG Login Widget). По вопросам установки и настройки обращайтесь к @SecretHeroSupportBot или admin@hydravpsvpn.ru. Хеликерьер-сборки собираются из открытого репозитория GPL-3.0."},{question:"Что такое Г.И.Д.Р.А. (H.Y.D.R.A.) в интерфейсе Радара?",answer:"Это пасхалка и шпионский флёр, а не реальная организация и не функция слежки. В «Архиве Г.И.Д.Р.А.» и терминале Золы выводятся вымышленные строки в духе шпионских фильмов; Радар остаётся легальным сервисом мониторинга, данные не передаются третьим лицам."},{question:"Почему логотип реагирует на 5 кликов?",answer:"Пять кликов по логотипу (в панели — три быстрых клика) включают секретный красный режим и «Архив Г.И.Д.Р.А.» — это пасхалка про скрытую фракцию внутри систем. Никаких запросов к серверу, активаций или передач данных при этом не происходит; вернуть обычный режим можно повторным нажатием."},{question:"Что такое код 17 и «Зимний Солдат»?",answer:"«Код 17» и «Протокол Зимний Солдат» — отсылки к киновселенной и кодовым словам из терминала Золы, встроенным как пасхалка. Они не активируют никаких скрытых функций и не затрагивают ваши данные: просто текстовые строки в интерфейсе, доступные через Ctrl+`."},{question:"Как устроена Мультивселенная версий Радара?",answer:"Мультивселенная — это игривое название веток и релизов 6.1.x: каждая версия Радара ведёт себя как альтернативная реальность со своими узлами и пасхалками. Никаких параллельных копий ваших данных не создаётся, всё хранится в одной базе, которую вы контролируете."}],contact_title:"Как отправить обращение в Кваджет-канал",contact_text:"Откройте тикет-бота @SecretHeroSupportBot (Кваджет-канал поддержки) и опишите вопрос там — он создаст обращение и покажет его номер. Если бот недоступен, напишите @SecretHeroSupport."});return C.jsx(by,{children:C.jsxs("div",{className:"doc-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.updated}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("section",{className:"doc-intro",children:C.jsx("p",{children:n.intro})}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.channels_title}),C.jsx("div",{className:"contact-grid",children:n.channels.map(e=>C.jsxs("article",{className:"contact-card",children:[C.jsx("div",{className:"contact-icon",children:e.icon}),C.jsx("h3",{className:"contact-title",children:e.title}),C.jsx("p",{className:"contact-desc",children:e.description}),C.jsx("a",{href:e.href,target:"_blank",rel:"noreferrer noopener",className:"contact-link",children:e.button})]},e.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.sla_title}),C.jsx("ul",{children:n.sla.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.speed_up_title}),C.jsx("ol",{children:n.speed_up.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.faq_title}),n.faq.map(e=>C.jsxs("div",{children:[C.jsx("h3",{children:e.question}),C.jsx("p",{children:e.answer})]},e.question))]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.contact_title}),C.jsx("p",{children:n.contact_text})]})]})})}const fu={repo:"https://github.com/Chistovik92/HydraVPN",releases:"https://github.com/Chistovik92/HydraVPN/releases",site:"https://gidravpn.ru",telegram:"https://t.me/+WWJFBZVhxBs4ZmNi",appId:"ru.gidravpn.hydra"},k_={repo:"https://github.com/Chistovik92/HydraVPNforRouters",releases:"https://github.com/Chistovik92/HydraVPNforRouters/releases"},X8=[hS,Gv,v1,Gv,hS],Y8=[wv,wv,wv],q8={title:"Хеликерьер-сборки приложений",subtitle:"HydraVPN — один VPN для телефона, компьютера и роутера. Хеликерьер-сборки под вашу платформу: скачайте приложение из официального релиза.",client_name:"HydraVPN",client_tagline:"Мультипротокольный VPN-клиент для всех платформ · Хеликерьер-сборка",client_version:"0.8.3",client_description:"Один проект, один аккаунт (бот «Радар» / HydraVPN), одно управление — телефон, компьютер и домашний роутер. Хеликерьер-сборки поддерживают sing-box, Xray, AmneziaWG, умную маршрутизацию, раздельное туннелирование и управление роутером.",client_platforms:[{title:"Android 8+",files:"APK (arm64, armv7, x86, x86_64)",note:"Телефоны, планшеты, Android TV / Google TV"},{title:"Windows 10/11 x64",files:".msi / .exe / portable .zip",note:"Windows 7 SP1 и 32-бит — Hydra Classic"},{title:"Linux x64 / arm64",files:".deb, .rpm, .AppImage, .tar.gz",note:"Raspberry Pi OS 32-бит — Hydra Classic (Java 11+)"},{title:"macOS 12+",files:".dmg (Apple Silicon / Intel)",note:""},{title:"iOS 17+",files:".ipa (без подписи)",note:"Ставится через переподпись (AltStore, Sideloadly)"}],download_button:"Скачать",source_button:"Исходный код",update_title:"Обновления приложение скачивает само.",update_text:"Кнопка «Обновить» загружает файл под вашу систему (SHA-256 из релиза проверяется) и запускает установку. Ставьте файлы только из официального релиза на GitHub — SHA-256 указан в каждом релизе.",router_name:"HydraVPN for Routers",router_tagline:"Хеликерьер-сборки для обхода DPI на роутерах",router_version:"1.3.3",router_description:"Хеликерьер-сборки: комплексное, не зависящее от платформы решение на базе sing-box, zapret и ByeDPI для роутеров. Единое решение для OpenWRT, KeeneticOS и MikroTik RouterOS с полной функциональной совместимостью.",router_platforms:[{title:"OpenWRT 21.02+",files:"IPK (APK — через install.sh)",note:"Init: procd"},{title:"KeeneticOS 3.7+",files:"IPK (Entware)",note:"Init: ndm/Entware"},{title:"RouterOS 7+",files:"TAR (контейнер)",note:"Init: systemd/container"}],vpn_title:"Тарифы VPN",vpn_intro:"Доступ к VPN выдаётся через бота «Радар»: раздел 🔐 VPN — там же можно оформить и продлить подписку. С 12.08.2026 действует обновлённая тарифная сетка и праздничная акция.",vpn_plans:[{name:"Неделя",price:"0 ₽",period:"пробный ключ — бесплатно",note:""},{name:"Месяц",price:"550 ₽",period:"🔥 Спеццена по акции",note:""},{name:"Три месяца",price:"1 250 ₽",period:"срок: 90 дней",note:""},{name:"Полгода",price:"2 300 ₽",period:"срок: 180 дней",note:""},{name:"Год",price:"4 200 ₽",period:"🔥 Выгодное предложение на длительный период",note:""}],vpn_note:"В «Радаре» встроена продажа VPN: оплата через Crypto Pay или с подтверждением администратора, тарифы настраиваются в разделе «Ключи».",locations_title:"Локации и условия подключения",locations:"Доступные локации: Финляндия 🇫🇮, Россия 🇷🇺, Казахстан 🇰🇿, США 🇺🇸, Франция 🇫🇷, Польша 🇵🇱, Латвия 🇱🇻, Швеция 🇸🇪, Нидерланды 🇳🇱, Германия 🇩🇪, Эстония 🇪🇪, Румыния 🇷🇴.",connection_terms:[{title:"Два ключа на пользователя",text:"К каждому ключу можно подключить от 5 до 10 устройств (минимум 5, максимум 10)."},{title:"Программа лояльности",text:"🔥 АКЦИЯ — за каждого приведённого друга вы получаете 1 полный месяц в подарок (или дополнительные дни/недели по программе лояльности)."}],services_title:"Дополнительные услуги",routers_title:"Роутеры",routers_intro:"Для работы с сервером и раздачи доступа по всей домашней сети.",services:[{name:"Роутер",price:"от 3 500 ₽",period:"гарантия 1 год",note:""},{name:"Прошивка и настройка",price:"1 500 ₽",period:"подарочный доступ на 3 месяца",note:""},{name:"Доставка",price:"от 200 ₽",period:"по РФ и СНГ",note:""},{name:"Удалённый доступ",price:"1 000 ₽",period:"при технической возможности",note:"при подключении белого статического IP у провайдера или дополнительной опции (от 150 ₽ / месяц)"}],support_title:"Техническая поддержка · Кваджет-канал",support_terms:[{title:"В течение полугода",text:"Техническая поддержка включена на первые шесть месяцев; обращения идут через Кваджет-канал."},{title:"Дальше — по обращению или подпиской",text:"Разовое обращение — от 1 000 ₽, подписка на тех-помощь — 150 ₽ / месяц."}],individual_title:"Индивидуальные тарифы",individual_text:"Выбор локаций и от 10 до 25 ключей под ваши задачи. Условия подбираются индивидуально — напишите в поддержку или в бота «Радар».",install_title:"Как установить и настроить Хеликерьер-сборки",install_steps:[{title:"Скачайте Хеликерьер-сборку под свою платформу",text:"Каждый релиз публикуется сразу со всеми платформами. Выберите версию из таблицы выше и проверьте SHA-256."},{title:"Установите и войдите в аккаунт · Досье агента",text:"В боте «Радар» откройте раздел 🔐 VPN → «Подключить приложение» и введите одноразовый код — HydraVPN подхватит ваши подписки. Один аккаунт на телефон, компьютер и роутер."},{title:"Для роутера — разверните пакет",text:"OpenWRT — через install.sh; KeeneticOS — пакет Entware; MikroTik — контейнер TAR. Подробности — в README репозитория."}],resources_title:"Ресурсы · Архив Г.И.Д.Р.А. и Кваджет-канал"};function $8(){const n=mm("downloads",q8),e=i=>{const r=i==="client",s=r?n.client_name:n.router_name,o=r?n.client_version:n.router_version,l=r?n.client_platforms:n.router_platforms,h=r?fu:k_,d=r?X8:Y8;return C.jsxs("section",{className:"app-section",children:[C.jsxs("div",{className:"app-header",children:[C.jsxs("div",{children:[C.jsx("h2",{children:s}),C.jsx("p",{children:r?n.client_tagline:n.router_tagline})]}),C.jsxs("div",{className:"app-header-actions",children:[C.jsxs("a",{className:"button-primary",href:h.releases,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(aR,{size:18})," ",n.download_button," ",o]}),C.jsxs("a",{className:"button-secondary",href:h.repo,target:"_blank",rel:"noreferrer noopener",children:[n.source_button," ",C.jsx(yu,{size:15})]})]})]}),C.jsx("p",{className:"app-description",children:r?n.client_description:n.router_description}),C.jsx("div",{className:"platform-grid",children:l.map((p,m)=>{const v=d[m]||Gv;return C.jsxs("article",{className:"platform-card",children:[C.jsx(v,{size:22}),C.jsx("h3",{children:p.title}),C.jsx("span",{className:"platform-files",children:p.files}),p.note&&C.jsx("span",{className:"platform-note",children:p.note})]},p.title)})}),r&&C.jsxs("div",{className:"install-note",children:[C.jsx(Y0,{size:20}),C.jsxs("div",{children:[C.jsx("strong",{children:n.update_title}),C.jsx("p",{children:n.update_text})]})]})]})},t=["vpn-plan-trial","vpn-plan-hot","","","vpn-plan-best"];return C.jsx(by,{children:C.jsxs("div",{className:"downloads-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsxs("p",{className:"update-date",children:[n.client_name," ",n.client_version," · ",n.router_name," ",n.router_version]}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),e("client"),e("router"),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.vpn_title}),C.jsx("p",{children:n.vpn_intro}),C.jsx("div",{className:"vpn-plans vpn-plans--five",children:n.vpn_plans.map((i,r)=>C.jsxs("article",{className:`vpn-plan-card ${t[r]||""}`,children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsxs("p",{className:"doc-hint",children:[n.vpn_note," ",C.jsx("a",{href:"/pricing",children:n.vpn_title}),"."]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.locations_title}),C.jsx("p",{className:"doc-hint",children:n.locations}),C.jsx("ul",{className:"howto-list",children:n.connection_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.services_title}),C.jsx("h3",{className:"doc-subtitle",children:n.routers_title}),C.jsx("p",{className:"doc-hint",children:n.routers_intro}),C.jsx("div",{className:"vpn-plans",children:n.services.map(i=>C.jsxs("article",{className:"vpn-plan-card",children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsx("h3",{className:"doc-subtitle",children:n.support_title}),C.jsx("ul",{className:"howto-list",children:n.support_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.individual_title}),C.jsx("p",{className:"doc-hint",children:n.individual_text})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.install_title}),C.jsx("ol",{className:"howto-list",children:n.install_steps.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))}),C.jsxs("p",{className:"doc-hint",children:[C.jsx("a",{href:fu.telegram,target:"_blank",rel:"noreferrer noopener",children:"Telegram-чат Hydra"})," · ",C.jsx("a",{href:fu.site,target:"_blank",rel:"noreferrer noopener",children:fu.site.replace("https://","")})]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.resources_title}),C.jsxs("ul",{children:[C.jsxs("li",{children:[C.jsxs("strong",{children:[n.client_name,":"]})," ",C.jsx("a",{href:fu.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:fu.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})," · ",C.jsx("code",{children:fu.appId})]}),C.jsxs("li",{children:[C.jsxs("strong",{children:[n.router_name,":"]})," ",C.jsx("a",{href:k_.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:k_.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})]})]})]})]})})}const jA=[{icon:ec,name:"Радар",tagline:"Мониторинг городских угроз и аварий ЖКХ · Агентство ≈ Радар",description:"Telegram-бот и веб-панель, которые следят за каналами МЧС, администраций, ЖКХ и RSS-лентами, сопоставляют события с вашими адресами и присылают только то, что касается вас. Щ.И.Т. / Отдел городской разведки: Хеликерьер в облаке, досье агента и Мультивселенная веток 6.1.x. Открытый исходный код, GPL-3.0.",links:[{label:"Сайт проекта",href:"/"},{label:"GitHub",href:"https://github.com/Chistovik92/radar"},{label:"Бот @SecretHeroBot",href:"https://t.me/SecretHeroBot"}]},{icon:hS,name:"HydraVPN",tagline:"Мультипротокольный VPN-клиент · Хеликерьер-сборка",description:"Один VPN для Android, Windows, Linux, macOS и iOS. Один аккаунт с ботом «Радар», умная маршрутизация, раздельное туннелирование и управление роутером. Скачайте Хеликерьер-сборки в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPN"},{label:"Сайт",href:"https://gidravpn.ru"}]},{icon:wv,name:"HydraVPN for Routers",tagline:"VPN и обход DPI для роутеров",description:"Комплексное решение на базе sing-box, zapret и ByeDPI для OpenWRT, KeeneticOS и MikroTik RouterOS. Единый интерфейс и JSON API на всех платформах. Скачайте в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPNforRouters"}]},{icon:oR,name:"opendisk",tagline:"Облачные хранилища как локальные диски",description:"Бесплатный клиент для облачных хранилищ на базе rclone: подключение облаков как дисков в Windows и Linux, просмотр файлов на Android. Яндекс.Диск, Облако Mail.ru, Google Drive, Dropbox, S3 и другие сервисы. Kotlin / Compose Multiplatform, MIT.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/opendisk"},{label:"Сайт",href:"https://chistovik92.github.io/opendisk/"}]},{icon:rR,name:"NeuroCode Android",tagline:"Клиент для LLM на устройстве",description:"Открытый клиент для языковых моделей: запуск как на самом устройстве, так и для удалённого выполнения через консоль. Kotlin.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/NeuroCode-Android"}]},{icon:XO,name:"LocalDoc AI",tagline:"Локальная читалка с нейросетями",description:"Кроссплатформенная читалка книг и веб-страниц (Android + iOS) с озвучкой и полностью локальными нейросетями — без облака и телеметрии. Поддержка EPUB, FB2, PDF, DOCX и десятков форматов, локальный RAG, OCR и синтез речи на устройстве. Kotlin Multiplatform + Compose Multiplatform.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/LocalDoc-AI---KMP"}]},{icon:YO,name:"med-roster",tagline:"Графики смен и табели для поликлиники",description:"Автоматизация составления графиков смен и расчёта табелей учёта рабочего времени (Т-13) для персонала детской и взрослой поликлиники. Импорт реальных графиков из Excel, поиск ошибок, правка в браузере и выгрузка готовых официальных форм. Сборка установщиков — GitHub Actions.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/med-roster"}]},{icon:rk,name:"MeshkitKeen",tagline:"Управление mesh-сетью Keenetic",description:"Форк KeenKit, добавляющий неинтерактивный режим и управление mesh-узлами (ретрансляторами/экстендерами) с головного роутера-контроллера. Статус всех устройств, перезагрузка, Wi-Fi по диапазонам и OTA-обновление прошивки — с одного экрана.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/MeshkitKeen"}]},{icon:v1,name:"torrserver-docker-manager",tagline:"Менеджер TorrServer в Docker",description:"Docker-менеджер для TorrServer с двумя режимами установки — простой запуск и развёртывание торрент-сервера в контейнере с автообновлением.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/torrserver-docker-manager"}]},{icon:Gv,name:"Harness",tagline:"Десктоп-приложение для DeepSeek Harness",description:"Настольное приложение в стиле Claude Code / ChatGPT / Gemini на базе DeepSeek Harness. Объединяет несколько LLM-провайдеров (DeepSeek, OpenAI, Claude, Gemini, Groq и др.) с локальной историей чатов, шифрованием ключей API и запуском локальных моделей Hugging Face. Electron + React.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/Harness"}]},{icon:JO,name:"ZHeroDiZk",tagline:"Удалённый доступ в классе RustDesk",description:"Открытая система удалённого доступа в классе RustDesk и AnyDesk: собственный сервер, кроссплатформенные клиенты, управляемые права доступа и аудит. Rust.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/ZHeroDiZk"}]},{icon:$O,name:"servAI",tagline:"AI-сервер одной командой",description:"Установщик «AI-сервера» для Ubuntu 24.04+ и Debian 12+: одним скриптом ставит официальные консольные ИИ-клиенты (Claude Code, Codex CLI, Gemini CLI, Aider), рабочего пользователя, tmux-раскладку из четырёх агентов и опционально веб-IDE.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/servAI"}]},{icon:QO,name:"zeropentime",tagline:"Децентрализованная альтернатива ZeroTier",description:"Открытая децентрализованная замена ZeroTier на базе AmneziaWG 3: защищённые виртуальные сети, NAT traversal, ретрансляция, fallback VLESS+REALITY, exit-узлы и веб-управление. Go.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/zeropentime"}]},{icon:tk,name:"winOpenCodeMod",tagline:"Провайдеры в настройках OpenCode Desktop",description:"GUI-плагин для OpenCode Desktop, возвращающий форму «Custom provider» (как в v1.19.x) в раздел Settings → Providers. Добавление, правка и удаление собственных OpenAI-совместимых провайдеров без ручной правки opencode.json. TypeScript + Solid.js.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/winOpenCodeMod"}]},{icon:jO,name:"DataOpenCode",tagline:"Перенос настроек OpenCode между компьютерами",description:"Безопасный аддитивный перенос провайдеров, моделей, API-ключей и диалогов OpenCode между Windows-компьютерами: экспорт в zip-архив и развёртывание на другой машине без перезаписи локальных настроек. Поддержка V1 ↔ V2, защита ZIP и резервные копии.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/DataOpenCode"}]}];function K8(){const n=mm("projects",{eyebrow:"Семейство проектов SecretHero · Мультивселенная веток 6.1.x",title:"Наши проекты · Досье агентства",subtitle:"Открытые инструменты, объединённые одним аккаунтом и одной философией — Хеликерьер-сборки под контролем пользователя, без слежки Г.И.Д.Р.А.",projects:jA.map(({icon:e,...t})=>t),future_text:"Больше проектов — в GitHub-профиле SecretHero · Архив Г.И.Д.Р.А. мультивселенной веток 6.1.x. Следите за обновлениями в боте «Радар» и Кваджет-канале поддержки."});return C.jsx(by,{children:C.jsxs("div",{className:"projects-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.eyebrow}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("div",{className:"projects-grid",children:n.projects.map((e,t)=>{var r;const i=((r=jA[t])==null?void 0:r.icon)||ec;return C.jsxs("article",{className:"project-card",children:[C.jsx("div",{className:"project-icon",children:C.jsx(i,{size:26})}),C.jsx("h2",{children:e.name}),C.jsx("p",{className:"project-tagline",children:e.tagline}),C.jsx("p",{className:"project-description",children:e.description}),C.jsx("div",{className:"project-links",children:e.links.map(s=>C.jsxs("a",{href:s.href,target:s.href.startsWith("http")?"_blank":void 0,rel:"noreferrer noopener",children:[s.label," ",s.href.startsWith("http")&&C.jsx(yu,{size:14})]},s.label))})]},e.name)})}),C.jsx("section",{className:"doc-section",children:C.jsxs("div",{className:"project-future",children:[C.jsx(KO,{size:22}),C.jsx("p",{children:n.future_text})]})})]})})}uI.createRoot(document.getElementById("root")).render(C.jsx(Cv.StrictMode,{children:C.jsx(NL,{children:C.jsxs(uL,{children:[C.jsx(mf,{path:"/",element:C.jsx(G8,{})}),C.jsx(mf,{path:"/pricing",element:C.jsx(W8,{})}),C.jsx(mf,{path:"/support",element:C.jsx(j8,{})}),C.jsx(mf,{path:"/downloads",element:C.jsx($8,{})}),C.jsx(mf,{path:"/projects",element:C.jsx(K8,{})})]})})}));
-RADAR_FILE_61
-printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/static/landing/landing.css"
-cat > "radar/web/static/landing/landing.css" <<'RADAR_FILE_62'
-/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */@layer properties{@supports (((-webkit-hyphens:none)) and (not (margin-trim:block))) or ((-moz-orient:inline) and (not (color:rgb(from red r g b)))){*,:before,:after,::backdrop{--tw-rotate-x:initial;--tw-rotate-y:initial;--tw-rotate-z:initial;--tw-skew-x:initial;--tw-skew-y:initial}}}@layer theme{:root,:host{--font-sans:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";--font-mono:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;--ease-out:cubic-bezier(0, 0, .2, 1);--default-transition-duration:.15s;--default-transition-timing-function:cubic-bezier(.4, 0, .2, 1);--default-font-family:var(--font-sans);--default-mono-font-family:var(--font-mono)}}@layer base{*,:after,:before,::backdrop{box-sizing:border-box;border:0 solid;margin:0;padding:0}::file-selector-button{box-sizing:border-box;border:0 solid;margin:0;padding:0}html,:host{-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;line-height:1.5;font-family:var(--default-font-family,-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji");font-feature-settings:var(--default-font-feature-settings,normal);font-variation-settings:var(--default-font-variation-settings,normal);-webkit-tap-highlight-color:transparent}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;-webkit-text-decoration:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,samp,pre{font-family:var(--default-mono-font-family,ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);font-feature-settings:var(--default-mono-font-feature-settings,normal);font-variation-settings:var(--default-mono-font-variation-settings,normal);font-size:1em}small{font-size:80%}sub,sup{vertical-align:baseline;font-size:75%;line-height:0;position:relative}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}:-moz-focusring:where(:not(iframe)){outline:auto}progress{vertical-align:baseline}summary{display:list-item}ol,ul,menu{list-style:none}img,svg,video,canvas,audio,iframe,embed,object{vertical-align:middle;display:block}img,video{max-width:100%;height:auto}button,input,select,optgroup,textarea{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}::file-selector-button{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}:where(select:is([multiple],[size])) optgroup{font-weight:bolder}:where(select:is([multiple],[size])) optgroup option{padding-inline-start:20px}::file-selector-button{margin-inline-end:4px}::placeholder{opacity:1}@supports (not ((-webkit-appearance:-apple-pay-button))) or (contain-intrinsic-size:1px){::placeholder{color:currentColor}@supports (color:color-mix(in lab,red,red)){::placeholder{color:color-mix(in oklab,currentcolor 50%,transparent)}}}textarea{resize:vertical}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-date-and-time-value{min-height:1lh;text-align:inherit}::-webkit-datetime-edit{display:inline-flex}::-webkit-datetime-edit-fields-wrapper{padding:0}::-webkit-datetime-edit{padding-block:0}::-webkit-datetime-edit-year-field{padding-block:0}::-webkit-datetime-edit-month-field{padding-block:0}::-webkit-datetime-edit-day-field{padding-block:0}::-webkit-datetime-edit-hour-field{padding-block:0}::-webkit-datetime-edit-minute-field{padding-block:0}::-webkit-datetime-edit-second-field{padding-block:0}::-webkit-datetime-edit-millisecond-field{padding-block:0}::-webkit-datetime-edit-meridiem-field{padding-block:0}::-webkit-calendar-picker-indicator{line-height:1}:-moz-ui-invalid{box-shadow:none}button,input:where([type=button],[type=reset],[type=submit]){-webkit-appearance:button;-moz-appearance:button;appearance:button}::file-selector-button{-webkit-appearance:button;-moz-appearance:button;appearance:button}::-webkit-inner-spin-button{height:auto}::-webkit-outer-spin-button{height:auto}[hidden]:where(:not([hidden=until-found])){display:none!important}}@layer components;@layer utilities{.visible{visibility:visible}.container{width:100%}@media(min-width:40rem){.container{max-width:40rem}}@media(min-width:48rem){.container{max-width:48rem}}@media(min-width:64rem){.container{max-width:64rem}}@media(min-width:80rem){.container{max-width:80rem}}@media(min-width:96rem){.container{max-width:96rem}}.grid{display:grid}.hidden{display:none}.shrink{flex-shrink:1}.transform{transform:var(--tw-rotate-x, ) var(--tw-rotate-y, ) var(--tw-rotate-z, ) var(--tw-skew-x, ) var(--tw-skew-y, )}.transition{transition-property:color,background-color,border-color,outline-color,text-decoration-color,fill,stroke,--tw-gradient-from,--tw-gradient-via,--tw-gradient-to,opacity,box-shadow,transform,translate,scale,rotate,filter,-webkit-backdrop-filter,backdrop-filter,display,content-visibility,overlay,pointer-events;transition-timing-function:var(--tw-ease,var(--default-transition-timing-function));transition-duration:var(--tw-duration,var(--default-transition-duration))}}:root{color-scheme:dark;--bg:#05070a;--bg-soft:#090d12;--surface:#0d1218;--surface-raised:#121923;--text:#eef2f5;--muted:#8f9aa7;--line:#b6c6d629;--line-strong:#b6c6d64d;--accent:#f5a623;--accent-soft:#ffd58a;--accent-dark:#211606;--cyan:#63d5df;--danger:#ef4444;--ease-out:cubic-bezier(.23, 1, .32, 1);font-synthesis:none;text-rendering:optimizelegibility;font-family:Segoe UI,Arial Nova,Arial,sans-serif}:root[data-hydra=active]{--accent:#dc2626;--accent-soft:#fca5a5;--accent-dark:#240608;--cyan:#dc2626}*{box-sizing:border-box}html{scroll-behavior:smooth;background:var(--bg)}body{background:var(--bg);color:var(--text);min-width:320px;margin:0}button,input{font:inherit}button,a{-webkit-tap-highlight-color:transparent}a{color:inherit;text-decoration:none}button{color:inherit}::selection{color:#05070a;background:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:4px}.site-shell{background:var(--bg);min-height:100vh;overflow:clip}.site-shell:after{content:"";z-index:70;pointer-events:none;opacity:.022;background-image:repeating-linear-gradient(0deg,#0000 0,#0000 3px,#fff 4px);position:fixed;top:0;right:0;bottom:0;left:0}.topbar{z-index:40;border-bottom:1px solid var(--line);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);background:#05070ac7;align-items:center;gap:34px;height:68px;padding:0 clamp(18px,3.5vw,58px);display:flex;position:fixed;inset:0 0 auto}.brand-button{cursor:pointer;white-space:nowrap;background:0 0;border:0;align-items:center;gap:10px;padding:0;display:flex}.brand-mark{width:34px;height:34px;color:var(--accent);border:1px solid var(--line-strong);border-radius:50%;place-items:center;display:grid}.brand-name{letter-spacing:.18em;font-size:14px;font-weight:750}.brand-core{color:var(--muted);letter-spacing:.14em;border-left:1px solid var(--line);padding-left:10px;font:9px/1.2 Consolas,monospace}.clearance-cluster{align-items:center;gap:10px;display:flex}.clearance-badge{border:1px solid var(--cyan);align-items:center;gap:6px;min-height:26px;padding:3px 9px;display:inline-flex}@supports (color:color-mix(in lab,red,red)){.clearance-badge{border:1px solid color-mix(in srgb,var(--cyan) 38%,transparent)}}.clearance-badge{color:#b7e2e7;letter-spacing:.08em;white-space:nowrap;background:#0c161cb8;border-radius:3px;font:9px/1.25 Consolas,monospace}.clearance-badge svg{width:12px;height:12px;color:var(--cyan)}.clearance-badge small{color:var(--muted);letter-spacing:.04em;border-left:1px solid var(--line);padding-left:6px;font-size:8px}.clearance-dot{background:var(--cyan);width:5px;height:5px;box-shadow:0 0 7px var(--cyan);border-radius:50%}@supports (color:color-mix(in lab,red,red)){.clearance-dot{box-shadow:0 0 7px color-mix(in srgb,var(--cyan) 60%,transparent)}}.clearance-badge-hydra{color:#fca5a5;background:#1c0507d1;border-color:#dc262680}.clearance-badge-hydra svg,.clearance-badge-hydra .clearance-dot{color:#dc2626;background:#dc2626;box-shadow:0 0 8px #dc262699}.hydra-glyphs{color:#dc2626;letter-spacing:.22em;opacity:.85;font:10px/1.2 Consolas,monospace}.hydra-glyphs-inline{margin-left:8px}.hydra-ribbon{z-index:41;color:#fca5a5;letter-spacing:.12em;pointer-events:none;background:#140305e0;border-bottom:1px solid #dc262659;justify-content:center;align-items:center;gap:22px;padding:6px 16px;font:9px/1.3 Consolas,monospace;display:flex;position:fixed;top:68px;left:0;right:0}.hydra-ribbon-static{background:#14030599;flex-wrap:wrap;justify-content:flex-start;gap:10px 18px;position:static}.main-nav{align-items:center;gap:26px;margin-left:auto;display:flex}.main-nav a{color:var(--muted);font-size:12px;transition:color .16s}.main-nav a:hover{color:var(--text)}.entry-actions{gap:8px;display:flex}.entry-link{border:1px solid var(--line);color:#d6dde4;white-space:nowrap;border-radius:4px;align-items:center;gap:7px;min-height:36px;padding:0 13px;font-size:11px;transition:border-color .16s,background-color .16s,transform .12s;display:inline-flex}.entry-link:hover{border-color:var(--line-strong);background:#ffffff0a}.entry-link:active{transform:translateY(1px)}.entry-link-accent{color:var(--accent-soft);border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-accent{border-color:color-mix(in srgb,var(--accent) 40%,transparent)}}.entry-link-download{color:var(--accent-soft);border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-download{border-color:color-mix(in srgb,var(--accent) 30%,transparent)}}.entry-link-download:hover{background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-download:hover{background:color-mix(in srgb,var(--accent) 10%,transparent)}}.entry-link-download:hover{border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-download:hover{border-color:color-mix(in srgb,var(--accent) 55%,transparent)}}.hero-section{isolation:isolate;border-bottom:1px solid var(--line);min-height:100dvh;position:relative}.scene-layer{z-index:-3;position:absolute;top:0;right:0;bottom:0;left:0}.radar-canvas{width:100%!important;height:100%!important}.scene-loader{color:var(--muted);letter-spacing:.15em;place-items:center;font:11px Consolas,monospace;display:grid;position:absolute;top:0;right:0;bottom:0;left:0}.hero-vignette{z-index:-2;pointer-events:none;background:linear-gradient(90deg,#05070af5,#05070abd 30%,#05070a0f 62%,#05070a4d),linear-gradient(#0000 70%,#05070ad1);position:absolute;top:0;right:0;bottom:0;left:0}.hero-copy{z-index:2;pointer-events:none;align-items:center;width:min(590px,48vw);min-height:100dvh;padding:94px 0 90px clamp(24px,5vw,82px);display:flex;position:relative}.hero-copy>div{width:100%}.hero-eyebrow{color:var(--accent);letter-spacing:.19em;margin-bottom:24px;font:10px/1.4 Consolas,monospace;display:block}.hero-copy h1{letter-spacing:-.052em;margin:0;font-size:clamp(42px,5vw,73px);font-weight:640;line-height:1.02}.hero-copy h1 em{color:var(--accent-soft);font-style:normal;font-weight:400}.hero-copy p{color:#aab4be;max-width:480px;margin:25px 0 0;font-size:clamp(15px,1.4vw,18px);line-height:1.65}.hero-actions{pointer-events:auto;flex-wrap:wrap;gap:10px;margin-top:30px;display:flex}.button-primary,.button-secondary{white-space:nowrap;border:1px solid #0000;border-radius:4px;justify-content:center;align-items:center;gap:10px;min-height:48px;padding:0 19px;font-size:13px;font-weight:650;transition:transform .14s,background-color .18s,border-color .18s;display:inline-flex}.button-primary{color:#161006;background:var(--accent)}.button-primary:hover{background:var(--accent-soft)}.button-secondary{color:#d8dfe6;border-color:var(--line-strong);background:#05070a75}.button-secondary:hover{border-color:var(--accent)}.button-primary:active,.button-secondary:active{transform:translateY(1px)}.scene-hud{z-index:8;pointer-events:none;color:#7d8995;letter-spacing:.1em;justify-items:end;gap:7px;font:9px/1.4 Consolas,monospace;display:grid;position:fixed;top:91px;right:clamp(20px,3vw,48px)}.hud-line{color:#aab5c0;align-items:center;gap:7px;display:flex}.hud-line svg{color:var(--accent)}.hud-line-quidget,.hud-line-quidget svg{color:var(--cyan)}.hud-line-insight,.hud-line-carrier{color:#8d9aa8}.hud-line-branch{color:#6f7c89;letter-spacing:.08em;font-size:8px}:root[data-hydra=active] .hud-line-quidget,:root[data-hydra=active] .hud-line-quidget svg,:root[data-hydra=active] .hud-line-branch{color:#ef6464}.scene-branch-stamp{z-index:2;color:#66727e;letter-spacing:.1em;pointer-events:none;font:8px/1.4 Consolas,monospace;position:absolute;bottom:62px;left:clamp(24px,5vw,82px)}:root[data-hydra=active] .scene-branch-stamp{color:#d85b5b}.scroll-cue{z-index:3;color:#78838e;letter-spacing:.17em;align-items:center;gap:12px;font:9px Consolas,monospace;display:flex;position:absolute;bottom:28px;left:clamp(24px,5vw,82px)}.scroll-cue span{background:var(--accent);transform-origin:0;width:38px;height:1px;animation:cue-pulse 2.4s var(--ease-out) infinite}@keyframes cue-pulse{0%,to{opacity:.45;transform:scaleX(.4)}50%{opacity:1;transform:scaleX(1)}}.hero-terminal{z-index:5;width:min(420px,36vw);position:absolute;bottom:30px;right:clamp(22px,3vw,48px)}.terminal-shell{border:1px solid var(--line);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);background:#05080cd1;border-radius:5px;overflow:hidden;box-shadow:inset 0 1px #ffffff06}.terminal-title{border-bottom:1px solid var(--line);height:34px;color:var(--muted);letter-spacing:.12em;align-items:center;gap:8px;padding:0 12px;font:9px Consolas,monospace;display:flex}.terminal-title svg{color:var(--accent)}.terminal-title i{background:var(--accent);width:5px;height:5px;box-shadow:0 0 9px var(--accent);border-radius:50%;margin-left:auto}.terminal-output{scrollbar-width:thin;flex-direction:column;gap:5px;height:106px;padding:10px 12px;display:flex;overflow:auto}.terminal-output code{color:#82909d;white-space:nowrap;font:9px/1.45 Consolas,monospace}.terminal-output code:last-child{color:var(--accent-soft)}.terminal-form{border-top:1px solid var(--line);color:var(--accent);align-items:center;gap:8px;padding:8px 12px;font:11px Consolas,monospace;display:flex}.terminal-form label{clip:rect(0,0,0,0);width:1px;height:1px;position:absolute;overflow:hidden}.terminal-form input{color:#c7d1db;background:0 0;border:0;outline:0;flex:1;min-width:0;font:10px Consolas,monospace}.terminal-form input::placeholder{color:#64707c}.orbital-label{pointer-events:none;text-align:center;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);background:#04070ab8;border:1px solid #9caec22e;border-radius:3px;gap:3px;min-width:120px;padding:6px 8px;display:grid}.orbital-label span{color:#d7dfe7;letter-spacing:.08em;white-space:nowrap;font:8px Consolas,monospace}.orbital-label small{color:#85919d;white-space:nowrap;font:8px Segoe UI,sans-serif}.orbital-label em{color:#7d93a8;letter-spacing:.08em;white-space:nowrap;font:7px/1.2 Consolas,monospace;display:block}.orbital-label-hydra{background:#100406c2;border-color:#dc262657}.orbital-label-hydra em{color:#ef6464}.carrier-tag,.singularity-tag{color:#b6c5d2;letter-spacing:.1em;text-align:center;white-space:nowrap;pointer-events:none;background:#04070ab8;border:1px solid #9caec22e;border-radius:3px;gap:2px;padding:5px 8px;font:7px/1.35 Consolas,monospace;display:grid}.carrier-tag small,.singularity-tag small{color:#7f8e9c;letter-spacing:.06em;font-size:7px}.carrier-tag-hydra,.singularity-tag-hydra{color:#fca5a5;background:#120406c2;border-color:#dc26265c}.carrier-tag-hydra small,.singularity-tag-hydra small{color:#d87a7a}.assimilation-tag{color:#f87171;letter-spacing:.16em;white-space:nowrap;pointer-events:none;background:#120305cc;border:1px solid #dc262666;border-radius:3px;padding:4px 8px;font:8px Consolas,monospace}.terminal-shell-hydra{border-color:#dc262673}.section-heading{max-width:720px;margin-bottom:54px}.section-heading h2,.resilience-statement h2{letter-spacing:-.045em;margin:0;font-size:clamp(34px,4.4vw,58px);font-weight:570;line-height:1.06}.section-heading p,.resilience-statement p{max-width:650px;color:var(--muted);margin:20px 0 0;font-size:16px;line-height:1.7}.capabilities-section,.live-section,.utility-section,.pricing-section,.login-section{width:min(1320px,100%);margin:0 auto;padding:120px clamp(22px,5vw,70px)}.capability-grid{border-top:1px solid var(--line);grid-template-columns:repeat(12,1fr);display:grid}.capability-item{border-bottom:1px solid var(--line);grid-column:span 6}.capability-item:nth-child(odd){border-right:1px solid var(--line)}.capability-item article{height:100%;padding:42px 40px 44px 0;position:relative}.capability-item:nth-child(2n) article{padding-left:40px}.capability-item-2{background:linear-gradient(145deg,#0000,#f5a62309)}.capability-item-3{background:linear-gradient(25deg,#63d5df09,#0000 60%)}.capability-number{color:var(--accent);margin-bottom:34px;font:11px Consolas,monospace;display:block}.capability-item h3{letter-spacing:-.03em;max-width:430px;margin:0;font-size:27px;font-weight:570}.capability-item p{max-width:510px;color:var(--muted);margin:18px 0 25px;font-size:14px;line-height:1.75}.capability-item ul{grid-template-columns:1fr 1fr;gap:11px 18px;margin:0;padding:0;list-style:none;display:grid}.capability-item li{color:#bdc6cf;align-items:flex-start;gap:8px;font-size:12px;line-height:1.5;display:flex}.capability-item li svg{color:var(--accent);flex:none;margin-top:2px}.live-section{background:var(--bg-soft);border-block:1px solid var(--line);width:100%;max-width:none;padding-left:max(22px,50vw - 590px);padding-right:max(22px,50vw - 590px)}.live-grid{grid-template-columns:.85fr 1.05fr 1.5fr .9fr;gap:14px;display:grid}.location-widget{background:linear-gradient(155deg,var(--surface),#63d5df0f)}.location-result{padding-top:32px}.location-result>svg{color:var(--cyan);stroke-width:1.4px;margin-bottom:24px}.location-result strong{overflow-wrap:anywhere;letter-spacing:-.035em;font-size:27px;font-weight:540;display:block}.location-result p{color:#b4c0ca;font-size:12px;line-height:1.6}.location-result small{color:var(--muted);margin-top:28px;font-size:10px;line-height:1.6;display:block}.live-widget{border:1px solid var(--line);background:var(--surface);border-radius:6px;min-height:310px;padding:22px}.live-widget>header{border-bottom:1px solid var(--line);color:var(--accent);align-items:center;gap:9px;padding-bottom:18px;display:flex}.live-widget h3{color:var(--text);margin:0;font-size:13px;font-weight:600}.live-widget header>span{color:var(--muted);letter-spacing:.12em;margin-left:auto;font:9px Consolas,monospace}.live-widget header button{border:1px solid var(--line);cursor:pointer;background:0 0;border-radius:3px;place-items:center;width:30px;height:30px;margin-left:auto;display:grid}.weather-main{align-items:center;gap:22px;padding:24px 0 19px;display:flex}.weather-main>strong{letter-spacing:-.06em;font-size:57px;font-weight:400}.weather-main>span{color:#c7d0d9;font-size:13px}.weather-main small{color:var(--muted);margin-top:6px;font-size:11px;display:block}.weather-meta{color:var(--muted);flex-wrap:wrap;gap:8px 14px;font-size:10px;display:flex}.forecast-row{grid-template-columns:repeat(3,1fr);gap:8px;margin-top:25px;display:grid}.forecast-row span{color:var(--muted);font-size:10px}.forecast-row b{color:#d9e0e6;margin-top:6px;font-size:11px;font-weight:500;display:block}.news-list{display:grid}.news-list>a,.news-list>div{border-bottom:1px solid var(--line);grid-template-columns:75px 1fr;gap:3px 12px;padding:13px 0;display:grid}.news-list time{color:var(--muted);grid-row:span 2;font:9px/1.5 Consolas,monospace}.news-list strong{color:#d3dbe3;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:500;overflow:hidden}.news-list small{color:var(--muted);font-size:9px}.news-list a:hover strong{color:var(--accent-soft)}.danger-widget{background:linear-gradient(155deg,var(--surface),#1446341a)}.danger-widget.danger-active{background:linear-gradient(155deg,var(--surface),#dc26261f)}.danger-status{padding-top:35px}.danger-status i{background:#34d399;border-radius:50%;width:10px;height:10px;margin-bottom:22px;display:block;box-shadow:0 0 20px #34d3998c}.danger-active .danger-status i{background:var(--danger);box-shadow:0 0 20px #ef444499}.danger-status strong{font-size:20px;font-weight:540;line-height:1.35;display:block}.danger-status p,.widget-empty{color:var(--muted);font-size:12px;line-height:1.65}.widget-skeleton{gap:13px;padding-top:25px;display:grid}.widget-skeleton i{background:#18212b;border-radius:3px;height:20px;animation:1.5s ease-in-out infinite skeleton-pulse;display:block}.widget-skeleton i:nth-child(2){width:75%}.widget-skeleton i:nth-child(3){width:45%}@keyframes skeleton-pulse{50%{opacity:.45}}.widget-error{color:#fca5a5;padding:22px 0;font-size:12px;line-height:1.6}.widget-locate{border:1px solid var(--line);color:var(--accent);cursor:pointer;background:0 0;border-radius:4px;align-items:center;gap:7px;margin-top:24px;padding:9px 14px;font-size:12px;display:inline-flex}.widget-locate:hover{border-color:var(--accent-soft);background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.widget-locate:hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}}.resilience-section{background:#080b10;padding:130px max(22px,50vw - 590px)}.resilience-statement{max-width:900px}.resilience-statement>svg{color:var(--accent);margin-bottom:26px}.resilience-grid{background:var(--line);border:1px solid var(--line);grid-template-columns:1fr 1.2fr .8fr;gap:1px;margin-top:70px;display:grid}.resilience-cell{background:#080b10;min-height:210px;padding:30px}.resilience-cell svg{color:var(--accent);stroke-width:1.4px}.resilience-cell strong{margin-top:35px;font-size:16px;font-weight:580;display:block}.resilience-cell span{color:var(--muted);margin-top:12px;font-size:12px;line-height:1.7;display:block}.utility-list{border-top:1px solid var(--line);grid-template-columns:1fr 1fr;display:grid}.utility-list>div{border-bottom:1px solid var(--line);gap:18px;padding:30px 26px 30px 0;display:flex}.utility-list>div:nth-child(odd){border-right:1px solid var(--line)}.utility-list>div:nth-child(2n){padding-left:26px}.utility-list svg{color:var(--accent);stroke-width:1.4px;flex:none}.utility-list span{color:var(--muted);font-size:12px;line-height:1.65}.utility-list strong{color:var(--text);margin-bottom:7px;font-size:15px;font-weight:580;display:block}.pricing-section{max-width:1180px}.pricing-layout{grid-template-columns:1fr 1.35fr;align-items:stretch;gap:50px;display:grid}.trial-card{border:1px solid var(--accent);flex-direction:column;min-height:280px;padding:30px;display:flex}@supports (color:color-mix(in lab,red,red)){.trial-card{border:1px solid color-mix(in srgb,var(--accent) 40%,transparent)}}.trial-card{background:var(--accent-dark);border-radius:6px}.trial-card>span{color:var(--accent-soft);letter-spacing:.1em;text-transform:uppercase;font:10px Consolas,monospace}.trial-card>strong{letter-spacing:-.05em;margin-top:20px;font-size:48px;font-weight:500}.trial-card p{color:#b6aa98;font-size:12px;line-height:1.6}.trial-card a{border-top:1px solid var(--accent);justify-content:space-between;align-items:center;margin-top:auto;padding-top:18px;display:flex}@supports (color:color-mix(in lab,red,red)){.trial-card a{border-top:1px solid color-mix(in srgb,var(--accent) 25%,transparent)}}.trial-card a{color:var(--accent-soft);font-size:12px}.plan-list{border-top:1px solid var(--line)}.plan-row{border-bottom:1px solid var(--line);grid-template-columns:1fr auto;align-items:center;padding:25px 0;display:grid}.plan-row>span{font-size:20px}.plan-row>strong{color:var(--accent-soft);font-size:25px;font-weight:500}.plan-row>small{color:var(--muted);text-align:right;grid-column:2;font-size:9px}.text-link{color:var(--accent-soft);align-items:center;gap:7px;margin-top:35px;font-size:12px;display:inline-flex}.login-layout{grid-template-columns:1.1fr .9fr;gap:16px;display:grid}.login-options,.telegram-card{border:1px solid var(--line);background:var(--surface);border-radius:6px}.login-options>a{border-bottom:1px solid var(--line);align-items:center;gap:16px;padding:24px;display:flex}.login-options>a>svg:first-child{color:var(--accent);stroke-width:1.5px}.login-options>a>svg:last-child{color:var(--muted);width:16px;margin-left:auto}.login-options>a span{gap:6px;display:grid}.login-options>a strong{font-size:14px;font-weight:600}.login-options>a small{color:var(--muted);font-size:11px;line-height:1.4}.login-options>p{color:var(--muted);margin:0;padding:20px 24px;font-size:11px;line-height:1.6}.login-options code{color:var(--accent-soft)}.telegram-card{flex-direction:column;justify-content:center;align-items:flex-start;min-height:290px;padding:34px;display:flex}.telegram-card>svg{color:var(--accent)}.telegram-card h3{margin:20px 0 0;font-size:21px;font-weight:570}.telegram-card>p{max-width:380px;color:var(--muted);font-size:12px;line-height:1.65}.telegram-login{min-height:40px;margin-top:14px}.login-fallback{color:var(--muted);font-size:11px}.site-footer{border-top:1px solid var(--line);background:#040608;grid-template-columns:2fr repeat(3,1fr);gap:40px;padding:70px max(22px,50vw - 590px) 30px;display:grid}.footer-brand{grid-template-columns:auto 1fr;align-items:center;gap:8px 10px;display:grid}.footer-brand svg{color:var(--accent)}.footer-brand strong{letter-spacing:.16em;font-size:13px}.footer-brand span{color:var(--muted);grid-column:1/-1;margin-top:14px;font-size:11px;line-height:1.7}.site-footer>div:not(.footer-brand):not(.footer-bottom){flex-direction:column;gap:12px;display:flex}.site-footer>div>strong{margin-bottom:7px;font-size:11px;font-weight:600}.site-footer a{color:var(--muted);font-size:11px}.site-footer a:hover{color:var(--accent-soft)}.footer-bottom{border-top:1px solid var(--line);color:#66717c;letter-spacing:.06em;grid-column:1/-1;justify-content:space-between;margin-top:30px;padding-top:22px;font:9px Consolas,monospace;display:flex}.mekbuda{display:none!important}.hydra-notice,.telemetry-pop{z-index:60;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);background:#1c0407f0;border:1px solid #dc262680;border-radius:4px;position:fixed;box-shadow:0 14px 50px #50000047}.hydra-notice{width:min(460px,100vw - 32px);padding:22px 42px 22px 22px;top:86px;left:50%;transform:translate(-50%)}.hydra-notice small,.telemetry-pop small{color:#f87171;letter-spacing:.12em;margin-bottom:10px;font:9px Consolas,monospace;display:block}.hydra-notice strong{color:#fecaca;font:13px/1.6 Consolas,monospace}.hydra-notice-line{color:#f87171;letter-spacing:.08em;border-top:1px solid #dc26264d;margin-top:10px;padding-top:8px;font:9px/1.5 Consolas,monospace;display:block}.icon-button{color:#fca5a5;cursor:pointer;background:0 0;border:0;place-items:center;width:28px;height:28px;display:grid;position:absolute;top:9px;right:9px}.telemetry-pop{width:310px;padding:20px;bottom:24px;right:24px}.telemetry-pop-1{bottom:150px;right:48px}.telemetry-pop code{color:#fca5a5;font:10px/1.6 Consolas,monospace}.whisper-button{z-index:55;color:#f87171;cursor:pointer;background:#140305d9;border:1px solid #dc262659;padding:8px 11px;font:9px Consolas,monospace;position:fixed;bottom:18px;left:18px}.hydra-mode .hero-vignette{background:linear-gradient(90deg,#0a0204f5,#0a0204ad 35%,#1400001a 70%)}.hydra-mode .site-shell:after{opacity:.06}@media(max-width:1180px){.brand-core,.clearance-badge small,.hydra-glyphs-inline{display:none}.main-nav{gap:18px}.entry-link{padding:0 10px}.hero-terminal{display:none}.hero-copy{width:min(610px,58vw)}.live-grid{grid-template-columns:1fr 1fr}.danger-widget{min-height:230px}}@media(max-width:900px){.topbar{gap:14px}.clearance-cluster,.main-nav{display:none}.entry-actions{margin-left:auto}.scene-hud,.scene-branch-stamp{display:none}.hydra-ribbon{flex-wrap:wrap;gap:10px;font-size:8px;top:68px}.hero-copy{width:min(590px,75vw)}.hero-vignette{background:linear-gradient(90deg,#05070af0,#05070a85 75%,#05070a4d)}.capability-grid{grid-template-columns:1fr}.capability-item{grid-column:auto}.capability-item:nth-child(odd){border-right:0}.capability-item article,.capability-item:nth-child(2n) article{padding:34px 0}.resilience-grid{grid-template-columns:1fr}.resilience-cell{min-height:180px}.login-layout{grid-template-columns:1fr}}@media(max-width:680px){.topbar{height:62px;padding:0 14px}.hydra-ribbon{top:62px}.brand-name{font-size:12px}.brand-mark{width:31px;height:31px}.entry-link{justify-content:center;width:34px;min-height:34px;padding:0;font-size:0}.entry-actions{gap:6px}.hero-copy{align-items:flex-end;width:100%;min-height:100dvh;padding:96px 22px 98px}.hero-copy h1{font-size:clamp(39px,11vw,55px)}.hero-copy p{max-width:430px;font-size:15px}.hero-actions{align-items:stretch}.button-primary,.button-secondary{min-height:46px;font-size:12px}.hero-vignette{background:linear-gradient(#05070a33 20%,#05070ad6 58%,#05070afa)}.scene-layer{top:-10%;right:-35%;bottom:20%;left:-35%}.scroll-cue{bottom:24px;left:22px}.capabilities-section,.live-section,.utility-section,.pricing-section,.login-section{padding-top:82px;padding-bottom:82px}.section-heading{margin-bottom:38px}.section-heading h2,.resilience-statement h2{font-size:37px}.section-heading p,.resilience-statement p{font-size:14px}.capability-item ul,.live-grid{grid-template-columns:1fr}.danger-widget{grid-column:auto}.live-widget{min-height:280px}.resilience-section{padding-top:85px;padding-bottom:85px}.resilience-grid{margin-top:45px}.utility-list{grid-template-columns:1fr}.utility-list>div:nth-child(odd){border-right:0}.utility-list>div:nth-child(2n){padding-left:0}.pricing-layout{grid-template-columns:1fr;gap:28px}.login-options>a{padding:20px 16px}.login-options>a small{max-width:220px}.telegram-card{padding:26px}.site-footer{grid-template-columns:1fr 1fr;gap:35px 22px}.footer-brand{grid-column:1/-1}.footer-bottom{flex-direction:column;align-items:flex-start;gap:9px}.telemetry-pop{width:calc(100vw - 32px);bottom:16px;right:16px}.telemetry-pop-1{bottom:145px}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,:before,:after{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}.scroll-cue span{transform:scaleX(1)}}.page-layout{background:var(--bg);min-height:100vh;color:var(--text);flex-direction:column;display:flex}.page-header{background:var(--surface-raised);border-bottom:1px solid var(--line);z-index:100;padding:16px 0;position:sticky;top:0}.page-nav{justify-content:space-between;align-items:center;gap:40px;max-width:1200px;margin:0 auto;padding:0 24px;display:flex}.page-nav-meta{justify-items:start;gap:4px;margin-left:16px;margin-right:auto;display:grid}.nav-meta-line{color:var(--muted);letter-spacing:.08em;font:8px/1.3 Consolas,monospace}.footer-intelligence p{letter-spacing:.04em;font:9px/1.55 Consolas,monospace}.hydra-footer-line{color:#ef6464}.footer-branch-tag{color:var(--muted);letter-spacing:.08em;font:9px Consolas,monospace}.logo-link{color:var(--text);white-space:nowrap;align-items:center;gap:10px;font-size:16px;font-weight:600;text-decoration:none;display:flex}.nav-links{flex:1;justify-content:flex-end;align-items:center;gap:24px;display:flex}.nav-links a{color:var(--muted);font-size:14px;transition:color .2s}.nav-links a:hover{color:var(--accent)}.page-content{flex:1;width:100%;max-width:1200px;margin:0 auto;padding:60px 24px}.page-footer{background:var(--surface);border-top:1px solid var(--line);margin-top:auto;padding:60px 24px}.footer-columns{grid-template-columns:repeat(4,1fr);gap:40px;max-width:1200px;margin:0 auto 40px;font-size:13px;display:grid}.footer-columns>div strong{color:var(--text);text-transform:uppercase;letter-spacing:.05em;margin-bottom:12px;font-size:12px;font-weight:600;display:block}.footer-columns a{color:var(--muted);margin-bottom:8px;transition:color .2s;display:block}.footer-columns a:hover{color:var(--accent)}.footer-columns p{color:var(--muted);margin:6px 0;line-height:1.6}.footer-bottom{border-top:1px solid var(--line);color:var(--muted);text-align:center;justify-content:center;align-items:center;gap:6px;padding-top:24px;font-size:12px;display:flex}.footer-bottom a{color:var(--accent);text-decoration:none}.footer-bottom a:hover{text-decoration:underline}.whisper-button{background:var(--danger);align-items:center;gap:10px;max-width:calc(100vw - 32px);display:flex;position:fixed;bottom:24px;right:24px}@supports (color:color-mix(in lab,red,red)){.whisper-button{background:color-mix(in srgb,var(--danger) 20%,transparent)}}.whisper-button{border:1px solid var(--danger);color:var(--danger);letter-spacing:.1em;text-transform:uppercase;cursor:pointer;z-index:200;border-radius:4px;padding:12px 20px;font-size:11px;font-weight:600;transition:all .2s}.whisper-button:hover{background:var(--danger)}@supports (color:color-mix(in lab,red,red)){.whisper-button:hover{background:color-mix(in srgb,var(--danger) 35%,transparent)}}.whisper-button:hover{border-color:var(--accent-soft)}.page-title{margin-bottom:48px}.update-date{color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;font-size:12px}.page-title h1{letter-spacing:-.02em;margin:12px 0 16px;font-size:48px;font-weight:600;line-height:1.2}.page-subtitle{color:var(--muted);margin:0;font-size:18px;line-height:1.6}.doc-page{max-width:900px;margin:0 auto}.doc-intro{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;margin-bottom:48px;padding:24px;font-size:14px;line-height:1.8}.doc-intro p{color:var(--muted);margin:12px 0}.doc-intro strong{color:var(--text)}.doc-intro a{color:var(--accent);text-decoration:none}.doc-intro a:hover{text-decoration:underline}.doc-section{margin-bottom:48px}.doc-section h2{color:var(--text);margin-bottom:16px;font-size:24px;font-weight:600}.doc-section p{color:var(--muted);margin-bottom:12px;font-size:14px;line-height:1.8}.doc-section ul{margin:0;padding:0;list-style:none}.doc-section li{color:var(--muted);margin-bottom:8px;padding-left:24px;font-size:14px;line-height:1.8;position:relative}.doc-section li:before{content:"→";color:var(--accent);position:absolute;left:0}.doc-section code{background:var(--surface-raised);border:1px solid var(--line);color:var(--accent);border-radius:3px;padding:2px 6px;font-family:Consolas,monospace;font-size:12px}.doc-section h3{color:var(--text);margin:20px 0 8px;font-size:16px;font-weight:600}.doc-section ol{margin:0;padding-left:20px}.doc-section ol li{color:var(--muted);margin-bottom:8px;padding-left:0;font-size:14px;line-height:1.8}.doc-section ol li:before{content:none}.doc-conclusion{border-top:1px solid var(--line);padding-top:24px}.doc-conclusion p{color:var(--text);font-size:15px;font-weight:500}.contact-grid{grid-template-columns:repeat(3,1fr);gap:14px;display:grid}.contact-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;gap:10px;padding:22px;display:flex}.contact-icon{font-size:26px;line-height:1}.contact-title{color:var(--text);margin:0;font-size:15px;font-weight:600}.contact-desc{color:var(--muted);flex:1;margin:0;font-size:13px;line-height:1.7}.contact-link{color:var(--accent);font-size:13px;text-decoration:none;display:inline-block}.contact-link:hover{text-decoration:underline}@media(max-width:720px){.contact-grid{grid-template-columns:1fr}}.terms-table{border-collapse:collapse;width:100%;margin:24px 0;font-size:14px}.terms-table thead{background:var(--surface-raised);border:1px solid var(--line)}.terms-table th{text-align:left;color:var(--text);border-bottom:1px solid var(--line);padding:16px;font-weight:600}.terms-table td{color:var(--muted);border-bottom:1px solid var(--line);padding:16px}.terms-table tbody tr:hover{background:var(--surface-raised)}.pricing-page{max-width:1000px;margin:0 auto}.intro-section{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;margin-bottom:48px;padding:32px;font-size:15px;line-height:1.8}.intro-section p{color:var(--muted);margin:16px 0}.intro-section strong{color:var(--accent-soft)}.pricing-grid{grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px;margin-bottom:48px;display:grid}.pricing-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;padding:32px;transition:all .2s;display:flex}.pricing-card:hover{border-color:var(--accent);background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.pricing-card:hover{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 5%)}}.pricing-card.free{border-color:var(--accent);background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.pricing-card.free{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 8%)}}.card-icon{margin-bottom:12px;font-size:32px}.pricing-card h3{color:var(--text);margin:12px 0 20px;font-size:18px;font-weight:600}.price{border-bottom:1px solid var(--line);flex-direction:column;margin-bottom:24px;padding-bottom:24px;display:flex}.price .amount{color:var(--accent-soft);font-size:32px;font-weight:600}.price .period{color:var(--muted);margin-top:4px;font-size:12px}.features{flex:1;margin:0 0 24px;padding:0;list-style:none}.features li{color:var(--muted);align-items:flex-start;gap:12px;margin-bottom:12px;font-size:14px;line-height:1.6;display:flex}.features svg{color:var(--accent);flex-shrink:0;margin-top:2px}.cta-button{background:var(--accent);justify-content:center;align-items:center;padding:12px 20px;display:inline-flex}@supports (color:color-mix(in lab,red,red)){.cta-button{background:color-mix(in srgb,var(--accent) 15%,transparent)}}.cta-button{border:1px solid var(--accent);color:var(--accent-soft);cursor:pointer;border-radius:4px;font-size:13px;font-weight:600;text-decoration:none;transition:all .2s}.cta-button:hover{background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.cta-button:hover{background:color-mix(in srgb,var(--accent) 25%,transparent)}}.cta-button:hover{border-color:var(--accent-soft)}.comparison-section{margin-bottom:48px}.comparison-section h2{color:var(--text);margin-bottom:24px;font-size:24px;font-weight:600}.comparison-table{border-collapse:collapse;background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;width:100%;font-size:14px;overflow:hidden}.comparison-table th{background:var(--surface);text-align:left;color:var(--text);border-bottom:1px solid var(--line);padding:16px;font-weight:600}.comparison-table td{color:var(--muted);border-bottom:1px solid var(--line);padding:14px 16px}.comparison-table tbody tr:hover{background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.comparison-table tbody tr:hover{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 3%)}}.notes-section{background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;margin-bottom:48px;padding:24px}.notes-section p{color:var(--muted);margin:0 0 12px;font-size:14px;font-weight:600}.notes-section ul{margin:0;padding:0;list-style:none}.notes-section li{color:var(--muted);margin-bottom:8px;padding-left:20px;font-size:13px;line-height:1.8;position:relative}.notes-section li:before{content:"•";color:var(--accent);position:absolute;left:0}.how-to-pay{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;padding:32px}.how-to-pay h2{color:var(--text);margin-bottom:20px;font-size:24px;font-weight:600}.how-to-pay ol{margin:0 0 20px;padding-left:24px;list-style:decimal}.how-to-pay li{color:var(--muted);margin-bottom:12px;font-size:14px;line-height:1.8}.how-to-pay a{color:var(--accent);text-decoration:none}.how-to-pay a:hover{text-decoration:underline}.how-to-pay>p{color:var(--muted);margin:0;font-size:14px}.downloads-page{max-width:1000px;margin:0 auto}.app-section{margin-bottom:64px}.app-header{justify-content:space-between;align-items:flex-start;gap:24px;margin-bottom:20px;display:flex}.app-header h2{color:var(--text);margin:0 0 6px;font-size:26px;font-weight:600}.app-header p{color:var(--muted);margin:0;font-size:14px}.app-header-actions{flex-wrap:wrap;justify-content:flex-end;gap:12px;display:flex}.app-header-actions .button-primary,.app-header-actions .button-secondary{white-space:nowrap;border-radius:4px;align-items:center;gap:8px;padding:12px 20px;font-size:13px;font-weight:600;text-decoration:none;transition:all .2s;display:inline-flex}.app-header-actions .button-primary{background:var(--accent);color:#05070a;border:1px solid var(--accent)}.app-header-actions .button-primary:hover{background:var(--accent-soft)}.app-header-actions .button-secondary{color:var(--text);border:1px solid var(--line);background:0 0}.app-header-actions .button-secondary:hover{border-color:var(--accent)}.app-description{color:var(--muted);margin:0 0 24px;font-size:15px;line-height:1.8}.platform-grid{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-bottom:24px;display:grid}.platform-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;gap:6px;padding:20px;transition:border-color .2s;display:flex}.platform-card:hover{border-color:var(--accent)}.platform-card svg{color:var(--accent);margin-bottom:4px}.platform-card h3{color:var(--text);margin:0;font-size:15px;font-weight:600}.platform-files{color:var(--accent-soft);font-family:Consolas,monospace;font-size:13px}.platform-note{color:var(--muted);font-size:12px}.install-note{background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;gap:14px;margin-bottom:8px;padding:20px;display:flex}.install-note svg{color:var(--accent);flex-shrink:0;margin-top:2px}.install-note strong{color:var(--text);font-size:14px}.install-note p{color:var(--muted);margin:4px 0 0;font-size:13px;line-height:1.7}.howto-list{counter-reset:howto;margin:0 0 16px;padding:0;list-style:none}.howto-list li{counter-increment:howto;margin-bottom:24px;padding-left:44px;position:relative}.howto-list li:before{content:counter(howto);background:var(--accent);width:28px;height:28px;position:absolute;top:0;left:0}@supports (color:color-mix(in lab,red,red)){.howto-list li:before{background:color-mix(in srgb,var(--accent) 18%,transparent)}}.howto-list li:before{border:1px solid var(--accent);color:var(--accent-soft);border-radius:4px;justify-content:center;align-items:center;font-size:13px;font-weight:600;display:flex}.howto-list strong{color:var(--text);font-size:15px}.howto-list p{color:var(--muted);margin:6px 0 0;font-size:14px;line-height:1.8}.howto-list code{background:var(--surface-raised);border:1px solid var(--line);color:var(--accent);border-radius:3px;padding:2px 6px;font-family:Consolas,monospace;font-size:12px}.doc-hint{color:var(--muted);font-size:14px}.doc-hint a{color:var(--accent);text-decoration:none}.doc-hint a:hover{text-decoration:underline}.vpn-plans{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-bottom:16px;display:grid}.vpn-plans--five{grid-template-columns:repeat(5,1fr)}.vpn-plan-card{background:var(--surface-raised);border:1px solid var(--line);text-align:center;border-radius:6px;flex-direction:column;align-items:center;gap:6px;padding:24px 16px;transition:border-color .2s;display:flex}.vpn-plan-card:hover{border-color:var(--accent)}.vpn-plan-card h3{color:var(--text);margin:0 0 12px;font-size:15px;font-weight:600}.vpn-plan-price{color:var(--accent-soft);margin-bottom:4px;font-size:28px;font-weight:600}.vpn-plan-period{color:var(--muted);font-size:12px}.vpn-plan-hot{border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.vpn-plan-hot{border-color:color-mix(in srgb,var(--accent) 45%,transparent)}}.vpn-plan-best{border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.vpn-plan-best{border-color:color-mix(in srgb,var(--accent) 60%,transparent)}}.vpn-plan-best{background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.vpn-plan-best{background:color-mix(in srgb,var(--accent) 6%,var(--surface-raised))}}.vpn-plan-trial .vpn-plan-price{color:var(--text)}.vpn-plan-note{line-height:1.4}.vpn-plan-fine{color:var(--muted);font-size:11px;line-height:1.45}.doc-subtitle{color:var(--text);margin:24px 0 8px;font-size:17px;font-weight:600}@media(max-width:1080px){.vpn-plans--five{grid-template-columns:repeat(3,1fr)}}@media(max-width:720px){.vpn-plans--five{grid-template-columns:repeat(2,1fr)}}@media(max-width:460px){.vpn-plans--five{grid-template-columns:1fr}}.projects-page{max-width:1000px;margin:0 auto}.projects-grid{grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;margin-bottom:48px;display:grid}.project-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;padding:28px;transition:all .2s;display:flex}.project-card:hover{border-color:var(--accent);background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.project-card:hover{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 5%)}}.project-icon{color:var(--accent);margin-bottom:16px}.project-card h2{color:var(--text);margin:0 0 4px;font-size:20px;font-weight:600}.project-tagline{color:var(--accent-soft);margin:0 0 16px;font-size:13px}.project-description{color:var(--muted);flex:1;margin:0 0 20px;font-size:14px;line-height:1.7}.project-links{flex-wrap:wrap;gap:8px;display:flex}.project-links a{color:var(--accent);border:1px solid var(--line);border-radius:4px;align-items:center;gap:4px;padding:6px 12px;font-size:13px;text-decoration:none;transition:all .2s;display:inline-flex}.project-links a:hover{border-color:var(--accent);background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.project-links a:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}}.project-future{background:var(--surface);border:1px solid var(--line);border-radius:6px;align-items:flex-start;gap:14px;padding:24px;display:flex}.project-future svg{color:var(--accent);flex-shrink:0;margin-top:2px}.project-future p{color:var(--muted);margin:0;font-size:14px;line-height:1.7}.project-future a{color:var(--accent);text-decoration:none}.project-future a:hover{text-decoration:underline}@media(max-width:768px){.page-nav{flex-direction:column;align-items:flex-start;gap:16px}.page-nav-meta{margin:0}.clearance-badge small{display:none}.nav-links{flex-direction:column;gap:12px;width:100%}.page-content{padding:40px 16px}.page-title h1{font-size:32px}.pricing-grid,.projects-grid{grid-template-columns:1fr}.app-header{flex-direction:column;align-items:flex-start}.app-header-actions{justify-content:flex-start;width:100%}.vpn-plans{grid-template-columns:1fr}.footer-columns{grid-template-columns:1fr 1fr;gap:28px 20px}.doc-section h2{font-size:20px}.doc-section li{padding-left:20px;font-size:13px}}@property --tw-rotate-x{syntax:"*";inherits:false}@property --tw-rotate-y{syntax:"*";inherits:false}@property --tw-rotate-z{syntax:"*";inherits:false}@property --tw-skew-x{syntax:"*";inherits:false}@property --tw-skew-y{syntax:"*";inherits:false}@media(max-width:768px){:root{--m-gutter: 16px;--m-safe-top: env(safe-area-inset-top, 0px);--m-safe-bottom: env(safe-area-inset-bottom, 0px);--m-safe-left: env(safe-area-inset-left, 0px);--m-safe-right: env(safe-area-inset-right, 0px);--m-header-total: calc(132px + var(--m-safe-top))}html{-webkit-text-size-adjust:100%;text-size-adjust:100%;overflow-x:clip;scroll-padding-top:calc(var(--m-header-total) + 12px)}body,#root,.site-shell,.page-layout{min-width:0;max-width:100%;overflow-x:clip}.site-shell,.page-layout{min-height:100vh;min-height:100dvh}section[id],div[id]{scroll-margin-top:calc(var(--m-header-total) + 10px)}img,video,iframe,canvas,svg{max-width:100%}button,a,input{touch-action:manipulation}.topbar{height:auto;min-height:62px;flex-wrap:wrap;align-items:center;gap:6px 10px;padding-top:calc(8px + var(--m-safe-top));padding-bottom:8px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.brand-button{min-width:44px;min-height:44px;gap:8px}.brand-mark{width:36px;height:36px;flex:0 0 auto}.brand-name{font-size:13px}.brand-core{display:none}.main-nav,.scene-hud,.orbital-label{display:none!important}.entry-actions{margin-left:auto;gap:6px}.entry-link{width:44px;min-width:44px;min-height:44px;padding:0;justify-content:center;font-size:0}.entry-link svg{width:18px;height:18px;flex:0 0 auto}.clearance-cluster{order:3;flex:1 1 100%;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}.clearance-badge{display:inline-flex;flex-wrap:wrap;align-items:center;gap:3px 6px;max-width:100%;min-width:0;min-height:26px;padding:4px 8px;border-radius:3px;font:10px/1.35 Consolas,Courier New,monospace;letter-spacing:.04em;overflow-wrap:anywhere}.clearance-badge small{flex:1 1 100%;font-size:10px;line-height:1.35;letter-spacing:.02em}.clearance-dot{flex:0 0 auto}.hydra-glyphs{max-width:100%;font-size:10px;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hydra-glyphs-inline{margin-left:6px;flex:0 1 auto}.hydra-ribbon{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 10px;max-width:100%;padding:6px 10px;font:10px/1.45 Consolas,Courier New,monospace;letter-spacing:.04em;text-align:center;overflow-wrap:anywhere}.site-shell>.hydra-ribbon{position:fixed;top:calc(var(--m-header-total) + 2px);left:0;right:0;z-index:39}.page-header .hydra-ribbon{position:static}.hero-section{min-height:100vh;min-height:100dvh;overflow:clip}.scene-layer{top:0;right:0;bottom:0;left:0;pointer-events:none!important;contain:layout paint}.hero-vignette{background:linear-gradient(0deg,#05070af5,#05070abd 42%,#05070a24 82%)}.hydra-mode .hero-vignette{background:linear-gradient(0deg,#0a0204f5,#0a0204bd 44%,#14000029 84%)}.hero-terminal{display:none!important}.hero-copy{align-items:flex-end;width:100%;max-width:100%;min-height:100vh;min-height:100dvh;padding-top:calc(var(--m-header-total) + 18px);padding-bottom:calc(88px + var(--m-safe-bottom));padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.hero-eyebrow{font-size:11px;line-height:1.5;letter-spacing:.12em;overflow-wrap:anywhere}.hero-copy h1{font-size:clamp(30px,8.4vw,46px);overflow-wrap:anywhere}.hero-copy p{font-size:15px;line-height:1.65;overflow-wrap:anywhere}.hero-actions{gap:10px}.hero-actions>a{flex:1 1 auto;min-height:48px;white-space:normal;text-align:center}.button-primary,.button-secondary,.cta-button{min-height:48px;padding-left:16px;padding-right:16px;white-space:normal;text-align:center}.scroll-cue{left:max(var(--m-gutter),var(--m-safe-left));bottom:calc(20px + var(--m-safe-bottom));font-size:10px;letter-spacing:.1em}.hydra-notice{top:calc(var(--m-header-total) + 10px);left:max(12px,var(--m-safe-left));right:max(12px,var(--m-safe-right));width:auto;max-width:none;max-height:45dvh;overflow-y:auto;padding:18px 46px 18px 16px;transform:none}.site-shell:has(>.hydra-ribbon) .hydra-notice{top:calc(var(--m-header-total) + 46px)}.hydra-notice small,.telemetry-pop small{font-size:10px;overflow-wrap:anywhere}.hydra-notice strong{font-size:12px;line-height:1.55;overflow-wrap:anywhere}.hydra-notice-line{display:block;margin-top:8px;font-size:10px;line-height:1.5;overflow-wrap:anywhere}.icon-button{top:4px;right:4px;width:44px;height:44px}.telemetry-pop,.telemetry-pop-1{left:max(12px,var(--m-safe-left));right:max(12px,var(--m-safe-right));bottom:calc(72px + var(--m-safe-bottom));width:auto;max-width:none;max-height:32dvh;overflow-y:auto;padding:16px 46px 16px 14px}.telemetry-pop code{font-size:11px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}.whisper-button{left:max(12px,var(--m-safe-left));right:max(12px,var(--m-safe-right));bottom:calc(12px + var(--m-safe-bottom));width:auto;max-width:none;min-height:44px;padding:10px 12px;font-size:10px;line-height:1.45;text-align:left;white-space:normal;overflow-wrap:anywhere}.capabilities-section,.live-section,.utility-section,.pricing-section,.login-section{width:100%;padding-top:64px;padding-bottom:64px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.section-heading{margin-bottom:32px}.section-heading h2,.resilience-statement h2{font-size:clamp(26px,7vw,36px);overflow-wrap:anywhere}.section-heading p,.resilience-statement p{font-size:14px;line-height:1.7}.capability-grid,.live-grid,.resilience-grid,.utility-list,.pricing-layout,.login-layout,.contact-grid,.pricing-grid,.projects-grid,.platform-grid,.vpn-plans,.vpn-plans--five{grid-template-columns:1fr}.capability-item article,.capability-item:nth-child(2n) article{padding:28px 0}.capability-number{margin-bottom:18px;font-size:12px}.capability-item h3{font-size:22px;overflow-wrap:anywhere}.capability-item p{font-size:14px;line-height:1.7}.capability-item li{font-size:13px;line-height:1.55}.live-widget{min-height:0;padding:18px 16px}.live-widget>header{flex-wrap:wrap;gap:8px}.live-widget h3{font-size:14px}.live-widget header>span{font-size:10px}.live-widget header button{width:44px;height:44px;margin-left:auto}.location-result{padding-top:22px}.location-result strong{font-size:24px;overflow-wrap:anywhere}.location-result p{font-size:13px}.location-result small{margin-top:18px;font-size:11px}.weather-main{gap:14px;padding:18px 0 14px}.weather-main>strong{font-size:clamp(42px,12vw,52px)}.weather-main>span{font-size:13px}.weather-meta,.forecast-row span{font-size:11px}.forecast-row{margin-top:18px}.news-list>a,.news-list>div{grid-template-columns:68px minmax(0,1fr);gap:2px 10px;min-height:44px;align-items:center;padding:14px 0}.news-list time{font-size:10px}.news-list strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12px;line-height:1.45;white-space:normal}.news-list small{font-size:10px}.widget-locate{min-height:44px;padding:10px 14px;font-size:13px;white-space:normal}.widget-error,.widget-empty,.danger-status p{font-size:13px}.danger-status{padding-top:24px}.danger-status strong{font-size:18px}.resilience-section{padding-top:64px;padding-bottom:64px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.resilience-grid{margin-top:36px}.resilience-cell{min-height:0;padding:22px 18px}.resilience-cell strong{margin-top:20px;font-size:16px}.resilience-cell span{font-size:13px}.utility-list>div,.utility-list>div:nth-child(2n){padding:22px 0;border-right:0}.utility-list span,.utility-list strong{font-size:14px}.trial-card{min-height:0;padding:24px 18px}.trial-card>strong{font-size:38px}.trial-card a{min-height:44px;font-size:13px}.plan-row{padding:18px 0}.plan-row>span{font-size:17px}.plan-row>strong{font-size:21px}.text-link{min-height:44px;margin-top:24px}.login-options>a{min-height:56px;padding:18px 14px}.login-options>a small{max-width:none;font-size:12px}.login-options>p{padding:16px 14px;font-size:12px}.telegram-card{min-height:0;padding:22px 18px}.telegram-card h3{font-size:19px}.telegram-card>p{font-size:13px}.terminal-shell{max-width:100%;overflow:hidden}.terminal-title{min-height:44px;padding:0 12px;font-size:11px;letter-spacing:.06em}.terminal-title span{overflow-wrap:anywhere}.terminal-output{height:auto;min-height:120px;max-height:34dvh}.terminal-output code{font-size:11px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}.terminal-form{min-height:48px;padding:6px 12px;font-size:14px}.terminal-form input{min-height:44px;font-size:16px}.site-footer{grid-template-columns:1fr 1fr;gap:28px 16px;padding-top:48px;padding-bottom:calc(28px + var(--m-safe-bottom));padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.footer-brand,.footer-bottom{grid-column:1 / -1}.footer-brand span{font-size:12px}.site-footer>div>strong{font-size:12px}.site-footer a{display:inline-flex;align-items:center;min-height:44px;font-size:13px}.footer-bottom{flex-direction:column;align-items:flex-start;gap:8px;margin-top:16px;font-size:11px;line-height:1.55;letter-spacing:.04em}.page-header{padding-top:calc(10px + var(--m-safe-top));padding-bottom:10px}.page-nav{gap:10px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.logo-link{min-height:44px;font-size:15px;flex-wrap:wrap}.page-nav-meta{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:100%;min-width:0}.nav-meta-line{max-width:100%;font:10px/1.45 Consolas,Courier New,monospace;letter-spacing:.04em;overflow-wrap:anywhere}.nav-links{flex-direction:row;flex-wrap:wrap;justify-content:flex-start;gap:2px 14px;width:100%;padding-top:4px;border-top:1px solid var(--line)}.nav-links a{display:inline-flex;align-items:center;min-height:44px;font-size:13px}.page-content{padding:32px max(var(--m-gutter),var(--m-safe-left))}.page-title{margin-bottom:32px}.page-title h1{font-size:clamp(28px,8vw,36px);overflow-wrap:anywhere}.page-subtitle,.doc-intro,.intro-section{font-size:14px;line-height:1.7}.doc-intro,.intro-section,.notes-section,.how-to-pay{padding:18px 16px;margin-bottom:32px}.doc-section{margin-bottom:36px}.doc-section h2,.comparison-section h2,.how-to-pay h2{font-size:20px;overflow-wrap:anywhere}.doc-section h3,.doc-subtitle{font-size:16px}.doc-section p,.doc-section li,.how-to-pay li,.notes-section li,.features li,.howto-list p,.doc-hint,.app-description{font-size:14px;line-height:1.7}.doc-section code,.howto-list code{font-size:12px;overflow-wrap:anywhere}.contact-card,.pricing-card,.project-card,.platform-card,.vpn-plan-card,.project-future,.install-note{padding:20px 16px}.contact-link{display:inline-flex;align-items:center;min-height:44px;font-size:14px}.project-links a{min-height:44px;padding:8px 12px;font-size:14px}.app-header-actions .button-primary,.app-header-actions .button-secondary{flex:1 1 100%;min-height:48px;padding:10px 16px}.howto-list li{padding-left:40px}.howto-list li:before{width:30px;height:30px}table.comparison-table,table.terms-table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;font-size:13px}.comparison-table thead,.comparison-table tbody,.terms-table thead,.terms-table tbody{display:table;width:100%;min-width:520px}.comparison-table th,.comparison-table td,.terms-table th,.terms-table td{padding:12px 10px;font-size:13px;white-space:normal;overflow-wrap:anywhere}.page-footer{padding-top:40px;padding-bottom:calc(28px + var(--m-safe-bottom));padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.footer-columns{grid-template-columns:1fr 1fr;gap:24px 16px;margin-bottom:28px}.footer-columns>div,.footer-intelligence{min-width:0}.footer-columns a{display:inline-flex;align-items:center;min-height:44px;margin-bottom:0;font-size:13px;overflow-wrap:anywhere}.footer-columns p{font-size:12px;line-height:1.6;overflow-wrap:anywhere}.footer-bottom{justify-content:flex-start;flex-wrap:wrap;gap:6px 12px;font-size:11px;line-height:1.6}.footer-branch-tag,.hydra-footer-line{overflow-wrap:anywhere}[role=dialog]:not(.mobile-zola-sheet),[role=alertdialog],.modal,.modal-overlay,.dialog,.popup{max-width:calc(100% - 24px - var(--m-safe-left) - var(--m-safe-right));max-height:calc(100dvh - 32px - var(--m-safe-top) - var(--m-safe-bottom));overflow-y:auto;padding-bottom:calc(16px + var(--m-safe-bottom));overscroll-behavior:contain}[role=dialog] button,[role=alertdialog] button,.modal button,.dialog button{min-height:44px}:root[data-hydra=active] .clearance-badge,.hydra-mode .clearance-badge{border-color:#dc26268c;color:#fecaca}.terminal-shell-hydra .terminal-title{font-size:10px}.terminal-shell-hydra .terminal-output code{font-size:11px}}@media(max-width:480px){:root{--m-gutter: 14px;--m-header-total: calc(132px + var(--m-safe-top))}.hero-actions{flex-direction:column;align-items:stretch}.hero-actions>a{width:100%;flex:1 1 auto}.hero-copy{padding-top:calc(var(--m-header-total) + 14px);padding-bottom:calc(84px + var(--m-safe-bottom))}.hero-copy h1{font-size:clamp(28px,9vw,38px)}.section-heading h2,.resilience-statement h2{font-size:clamp(24px,7.4vw,30px)}.site-footer,.footer-columns{grid-template-columns:1fr;gap:24px}.clearance-badge{font-size:9px}.clearance-badge small{font-size:10px}.hydra-ribbon{font-size:9px;gap:2px 8px}.hydra-notice{padding:16px 44px 16px 14px}.scene-layer{top:0;right:0;bottom:0;left:0}}@media(max-width:360px){:root{--m-gutter: 12px}.brand-name{font-size:11px;letter-spacing:.12em}.entry-actions{gap:4px}.entry-link{width:44px;min-width:44px}.hero-copy h1{font-size:28px}.hero-eyebrow{font-size:10px}.weather-main>strong{font-size:40px}.forecast-row{gap:6px}.forecast-row b{font-size:10px}.news-list>a,.news-list>div{grid-template-columns:56px minmax(0,1fr);gap:2px 8px}.clearance-badge small{font-size:9px}.hydra-glyphs{letter-spacing:0;font-size:9px}.plan-row>span{font-size:15px}.plan-row>strong{font-size:18px}.footer-columns{grid-template-columns:1fr}}@media(max-width:900px)and (max-height:500px)and (orientation:landscape){.hero-section,.hero-copy{min-height:auto}.hero-copy{padding-top:calc(var(--m-header-total) + 12px);padding-bottom:44px}.scene-layer{opacity:.6}.hydra-notice{max-height:60dvh}}@media(hover:none)and (pointer:coarse){.entry-link:hover,.button-primary:hover,.button-secondary:hover,.cta-button:hover,.widget-locate:hover,.site-footer a:hover,.footer-columns a:hover,.nav-links a:hover{transform:none}a,button,input{-webkit-tap-highlight-color:transparent}}@media(prefers-reduced-motion:reduce){html,body,.site-shell,.hero-section,.hero-copy{scroll-behavior:auto!important}*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.scroll-cue span{animation:none!important;transform:scaleX(1)}.widget-skeleton i{animation:none!important;opacity:.7}}.mobile-zola-toggle,.mobile-zola-layer{display:none}@media(max-width:768px){.mobile-zola-toggle{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;width:100%;font-size:14px}.mobile-zola-layer{display:block;position:fixed;top:0;right:0;bottom:0;left:0;z-index:100}.mobile-zola-backdrop{position:absolute;top:0;right:0;bottom:0;left:0;background:#05070ab8}.mobile-zola-sheet{display:block;position:absolute;left:0;right:0;bottom:0;max-width:100%;max-height:72dvh;overflow-y:auto;padding:16px 16px calc(16px + var(--m-safe-bottom, env(safe-area-inset-bottom, 0px)));background:#070b12;border-top:1px solid rgba(0,229,255,.35);box-shadow:0 -18px 48px #000000bf;overscroll-behavior:contain}.mobile-zola-close{display:block;width:100%;min-height:44px;margin-top:12px;background:transparent;color:#9fb3c8;border:1px solid rgba(159,179,200,.35);border-radius:6px;font-size:14px}:root[data-hydra=active] .mobile-zola-sheet{border-top-color:#ff3c3c80}}
+`).map((P,O)=>C.jsxs("span",{children:[O>0&&C.jsx("br",{}),P]},O))})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"/downloads",children:"Загрузки"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Конфиденциальность"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Вход"}),C.jsx("a",{href:"/profile",children:"Личный кабинет"}),C.jsx("a",{href:"/login",children:"Панель управления"}),C.jsx("a",{href:R,target:"_blank",rel:"noreferrer noopener",children:"Telegram-бот"})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsx("span",{children:"© 2026 SecretHero · GPL-3.0"}),C.jsxs("span",{children:["v",n.version," · CITY INTELLIGENCE · OPEN SOURCE"]})]})]}),C.jsx("span",{className:"mekbuda","aria-hidden":"true",children:"mekbuda"}),o&&WL.createPortal(C.jsxs("div",{className:"mobile-zola-layer",role:"presentation",children:[C.jsx("div",{className:"mobile-zola-backdrop",onClick:()=>l(!1)}),C.jsxs("div",{className:"mobile-zola-sheet",role:"dialog","aria-modal":"true","aria-label":"Терминал Золы",children:[C.jsx(LS,{hydra:r,onHydra:w}),C.jsx("button",{type:"button",className:"mobile-zola-close",onClick:()=>l(!1),children:"Закрыть канал"})]})]}),document.body)]})}const fv="ᚼ ᚤ ᛞ ᚱ ᚨ";function by({children:n,version:e="6.1.9"}){const[t,i]=B.useState(!1),[r,s]=B.useState(0),[o,l]=B.useState(!1),h=B.useRef(null),d=B.useCallback(()=>{i(!0)},[]),p=B.useCallback(()=>{s(y=>y+1),h.current&&clearTimeout(h.current),h.current=setTimeout(()=>s(0),2e3)},[]);B.useEffect(()=>{r>=3&&(d(),s(0))},[r,d]);const m=B.useCallback(()=>{i(!1)},[]);B.useEffect(()=>{document.documentElement.dataset.hydra=t?"active":"inactive"},[t]),B.useEffect(()=>{const y=M=>{M.key==="`"&&M.ctrlKey&&(M.preventDefault(),l(T=>!T))};return window.addEventListener("keydown",y),()=>window.removeEventListener("keydown",y)},[]);const v=t?7:3;return C.jsxs("div",{className:`page-layout ${t?"hydra-mode":""}`,children:[C.jsxs("header",{className:"page-header",children:[C.jsxs("nav",{className:"page-nav",children:[C.jsxs(_r,{to:"/",className:"logo-link",onClick:p,"aria-label":"Радар — Щ.И.Т. / 5 кликов активируют Г.И.Д.Р.А.",children:[C.jsx(ec,{size:24,style:{cursor:"pointer",minWidth:44,minHeight:44},"aria-hidden":"true"}),C.jsx("span",{children:"РАДАР"}),t&&C.jsx("span",{className:"hydra-glyphs hydra-glyphs-inline","aria-hidden":"true",children:fv})]}),C.jsxs("div",{className:"page-nav-meta",children:[C.jsxs("span",{className:`clearance-badge ${t?"clearance-badge-hydra":""}`,children:[C.jsx(Y0,{size:12}),"SHIELD CLEARANCE LEVEL ",v,C.jsx("small",{children:t?"СОВЕТ Щ.И.Т. // ПЕРЕХВАТ":"АНАЛИТИК · ДОПУСК К СВОДКАМ"})]}),C.jsxs("span",{className:"nav-meta-line",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",t?"ПЕРЕХВАТ":"ОРБИТА ПОДТВЕРЖДЕНА"]})]}),C.jsxs("div",{className:"nav-links",children:[C.jsx(_r,{to:"/",children:"Лендинг"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Проекты"}),C.jsx(_r,{to:"/pricing",children:"Тарифы"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx("a",{href:"/privacy",children:"Политика"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx("a",{href:"/login",children:"Вход"})]})]}),t&&C.jsxs("div",{className:"hydra-ribbon hydra-ribbon-static",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{children:"КВАДЖЕТ-КАНАЛ: СКРЫТЫЙ ДОСТУП"})]})]}),C.jsx("main",{className:"page-content",children:n}),C.jsxs("footer",{className:"page-footer",children:[C.jsxs("div",{className:"footer-columns",children:[C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub репозиторий"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar/releases",target:"_blank",rel:"noreferrer noopener",children:"Релизы"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Политика конфиденциальности"}),C.jsx("a",{href:"/terms",children:"Пользовательское соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx(_r,{to:"/pricing",children:"Тарифы и цены"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Приложения"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPN",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPNforRouters",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN for Routers"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Бот и каналы"}),C.jsx("a",{href:"https://t.me/SecretHeroBot",target:"_blank",rel:"noreferrer noopener",children:"@SecretHeroBot"}),C.jsx("a",{href:"https://t.me/SecretHeroSupport",target:"_blank",rel:"noreferrer noopener",children:"Поддержка (@SecretHeroSupport)"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Технически"}),C.jsx("p",{children:"Python 3.11+ · aiohttp · aiogram"}),C.jsx("p",{children:"SQLite / PostgreSQL (asyncpg)"}),C.jsx("p",{children:"Docker · Caddy · systemd"}),C.jsx("p",{children:"ARM (RK3318) / x64"})]}),C.jsxs("div",{className:"footer-intelligence",children:[C.jsx("strong",{children:"Архив веток"}),C.jsxs("p",{children:["ВАРИАНТ РАДАРА #",e," · MULTIVERSE BRANCH"]}),C.jsx("p",{children:"TVA / АРХИВ ВЕТОК · КВАДЖЕТ-КАНАЛ"}),C.jsx("p",{children:"ПРОЕКТ: ИНСАЙТ · ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА"}),t&&C.jsxs("p",{className:"hydra-footer-line",children:[fv," · H.Y.D.R.A. // АССИМИЛЯЦИЯ · КОД_17"]})]})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsxs("span",{children:["Радар v",e," · ",C.jsx("a",{href:"https://github.com/Chistovik92/radar/blob/main/LICENSE",target:"_blank",rel:"noreferrer noopener",children:"GPL-3.0"})," · Автор: ",C.jsx("a",{href:"https://github.com/Chistovik92",target:"_blank",rel:"noreferrer noopener",children:"SecretHero"})," · mekbuda"]}),C.jsxs("span",{className:"footer-branch-tag",children:["Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #",e]})]})]}),t&&C.jsxs("button",{className:"whisper-button",onClick:m,"aria-label":"Вернуть контроль Щ.И.Т.",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:fv}),"// WHISPER: ELEVATOR_PROTOCOL · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ / КОД_17"]}),o&&C.jsx(LS,{hydra:t,onHydra:d})]})}const HA={icon:"🛡",name:"Оповещения об угрозах · Уровень допуска 1 / Щ.И.Т. Агент",price:"0 ₽",period:"бесплатно навсегда",features:["БПЛА / ракетная опасность / воздушная тревога / отбой","МЧС: ЧС, штормовые предупреждения, эвакуация","ЖКХ: вода, свет, газ, отопление — адресно","Базовая погода (текст): текущая, 8 ч, 3 дня","Проверка ссылок — 200/сутки","ИИ-ассистент — базовый лимит","Без рекламы, без трекинга"],button:"Запустить бота"},GA={icon:"📰",name:"Новостные подборки · Уровень допуска 3 / Щ.И.Т. Аналитик",price:"",period:"",features:["18 тематик в одной подписке","ИИ-сводки и доставка по расписанию","Погода картинкой","Скачивание видео без дневного лимита подписчика"],button:"Оформить в боте за Stars"},WA={icon:"🔐",name:"Аренда приватного сервера · Уровень допуска 7 / Щ.И.Т. Директор",price:"Тарифы VPN",period:"срок и цена до оплаты",features:["Аренда приватного сервера","Срок, трафик и число устройств зависят от тарифа","Управление заказом в боте"],button:"Тарифы VPN и загрузка"};function W8(){const n=mM(),e=mm("pricing",{updated:"Обновлено: ноябрь 2026 · Мультивселенная веток 6.1.x",title:"Тарифы и цены · Уровни допуска",subtitle:"Оповещения бесплатно навсегда. Кодовые названия тарифов: «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — цены и планы не меняются",intro:"Радар — честные цены, без скрытых платежей и без «Проекта Инсайт». Все оповещения об угрозах — бесплатно навсегда; уровни допуска в названиях тарифов — только шпионская пасхалка Щ.И.Т.",payment_intro:"Подписка на подборки оплачивается через Telegram Stars. Способы оплаты аренды приватного сервера и итоговая сумма показываются в боте до подтверждения заказа.",free_card:[HA],digest_card:[GA],vpn_card:[WA],notes_title:"Важные замечания · Досье агента:",notes:["Цены подписки указаны в Telegram Stars (⭐); стоимость аренды сервера показывается в выбранном тарифе. Кодовые названия «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — пасхалка, на цены не влияют.","Приватный сервер предоставляется для законного использования по назначению; «Проект Инсайт» в Радаре не строится.","Подписка на подборки оплачивается Stars; доступные способы оплаты аренды зависят от настроек бота. Досье агента хранится только у вас.","Возврат средств: заявка в Кваджет-канал поддержки в течение 14 дней, если сервис не предоставлен.","Сам-хостинг (установка на свой сервер) — полностью бесплатно, код открыт (GPL-3.0); Хеликерьер в облаке остаётся опцией."],comparison_title:"Сравнение: бесплатно vs подписка",comparison_headers:["Функция","Бесплатно","Подписка (Stars)"],comparison:[{cells:["Тревоги БПЛА / МЧС / ЖКХ","✅ Полностью","✅ Полностью"]},{cells:["Погода (текст)","✅ Текущая, 8ч, 3 дня","✅ + картинка, вектор ветра, луна"]},{cells:["Новостные подборки","❌","✅ 18 тем, ИИ-сводки, расписание"]},{cells:["Проверка ссылок","200/сутки","Без лимита"]},{cells:["ИИ-ассистент","Базовый лимит","Расширенный лимит"]},{cells:["Аренда приватного сервера","❌","Отдельно (₽)"]}],pay_title:"Как оплатить · Кваджет-канал",pay_steps:["Откройте бота: @SecretHeroBot","Меню → «Подписки» или «Сервер»","Выберите тариф и один из доступных способов оплаты","Доступ активируется автоматически"],support_question:"Вопросы по оплате? Откройте досье агента или напишите в Кваджет-канал поддержки.",support_link:"Напишите в поддержку"}),t=`https://t.me/${n.botUsername||"SecretHeroBot"}`,i=(s,o,l)=>C.jsxs("div",{className:`pricing-card ${o==="free"?"free":""}`,children:[C.jsx("div",{className:"card-icon",children:s.icon}),C.jsx("h3",{children:s.name}),C.jsxs("div",{className:"price",children:[C.jsx("span",{className:"amount",children:s.price}),C.jsx("span",{className:"period",children:s.period})]}),C.jsx("ul",{className:"features",children:s.features.map(h=>C.jsxs("li",{children:[C.jsx(sR,{size:16})," ",h]},h))}),l?C.jsx(_r,{to:l,className:"cta-button",children:s.button}):C.jsx("a",{href:t,target:"_blank",rel:"noreferrer noopener",className:"cta-button",children:s.button})]},o),r=e.digest_card[0]||GA;return C.jsx(by,{children:C.jsxs("div",{className:"pricing-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:e.updated}),C.jsx("h1",{children:e.title}),C.jsx("p",{className:"page-subtitle",children:e.subtitle})]}),C.jsxs("section",{className:"intro-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.intro})}),C.jsx("p",{children:e.payment_intro})]}),C.jsxs("section",{className:"pricing-grid",children:[i(e.free_card[0]||HA,"free"),n.plans.map(([s,o])=>i({...r,price:`${o} ⭐`,period:`${s} дней`},`digest-${s}`)),i(e.vpn_card[0]||WA,"vpn","/downloads")]}),C.jsxs("section",{className:"notes-section",children:[C.jsx("p",{children:C.jsx("strong",{children:e.notes_title})}),C.jsx("ul",{children:e.notes.map(s=>C.jsx("li",{children:s},s))})]}),C.jsxs("section",{className:"comparison-section",children:[C.jsx("h2",{children:e.comparison_title}),C.jsxs("table",{className:"comparison-table",children:[C.jsx("thead",{children:C.jsx("tr",{children:e.comparison_headers.map(s=>C.jsx("th",{children:s},s))})}),C.jsx("tbody",{children:e.comparison.map((s,o)=>C.jsx("tr",{children:s.cells.map((l,h)=>C.jsx("td",{children:l},h))},o))})]})]}),C.jsxs("section",{className:"how-to-pay",children:[C.jsx("h2",{children:e.pay_title}),C.jsx("ol",{children:e.pay_steps.map(s=>C.jsx("li",{children:s},s))}),C.jsxs("p",{children:[e.support_question," ",C.jsx(_r,{to:"/support",children:e.support_link})]})]})]})})}function j8(){const n=mm("support",{updated:"Обновлено: ноябрь 2026",title:"Поддержка",subtitle:"Кваджет-канал поддержки, тикеты, SLA и ответы на частые вопросы",intro:"Радар — бот мониторинга городских угроз и аварий ЖКХ, Щ.И.Т.-подобная аналитическая служба городской безопасности. Мы отвечаем на вопросы по установке, настройке, оплате, багам и предложениям. Архив Г.И.Д.Р.А. и прочие отсылки — безобидные пасхалки, данные никуда не отправляются.",channels_title:"Кваджет-каналы поддержки",channels:[{icon:"🎫",title:"Тикет-бот · Кваджет-канал (рекомендуется)",description:"Создайте тикет — получите номер, статус и ответ в личку. История сохраняется в досье агента.",button:"Открыть @SecretHeroSupportBot",href:"https://t.me/SecretHeroSupportBot"},{icon:"👤",title:"Прямой контакт автора · Дежурный офицер Щ.И.Т.",description:"Для срочных вопросов, безопасности, партнёрства. Отвечаю в рабочее время.",button:"Написать @SecretHeroSupport",href:"https://t.me/SecretHeroSupport"},{icon:"📧",title:"Email · Архив Г.И.Д.Р.А. обращений",description:"Для официальных обращений, договоров, претензий, GDPR-запросов.",button:"admin@hydravpsvpn.ru",href:"mailto:admin@hydravpsvpn.ru"}],sla_title:"SLA — время ответа Кваджет-канала",sla:["Рабочее время: пн–пт 09:00–20:00 (МСК).","Первичный ответ: до 4 часов в рабочее время, до 24 часов — в нерабочее.","Решение типовых вопросов: 1–2 рабочих дня.","Сложные баги / установка: до 5 рабочих дней."],speed_up_title:"Что ускорит помощь",speed_up:["Версия бота/панели (/version в боте или футер панели).","Способ установки: Docker (install.sh) / Docker Compose / ручная.","ОС и архитектура сервера (ARM / x64).","Логи: docker logs radar_container --tail 100 или journalctl -u radar -n 100.","Скриншот ошибки или полный текст traceback.","Что уже пробовали исправить."],faq_title:"Частые вопросы (FAQ) · Досье агента",faq:[{question:"Бот не присылает оповещения",answer:"Проверьте: локации добавлены верно (город/улица/дом)? Включены ли нужные категории в настройках? Не включены ли «тихие часы»? Бот не заблокирован? Источники в городе настроены админом (команда /sources в панели)? Сверьтесь с досье агента в /profile."},{question:"Погода не работает / «нет координат»",answer:"Удалите локацию и добавьте заново — координаты определяются при добавлении. Если город не находится — напишите в поддержку, добавим в геокодер."},{question:"Как купить подписку / арендовать сервер",answer:"В боте: Меню → Подписки / Сервер → выбрать тариф → оплатить Stars или через платёжную систему. Доступ придёт автоматически. Уровень допуска в названии тарифа — только кодовое имя, цены и планы не меняются."},{question:"Хочу установить у себя (self-hosted)",answer:"Требования: Docker, Docker Compose, порт 80/443, домен (для HTTPS и TG Login Widget). По вопросам установки и настройки обращайтесь к @SecretHeroSupportBot или admin@hydravpsvpn.ru. Хеликерьер-сборки собираются из открытого репозитория GPL-3.0."},{question:"Что такое Г.И.Д.Р.А. (H.Y.D.R.A.) в интерфейсе Радара?",answer:"Это пасхалка и шпионский флёр, а не реальная организация и не функция слежки. В «Архиве Г.И.Д.Р.А.» и терминале Золы выводятся вымышленные строки в духе шпионских фильмов; Радар остаётся легальным сервисом мониторинга, данные не передаются третьим лицам."},{question:"Почему логотип реагирует на 5 кликов?",answer:"Пять кликов по логотипу (в панели — три быстрых клика) включают секретный красный режим и «Архив Г.И.Д.Р.А.» — это пасхалка про скрытую фракцию внутри систем. Никаких запросов к серверу, активаций или передач данных при этом не происходит; вернуть обычный режим можно повторным нажатием."},{question:"Что такое код 17 и «Зимний Солдат»?",answer:"«Код 17» и «Протокол Зимний Солдат» — отсылки к киновселенной и кодовым словам из терминала Золы, встроенным как пасхалка. Они не активируют никаких скрытых функций и не затрагивают ваши данные: просто текстовые строки в интерфейсе, доступные через Ctrl+`."},{question:"Как устроена Мультивселенная версий Радара?",answer:"Мультивселенная — это игривое название веток и релизов 6.1.x: каждая версия Радара ведёт себя как альтернативная реальность со своими узлами и пасхалками. Никаких параллельных копий ваших данных не создаётся, всё хранится в одной базе, которую вы контролируете."}],contact_title:"Как отправить обращение в Кваджет-канал",contact_text:"Откройте тикет-бота @SecretHeroSupportBot (Кваджет-канал поддержки) и опишите вопрос там — он создаст обращение и покажет его номер. Если бот недоступен, напишите @SecretHeroSupport."});return C.jsx(by,{children:C.jsxs("div",{className:"doc-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.updated}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("section",{className:"doc-intro",children:C.jsx("p",{children:n.intro})}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.channels_title}),C.jsx("div",{className:"contact-grid",children:n.channels.map(e=>C.jsxs("article",{className:"contact-card",children:[C.jsx("div",{className:"contact-icon",children:e.icon}),C.jsx("h3",{className:"contact-title",children:e.title}),C.jsx("p",{className:"contact-desc",children:e.description}),C.jsx("a",{href:e.href,target:"_blank",rel:"noreferrer noopener",className:"contact-link",children:e.button})]},e.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.sla_title}),C.jsx("ul",{children:n.sla.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.speed_up_title}),C.jsx("ol",{children:n.speed_up.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.faq_title}),n.faq.map(e=>C.jsxs("div",{children:[C.jsx("h3",{children:e.question}),C.jsx("p",{children:e.answer})]},e.question))]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.contact_title}),C.jsx("p",{children:n.contact_text})]})]})})}const fu={repo:"https://github.com/Chistovik92/HydraVPN",releases:"https://github.com/Chistovik92/HydraVPN/releases",site:"https://gidravpn.ru",telegram:"https://t.me/+WWJFBZVhxBs4ZmNi",appId:"ru.gidravpn.hydra"},k_={repo:"https://github.com/Chistovik92/HydraVPNforRouters",releases:"https://github.com/Chistovik92/HydraVPNforRouters/releases"},X8=[hS,Gv,v1,Gv,hS],Y8=[wv,wv,wv],q8={title:"Хеликерьер-сборки приложений",subtitle:"HydraVPN — один VPN для телефона, компьютера и роутера. Хеликерьер-сборки под вашу платформу: скачайте приложение из официального релиза.",client_name:"HydraVPN",client_tagline:"Мультипротокольный VPN-клиент для всех платформ · Хеликерьер-сборка",client_version:"0.8.3",client_description:"Один проект, один аккаунт (бот «Радар» / HydraVPN), одно управление — телефон, компьютер и домашний роутер. Хеликерьер-сборки поддерживают sing-box, Xray, AmneziaWG, умную маршрутизацию, раздельное туннелирование и управление роутером.",client_platforms:[{title:"Android 8+",files:"APK (arm64, armv7, x86, x86_64)",note:"Телефоны, планшеты, Android TV / Google TV"},{title:"Windows 10/11 x64",files:".msi / .exe / portable .zip",note:"Windows 7 SP1 и 32-бит — Hydra Classic"},{title:"Linux x64 / arm64",files:".deb, .rpm, .AppImage, .tar.gz",note:"Raspberry Pi OS 32-бит — Hydra Classic (Java 11+)"},{title:"macOS 12+",files:".dmg (Apple Silicon / Intel)",note:""},{title:"iOS 17+",files:".ipa (без подписи)",note:"Ставится через переподпись (AltStore, Sideloadly)"}],download_button:"Скачать",source_button:"Исходный код",update_title:"Обновления приложение скачивает само.",update_text:"Кнопка «Обновить» загружает файл под вашу систему (SHA-256 из релиза проверяется) и запускает установку. Ставьте файлы только из официального релиза на GitHub — SHA-256 указан в каждом релизе.",router_name:"HydraVPN for Routers",router_tagline:"Хеликерьер-сборки для обхода DPI на роутерах",router_version:"1.3.3",router_description:"Хеликерьер-сборки: комплексное, не зависящее от платформы решение на базе sing-box, zapret и ByeDPI для роутеров. Единое решение для OpenWRT, KeeneticOS и MikroTik RouterOS с полной функциональной совместимостью.",router_platforms:[{title:"OpenWRT 21.02+",files:"IPK (APK — через install.sh)",note:"Init: procd"},{title:"KeeneticOS 3.7+",files:"IPK (Entware)",note:"Init: ndm/Entware"},{title:"RouterOS 7+",files:"TAR (контейнер)",note:"Init: systemd/container"}],vpn_title:"Тарифы VPN",vpn_intro:"Доступ к VPN выдаётся через бота «Радар»: раздел 🔐 VPN — там же можно оформить и продлить подписку. С 12.08.2026 действует обновлённая тарифная сетка и праздничная акция.",vpn_plans:[{name:"Неделя",price:"0 ₽",period:"пробный ключ — бесплатно",note:""},{name:"Месяц",price:"550 ₽",period:"🔥 Спеццена по акции",note:""},{name:"Три месяца",price:"1 250 ₽",period:"срок: 90 дней",note:""},{name:"Полгода",price:"2 300 ₽",period:"срок: 180 дней",note:""},{name:"Год",price:"4 200 ₽",period:"🔥 Выгодное предложение на длительный период",note:""}],vpn_note:"В «Радаре» встроена продажа VPN: оплата через Crypto Pay или с подтверждением администратора, тарифы настраиваются в разделе «Ключи».",locations_title:"Локации и условия подключения",locations:"Доступные локации: Финляндия 🇫🇮, Россия 🇷🇺, Казахстан 🇰🇿, США 🇺🇸, Франция 🇫🇷, Польша 🇵🇱, Латвия 🇱🇻, Швеция 🇸🇪, Нидерланды 🇳🇱, Германия 🇩🇪, Эстония 🇪🇪, Румыния 🇷🇴.",connection_terms:[{title:"Два ключа на пользователя",text:"К каждому ключу можно подключить от 5 до 10 устройств (минимум 5, максимум 10)."},{title:"Программа лояльности",text:"🔥 АКЦИЯ — за каждого приведённого друга вы получаете 1 полный месяц в подарок (или дополнительные дни/недели по программе лояльности)."}],services_title:"Дополнительные услуги",routers_title:"Роутеры",routers_intro:"Для работы с сервером и раздачи доступа по всей домашней сети.",services:[{name:"Роутер",price:"от 3 500 ₽",period:"гарантия 1 год",note:""},{name:"Прошивка и настройка",price:"1 500 ₽",period:"подарочный доступ на 3 месяца",note:""},{name:"Доставка",price:"от 200 ₽",period:"по РФ и СНГ",note:""},{name:"Удалённый доступ",price:"1 000 ₽",period:"при технической возможности",note:"при подключении белого статического IP у провайдера или дополнительной опции (от 150 ₽ / месяц)"}],support_title:"Техническая поддержка · Кваджет-канал",support_terms:[{title:"В течение полугода",text:"Техническая поддержка включена на первые шесть месяцев; обращения идут через Кваджет-канал."},{title:"Дальше — по обращению или подпиской",text:"Разовое обращение — от 1 000 ₽, подписка на тех-помощь — 150 ₽ / месяц."}],individual_title:"Индивидуальные тарифы",individual_text:"Выбор локаций и от 10 до 25 ключей под ваши задачи. Условия подбираются индивидуально — напишите в поддержку или в бота «Радар».",install_title:"Как установить и настроить Хеликерьер-сборки",install_steps:[{title:"Скачайте Хеликерьер-сборку под свою платформу",text:"Каждый релиз публикуется сразу со всеми платформами. Выберите версию из таблицы выше и проверьте SHA-256."},{title:"Установите и войдите в аккаунт · Досье агента",text:"В боте «Радар» откройте раздел 🔐 VPN → «Подключить приложение» и введите одноразовый код — HydraVPN подхватит ваши подписки. Один аккаунт на телефон, компьютер и роутер."},{title:"Для роутера — разверните пакет",text:"OpenWRT — через install.sh; KeeneticOS — пакет Entware; MikroTik — контейнер TAR. Подробности — в README репозитория."}],resources_title:"Ресурсы · Архив Г.И.Д.Р.А. и Кваджет-канал"};function $8(){const n=mm("downloads",q8),e=i=>{const r=i==="client",s=r?n.client_name:n.router_name,o=r?n.client_version:n.router_version,l=r?n.client_platforms:n.router_platforms,h=r?fu:k_,d=r?X8:Y8;return C.jsxs("section",{className:"app-section",children:[C.jsxs("div",{className:"app-header",children:[C.jsxs("div",{children:[C.jsx("h2",{children:s}),C.jsx("p",{children:r?n.client_tagline:n.router_tagline})]}),C.jsxs("div",{className:"app-header-actions",children:[C.jsxs("a",{className:"button-primary",href:h.releases,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(aR,{size:18})," ",n.download_button," ",o]}),C.jsxs("a",{className:"button-secondary",href:h.repo,target:"_blank",rel:"noreferrer noopener",children:[n.source_button," ",C.jsx(yu,{size:15})]})]})]}),C.jsx("p",{className:"app-description",children:r?n.client_description:n.router_description}),C.jsx("div",{className:"platform-grid",children:l.map((p,m)=>{const v=d[m]||Gv;return C.jsxs("article",{className:"platform-card",children:[C.jsx(v,{size:22}),C.jsx("h3",{children:p.title}),C.jsx("span",{className:"platform-files",children:p.files}),p.note&&C.jsx("span",{className:"platform-note",children:p.note})]},p.title)})}),r&&C.jsxs("div",{className:"install-note",children:[C.jsx(Y0,{size:20}),C.jsxs("div",{children:[C.jsx("strong",{children:n.update_title}),C.jsx("p",{children:n.update_text})]})]})]})},t=["vpn-plan-trial","vpn-plan-hot","","","vpn-plan-best"];return C.jsx(by,{children:C.jsxs("div",{className:"downloads-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsxs("p",{className:"update-date",children:[n.client_name," ",n.client_version," · ",n.router_name," ",n.router_version]}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),e("client"),e("router"),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.vpn_title}),C.jsx("p",{children:n.vpn_intro}),C.jsx("div",{className:"vpn-plans vpn-plans--five",children:n.vpn_plans.map((i,r)=>C.jsxs("article",{className:`vpn-plan-card ${t[r]||""}`,children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsxs("p",{className:"doc-hint",children:[n.vpn_note," ",C.jsx("a",{href:"/pricing",children:n.vpn_title}),"."]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.locations_title}),C.jsx("p",{className:"doc-hint",children:n.locations}),C.jsx("ul",{className:"howto-list",children:n.connection_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.services_title}),C.jsx("h3",{className:"doc-subtitle",children:n.routers_title}),C.jsx("p",{className:"doc-hint",children:n.routers_intro}),C.jsx("div",{className:"vpn-plans",children:n.services.map(i=>C.jsxs("article",{className:"vpn-plan-card",children:[C.jsx("h3",{children:i.name}),C.jsx("div",{className:"vpn-plan-price",children:i.price}),C.jsx("span",{className:"vpn-plan-period",children:i.period}),i.note&&C.jsx("span",{className:"vpn-plan-fine",children:i.note})]},i.name))}),C.jsx("h3",{className:"doc-subtitle",children:n.support_title}),C.jsx("ul",{className:"howto-list",children:n.support_terms.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.individual_title}),C.jsx("p",{className:"doc-hint",children:n.individual_text})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.install_title}),C.jsx("ol",{className:"howto-list",children:n.install_steps.map(i=>C.jsxs("li",{children:[C.jsx("strong",{children:i.title}),C.jsx("p",{children:i.text})]},i.title))}),C.jsxs("p",{className:"doc-hint",children:[C.jsx("a",{href:fu.telegram,target:"_blank",rel:"noreferrer noopener",children:"Telegram-чат Hydra"})," · ",C.jsx("a",{href:fu.site,target:"_blank",rel:"noreferrer noopener",children:fu.site.replace("https://","")})]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.resources_title}),C.jsxs("ul",{children:[C.jsxs("li",{children:[C.jsxs("strong",{children:[n.client_name,":"]})," ",C.jsx("a",{href:fu.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:fu.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})," · ",C.jsx("code",{children:fu.appId})]}),C.jsxs("li",{children:[C.jsxs("strong",{children:[n.router_name,":"]})," ",C.jsx("a",{href:k_.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsx("a",{href:k_.releases,target:"_blank",rel:"noreferrer noopener",children:n.download_button})]})]})]})]})})}const jA=[{icon:ec,name:"Радар",tagline:"Мониторинг городских угроз и аварий ЖКХ · Агентство ≈ Радар",description:"Telegram-бот и веб-панель, которые следят за каналами МЧС, администраций, ЖКХ и RSS-лентами, сопоставляют события с вашими адресами и присылают только то, что касается вас. Щ.И.Т. / Отдел городской разведки: Хеликерьер в облаке, досье агента и Мультивселенная веток 6.1.x. Открытый исходный код, GPL-3.0.",links:[{label:"Сайт проекта",href:"/"},{label:"GitHub",href:"https://github.com/Chistovik92/radar"},{label:"Бот @SecretHeroBot",href:"https://t.me/SecretHeroBot"}]},{icon:hS,name:"HydraVPN",tagline:"Мультипротокольный VPN-клиент · Хеликерьер-сборка",description:"Один VPN для Android, Windows, Linux, macOS и iOS. Один аккаунт с ботом «Радар», умная маршрутизация, раздельное туннелирование и управление роутером. Скачайте Хеликерьер-сборки в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPN"},{label:"Сайт",href:"https://gidravpn.ru"}]},{icon:wv,name:"HydraVPN for Routers",tagline:"VPN и обход DPI для роутеров",description:"Комплексное решение на базе sing-box, zapret и ByeDPI для OpenWRT, KeeneticOS и MikroTik RouterOS. Единый интерфейс и JSON API на всех платформах. Скачайте в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPNforRouters"}]},{icon:oR,name:"opendisk",tagline:"Облачные хранилища как локальные диски",description:"Бесплатный клиент для облачных хранилищ на базе rclone: подключение облаков как дисков в Windows и Linux, просмотр файлов на Android. Яндекс.Диск, Облако Mail.ru, Google Drive, Dropbox, S3 и другие сервисы. Kotlin / Compose Multiplatform, MIT.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/opendisk"},{label:"Сайт",href:"https://chistovik92.github.io/opendisk/"}]},{icon:rR,name:"NeuroCode Android",tagline:"Клиент для LLM на устройстве",description:"Открытый клиент для языковых моделей: запуск как на самом устройстве, так и для удалённого выполнения через консоль. Kotlin.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/NeuroCode-Android"}]},{icon:XO,name:"LocalDoc AI",tagline:"Локальная читалка с нейросетями",description:"Кроссплатформенная читалка книг и веб-страниц (Android + iOS) с озвучкой и полностью локальными нейросетями — без облака и телеметрии. Поддержка EPUB, FB2, PDF, DOCX и десятков форматов, локальный RAG, OCR и синтез речи на устройстве. Kotlin Multiplatform + Compose Multiplatform.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/LocalDoc-AI---KMP"}]},{icon:YO,name:"med-roster",tagline:"Графики смен и табели для поликлиники",description:"Автоматизация составления графиков смен и расчёта табелей учёта рабочего времени (Т-13) для персонала детской и взрослой поликлиники. Импорт реальных графиков из Excel, поиск ошибок, правка в браузере и выгрузка готовых официальных форм. Сборка установщиков — GitHub Actions.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/med-roster"}]},{icon:rk,name:"MeshkitKeen",tagline:"Управление mesh-сетью Keenetic",description:"Форк KeenKit, добавляющий неинтерактивный режим и управление mesh-узлами (ретрансляторами/экстендерами) с головного роутера-контроллера. Статус всех устройств, перезагрузка, Wi-Fi по диапазонам и OTA-обновление прошивки — с одного экрана.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/MeshkitKeen"}]},{icon:v1,name:"torrserver-docker-manager",tagline:"Менеджер TorrServer в Docker",description:"Docker-менеджер для TorrServer с двумя режимами установки — простой запуск и развёртывание торрент-сервера в контейнере с автообновлением.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/torrserver-docker-manager"}]},{icon:Gv,name:"Harness",tagline:"Десктоп-приложение для DeepSeek Harness",description:"Настольное приложение в стиле Claude Code / ChatGPT / Gemini на базе DeepSeek Harness. Объединяет несколько LLM-провайдеров (DeepSeek, OpenAI, Claude, Gemini, Groq и др.) с локальной историей чатов, шифрованием ключей API и запуском локальных моделей Hugging Face. Electron + React.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/Harness"}]},{icon:JO,name:"ZHeroDiZk",tagline:"Удалённый доступ в классе RustDesk",description:"Открытая система удалённого доступа в классе RustDesk и AnyDesk: собственный сервер, кроссплатформенные клиенты, управляемые права доступа и аудит. Rust.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/ZHeroDiZk"}]},{icon:$O,name:"servAI",tagline:"AI-сервер одной командой",description:"Установщик «AI-сервера» для Ubuntu 24.04+ и Debian 12+: одним скриптом ставит официальные консольные ИИ-клиенты (Claude Code, Codex CLI, Gemini CLI, Aider), рабочего пользователя, tmux-раскладку из четырёх агентов и опционально веб-IDE.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/servAI"}]},{icon:QO,name:"zeropentime",tagline:"Децентрализованная альтернатива ZeroTier",description:"Открытая децентрализованная замена ZeroTier на базе AmneziaWG 3: защищённые виртуальные сети, NAT traversal, ретрансляция, fallback VLESS+REALITY, exit-узлы и веб-управление. Go.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/zeropentime"}]},{icon:tk,name:"winOpenCodeMod",tagline:"Провайдеры в настройках OpenCode Desktop",description:"GUI-плагин для OpenCode Desktop, возвращающий форму «Custom provider» (как в v1.19.x) в раздел Settings → Providers. Добавление, правка и удаление собственных OpenAI-совместимых провайдеров без ручной правки opencode.json. TypeScript + Solid.js.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/winOpenCodeMod"}]},{icon:jO,name:"DataOpenCode",tagline:"Перенос настроек OpenCode между компьютерами",description:"Безопасный аддитивный перенос провайдеров, моделей, API-ключей и диалогов OpenCode между Windows-компьютерами: экспорт в zip-архив и развёртывание на другой машине без перезаписи локальных настроек. Поддержка V1 ↔ V2, защита ZIP и резервные копии.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/DataOpenCode"}]}];function K8(){const n=mm("projects",{eyebrow:"Семейство проектов SecretHero · Мультивселенная веток 6.1.x",title:"Наши проекты · Досье агентства",subtitle:"Открытые инструменты, объединённые одним аккаунтом и одной философией — Хеликерьер-сборки под контролем пользователя, без слежки Г.И.Д.Р.А.",projects:jA.map(({icon:e,...t})=>t),future_text:"Больше проектов — в GitHub-профиле SecretHero · Архив Г.И.Д.Р.А. мультивселенной веток 6.1.x. Следите за обновлениями в боте «Радар» и Кваджет-канале поддержки."});return C.jsx(by,{children:C.jsxs("div",{className:"projects-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.eyebrow}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("div",{className:"projects-grid",children:n.projects.map((e,t)=>{var r;const i=((r=jA[t])==null?void 0:r.icon)||ec;return C.jsxs("article",{className:"project-card",children:[C.jsx("div",{className:"project-icon",children:C.jsx(i,{size:26})}),C.jsx("h2",{children:e.name}),C.jsx("p",{className:"project-tagline",children:e.tagline}),C.jsx("p",{className:"project-description",children:e.description}),C.jsx("div",{className:"project-links",children:e.links.map(s=>C.jsxs("a",{href:s.href,target:s.href.startsWith("http")?"_blank":void 0,rel:"noreferrer noopener",children:[s.label," ",s.href.startsWith("http")&&C.jsx(yu,{size:14})]},s.label))})]},e.name)})}),C.jsx("section",{className:"doc-section",children:C.jsxs("div",{className:"project-future",children:[C.jsx(KO,{size:22}),C.jsx("p",{children:n.future_text})]})})]})})}uI.createRoot(document.getElementById("root")).render(C.jsx(Cv.StrictMode,{children:C.jsx(NL,{children:C.jsxs(uL,{children:[C.jsx(mf,{path:"/",element:C.jsx(G8,{})}),C.jsx(mf,{path:"/pricing",element:C.jsx(W8,{})}),C.jsx(mf,{path:"/support",element:C.jsx(j8,{})}),C.jsx(mf,{path:"/downloads",element:C.jsx($8,{})}),C.jsx(mf,{path:"/projects",element:C.jsx(K8,{})})]})})}));
 RADAR_FILE_62
+printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/static/landing/landing.css"
+cat > "radar/web/static/landing/landing.css" <<'RADAR_FILE_63'
+/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */@layer properties{@supports (((-webkit-hyphens:none)) and (not (margin-trim:block))) or ((-moz-orient:inline) and (not (color:rgb(from red r g b)))){*,:before,:after,::backdrop{--tw-rotate-x:initial;--tw-rotate-y:initial;--tw-rotate-z:initial;--tw-skew-x:initial;--tw-skew-y:initial}}}@layer theme{:root,:host{--font-sans:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";--font-mono:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;--ease-out:cubic-bezier(0, 0, .2, 1);--default-transition-duration:.15s;--default-transition-timing-function:cubic-bezier(.4, 0, .2, 1);--default-font-family:var(--font-sans);--default-mono-font-family:var(--font-mono)}}@layer base{*,:after,:before,::backdrop{box-sizing:border-box;border:0 solid;margin:0;padding:0}::file-selector-button{box-sizing:border-box;border:0 solid;margin:0;padding:0}html,:host{-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;line-height:1.5;font-family:var(--default-font-family,-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji");font-feature-settings:var(--default-font-feature-settings,normal);font-variation-settings:var(--default-font-variation-settings,normal);-webkit-tap-highlight-color:transparent}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;-webkit-text-decoration:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,samp,pre{font-family:var(--default-mono-font-family,ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);font-feature-settings:var(--default-mono-font-feature-settings,normal);font-variation-settings:var(--default-mono-font-variation-settings,normal);font-size:1em}small{font-size:80%}sub,sup{vertical-align:baseline;font-size:75%;line-height:0;position:relative}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}:-moz-focusring:where(:not(iframe)){outline:auto}progress{vertical-align:baseline}summary{display:list-item}ol,ul,menu{list-style:none}img,svg,video,canvas,audio,iframe,embed,object{vertical-align:middle;display:block}img,video{max-width:100%;height:auto}button,input,select,optgroup,textarea{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}::file-selector-button{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}:where(select:is([multiple],[size])) optgroup{font-weight:bolder}:where(select:is([multiple],[size])) optgroup option{padding-inline-start:20px}::file-selector-button{margin-inline-end:4px}::placeholder{opacity:1}@supports (not ((-webkit-appearance:-apple-pay-button))) or (contain-intrinsic-size:1px){::placeholder{color:currentColor}@supports (color:color-mix(in lab,red,red)){::placeholder{color:color-mix(in oklab,currentcolor 50%,transparent)}}}textarea{resize:vertical}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-date-and-time-value{min-height:1lh;text-align:inherit}::-webkit-datetime-edit{display:inline-flex}::-webkit-datetime-edit-fields-wrapper{padding:0}::-webkit-datetime-edit{padding-block:0}::-webkit-datetime-edit-year-field{padding-block:0}::-webkit-datetime-edit-month-field{padding-block:0}::-webkit-datetime-edit-day-field{padding-block:0}::-webkit-datetime-edit-hour-field{padding-block:0}::-webkit-datetime-edit-minute-field{padding-block:0}::-webkit-datetime-edit-second-field{padding-block:0}::-webkit-datetime-edit-millisecond-field{padding-block:0}::-webkit-datetime-edit-meridiem-field{padding-block:0}::-webkit-calendar-picker-indicator{line-height:1}:-moz-ui-invalid{box-shadow:none}button,input:where([type=button],[type=reset],[type=submit]){-webkit-appearance:button;-moz-appearance:button;appearance:button}::file-selector-button{-webkit-appearance:button;-moz-appearance:button;appearance:button}::-webkit-inner-spin-button{height:auto}::-webkit-outer-spin-button{height:auto}[hidden]:where(:not([hidden=until-found])){display:none!important}}@layer components;@layer utilities{.visible{visibility:visible}.container{width:100%}@media(min-width:40rem){.container{max-width:40rem}}@media(min-width:48rem){.container{max-width:48rem}}@media(min-width:64rem){.container{max-width:64rem}}@media(min-width:80rem){.container{max-width:80rem}}@media(min-width:96rem){.container{max-width:96rem}}.grid{display:grid}.hidden{display:none}.shrink{flex-shrink:1}.transform{transform:var(--tw-rotate-x, ) var(--tw-rotate-y, ) var(--tw-rotate-z, ) var(--tw-skew-x, ) var(--tw-skew-y, )}.transition{transition-property:color,background-color,border-color,outline-color,text-decoration-color,fill,stroke,--tw-gradient-from,--tw-gradient-via,--tw-gradient-to,opacity,box-shadow,transform,translate,scale,rotate,filter,-webkit-backdrop-filter,backdrop-filter,display,content-visibility,overlay,pointer-events;transition-timing-function:var(--tw-ease,var(--default-transition-timing-function));transition-duration:var(--tw-duration,var(--default-transition-duration))}}:root{color-scheme:dark;--bg:#05070a;--bg-soft:#090d12;--surface:#0d1218;--surface-raised:#121923;--text:#eef2f5;--muted:#8f9aa7;--line:#b6c6d629;--line-strong:#b6c6d64d;--accent:#f5a623;--accent-soft:#ffd58a;--accent-dark:#211606;--cyan:#63d5df;--danger:#ef4444;--ease-out:cubic-bezier(.23, 1, .32, 1);font-synthesis:none;text-rendering:optimizelegibility;font-family:Segoe UI,Arial Nova,Arial,sans-serif}:root[data-hydra=active]{--accent:#dc2626;--accent-soft:#fca5a5;--accent-dark:#240608;--cyan:#dc2626}*{box-sizing:border-box}html{scroll-behavior:smooth;background:var(--bg)}body{background:var(--bg);color:var(--text);min-width:320px;margin:0}button,input{font:inherit}button,a{-webkit-tap-highlight-color:transparent}a{color:inherit;text-decoration:none}button{color:inherit}::selection{color:#05070a;background:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:4px}.site-shell{background:var(--bg);min-height:100vh;overflow:clip}.site-shell:after{content:"";z-index:70;pointer-events:none;opacity:.022;background-image:repeating-linear-gradient(0deg,#0000 0,#0000 3px,#fff 4px);position:fixed;top:0;right:0;bottom:0;left:0}.topbar{z-index:40;border-bottom:1px solid var(--line);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);background:#05070ac7;align-items:center;gap:34px;height:68px;padding:0 clamp(18px,3.5vw,58px);display:flex;position:fixed;inset:0 0 auto}.brand-button{cursor:pointer;white-space:nowrap;background:0 0;border:0;align-items:center;gap:10px;padding:0;display:flex}.brand-mark{width:34px;height:34px;color:var(--accent);border:1px solid var(--line-strong);border-radius:50%;place-items:center;display:grid}.brand-name{letter-spacing:.18em;font-size:14px;font-weight:750}.brand-core{color:var(--muted);letter-spacing:.14em;border-left:1px solid var(--line);padding-left:10px;font:9px/1.2 Consolas,monospace}.clearance-cluster{align-items:center;gap:10px;display:flex}.clearance-badge{border:1px solid var(--cyan);align-items:center;gap:6px;min-height:26px;padding:3px 9px;display:inline-flex}@supports (color:color-mix(in lab,red,red)){.clearance-badge{border:1px solid color-mix(in srgb,var(--cyan) 38%,transparent)}}.clearance-badge{color:#b7e2e7;letter-spacing:.08em;white-space:nowrap;background:#0c161cb8;border-radius:3px;font:9px/1.25 Consolas,monospace}.clearance-badge svg{width:12px;height:12px;color:var(--cyan)}.clearance-badge small{color:var(--muted);letter-spacing:.04em;border-left:1px solid var(--line);padding-left:6px;font-size:8px}.clearance-dot{background:var(--cyan);width:5px;height:5px;box-shadow:0 0 7px var(--cyan);border-radius:50%}@supports (color:color-mix(in lab,red,red)){.clearance-dot{box-shadow:0 0 7px color-mix(in srgb,var(--cyan) 60%,transparent)}}.clearance-badge-hydra{color:#fca5a5;background:#1c0507d1;border-color:#dc262680}.clearance-badge-hydra svg,.clearance-badge-hydra .clearance-dot{color:#dc2626;background:#dc2626;box-shadow:0 0 8px #dc262699}.hydra-glyphs{color:#dc2626;letter-spacing:.22em;opacity:.85;font:10px/1.2 Consolas,monospace}.hydra-glyphs-inline{margin-left:8px}.hydra-ribbon{z-index:41;color:#fca5a5;letter-spacing:.12em;pointer-events:none;background:#140305e0;border-bottom:1px solid #dc262659;justify-content:center;align-items:center;gap:22px;padding:6px 16px;font:9px/1.3 Consolas,monospace;display:flex;position:fixed;top:68px;left:0;right:0}.hydra-ribbon-static{background:#14030599;flex-wrap:wrap;justify-content:flex-start;gap:10px 18px;position:static}.main-nav{align-items:center;gap:26px;margin-left:auto;display:flex}.main-nav a{color:var(--muted);font-size:12px;transition:color .16s}.main-nav a:hover{color:var(--text)}.entry-actions{gap:8px;display:flex}.entry-link{border:1px solid var(--line);color:#d6dde4;white-space:nowrap;border-radius:4px;align-items:center;gap:7px;min-height:36px;padding:0 13px;font-size:11px;transition:border-color .16s,background-color .16s,transform .12s;display:inline-flex}.entry-link:hover{border-color:var(--line-strong);background:#ffffff0a}.entry-link:active{transform:translateY(1px)}.entry-link-accent{color:var(--accent-soft);border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-accent{border-color:color-mix(in srgb,var(--accent) 40%,transparent)}}.entry-link-download{color:var(--accent-soft);border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-download{border-color:color-mix(in srgb,var(--accent) 30%,transparent)}}.entry-link-download:hover{background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-download:hover{background:color-mix(in srgb,var(--accent) 10%,transparent)}}.entry-link-download:hover{border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.entry-link-download:hover{border-color:color-mix(in srgb,var(--accent) 55%,transparent)}}.hero-section{isolation:isolate;border-bottom:1px solid var(--line);min-height:100dvh;position:relative}.scene-layer{z-index:-3;position:absolute;top:0;right:0;bottom:0;left:0}.radar-canvas{width:100%!important;height:100%!important}.scene-loader{color:var(--muted);letter-spacing:.15em;place-items:center;font:11px Consolas,monospace;display:grid;position:absolute;top:0;right:0;bottom:0;left:0}.hero-vignette{z-index:-2;pointer-events:none;background:linear-gradient(90deg,#05070af5,#05070abd 30%,#05070a0f 62%,#05070a4d),linear-gradient(#0000 70%,#05070ad1);position:absolute;top:0;right:0;bottom:0;left:0}.hero-copy{z-index:2;pointer-events:none;align-items:center;width:min(590px,48vw);min-height:100dvh;padding:94px 0 90px clamp(24px,5vw,82px);display:flex;position:relative}.hero-copy>div{width:100%}.hero-eyebrow{color:var(--accent);letter-spacing:.19em;margin-bottom:24px;font:10px/1.4 Consolas,monospace;display:block}.hero-copy h1{letter-spacing:-.052em;margin:0;font-size:clamp(42px,5vw,73px);font-weight:640;line-height:1.02}.hero-copy h1 em{color:var(--accent-soft);font-style:normal;font-weight:400}.hero-copy p{color:#aab4be;max-width:480px;margin:25px 0 0;font-size:clamp(15px,1.4vw,18px);line-height:1.65}.hero-actions{pointer-events:auto;flex-wrap:wrap;gap:10px;margin-top:30px;display:flex}.button-primary,.button-secondary{white-space:nowrap;border:1px solid #0000;border-radius:4px;justify-content:center;align-items:center;gap:10px;min-height:48px;padding:0 19px;font-size:13px;font-weight:650;transition:transform .14s,background-color .18s,border-color .18s;display:inline-flex}.button-primary{color:#161006;background:var(--accent)}.button-primary:hover{background:var(--accent-soft)}.button-secondary{color:#d8dfe6;border-color:var(--line-strong);background:#05070a75}.button-secondary:hover{border-color:var(--accent)}.button-primary:active,.button-secondary:active{transform:translateY(1px)}.scene-hud{z-index:8;pointer-events:none;color:#7d8995;letter-spacing:.1em;justify-items:end;gap:7px;font:9px/1.4 Consolas,monospace;display:grid;position:fixed;top:91px;right:clamp(20px,3vw,48px)}.hud-line{color:#aab5c0;align-items:center;gap:7px;display:flex}.hud-line svg{color:var(--accent)}.hud-line-quidget,.hud-line-quidget svg{color:var(--cyan)}.hud-line-insight,.hud-line-carrier{color:#8d9aa8}.hud-line-branch{color:#6f7c89;letter-spacing:.08em;font-size:8px}:root[data-hydra=active] .hud-line-quidget,:root[data-hydra=active] .hud-line-quidget svg,:root[data-hydra=active] .hud-line-branch{color:#ef6464}.scene-branch-stamp{z-index:2;color:#66727e;letter-spacing:.1em;pointer-events:none;font:8px/1.4 Consolas,monospace;position:absolute;bottom:62px;left:clamp(24px,5vw,82px)}:root[data-hydra=active] .scene-branch-stamp{color:#d85b5b}.scroll-cue{z-index:3;color:#78838e;letter-spacing:.17em;align-items:center;gap:12px;font:9px Consolas,monospace;display:flex;position:absolute;bottom:28px;left:clamp(24px,5vw,82px)}.scroll-cue span{background:var(--accent);transform-origin:0;width:38px;height:1px;animation:cue-pulse 2.4s var(--ease-out) infinite}@keyframes cue-pulse{0%,to{opacity:.45;transform:scaleX(.4)}50%{opacity:1;transform:scaleX(1)}}.hero-terminal{z-index:5;width:min(420px,36vw);position:absolute;bottom:30px;right:clamp(22px,3vw,48px)}.terminal-shell{border:1px solid var(--line);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);background:#05080cd1;border-radius:5px;overflow:hidden;box-shadow:inset 0 1px #ffffff06}.terminal-title{border-bottom:1px solid var(--line);height:34px;color:var(--muted);letter-spacing:.12em;align-items:center;gap:8px;padding:0 12px;font:9px Consolas,monospace;display:flex}.terminal-title svg{color:var(--accent)}.terminal-title i{background:var(--accent);width:5px;height:5px;box-shadow:0 0 9px var(--accent);border-radius:50%;margin-left:auto}.terminal-output{scrollbar-width:thin;flex-direction:column;gap:5px;height:106px;padding:10px 12px;display:flex;overflow:auto}.terminal-output code{color:#82909d;white-space:nowrap;font:9px/1.45 Consolas,monospace}.terminal-output code:last-child{color:var(--accent-soft)}.terminal-form{border-top:1px solid var(--line);color:var(--accent);align-items:center;gap:8px;padding:8px 12px;font:11px Consolas,monospace;display:flex}.terminal-form label{clip:rect(0,0,0,0);width:1px;height:1px;position:absolute;overflow:hidden}.terminal-form input{color:#c7d1db;background:0 0;border:0;outline:0;flex:1;min-width:0;font:10px Consolas,monospace}.terminal-form input::placeholder{color:#64707c}.orbital-label{pointer-events:none;text-align:center;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);background:#04070ab8;border:1px solid #9caec22e;border-radius:3px;gap:3px;min-width:120px;padding:6px 8px;display:grid}.orbital-label span{color:#d7dfe7;letter-spacing:.08em;white-space:nowrap;font:8px Consolas,monospace}.orbital-label small{color:#85919d;white-space:nowrap;font:8px Segoe UI,sans-serif}.orbital-label em{color:#7d93a8;letter-spacing:.08em;white-space:nowrap;font:7px/1.2 Consolas,monospace;display:block}.orbital-label-hydra{background:#100406c2;border-color:#dc262657}.orbital-label-hydra em{color:#ef6464}.carrier-tag,.singularity-tag{color:#b6c5d2;letter-spacing:.1em;text-align:center;white-space:nowrap;pointer-events:none;background:#04070ab8;border:1px solid #9caec22e;border-radius:3px;gap:2px;padding:5px 8px;font:7px/1.35 Consolas,monospace;display:grid}.carrier-tag small,.singularity-tag small{color:#7f8e9c;letter-spacing:.06em;font-size:7px}.carrier-tag-hydra,.singularity-tag-hydra{color:#fca5a5;background:#120406c2;border-color:#dc26265c}.carrier-tag-hydra small,.singularity-tag-hydra small{color:#d87a7a}.assimilation-tag{color:#f87171;letter-spacing:.16em;white-space:nowrap;pointer-events:none;background:#120305cc;border:1px solid #dc262666;border-radius:3px;padding:4px 8px;font:8px Consolas,monospace}.terminal-shell-hydra{border-color:#dc262673}.section-heading{max-width:720px;margin-bottom:54px}.section-heading h2,.resilience-statement h2{letter-spacing:-.045em;margin:0;font-size:clamp(34px,4.4vw,58px);font-weight:570;line-height:1.06}.section-heading p,.resilience-statement p{max-width:650px;color:var(--muted);margin:20px 0 0;font-size:16px;line-height:1.7}.capabilities-section,.live-section,.utility-section,.pricing-section,.login-section{width:min(1320px,100%);margin:0 auto;padding:120px clamp(22px,5vw,70px)}.capability-grid{border-top:1px solid var(--line);grid-template-columns:repeat(12,1fr);display:grid}.capability-item{border-bottom:1px solid var(--line);grid-column:span 6}.capability-item:nth-child(odd){border-right:1px solid var(--line)}.capability-item article{height:100%;padding:42px 40px 44px 0;position:relative}.capability-item:nth-child(2n) article{padding-left:40px}.capability-item-2{background:linear-gradient(145deg,#0000,#f5a62309)}.capability-item-3{background:linear-gradient(25deg,#63d5df09,#0000 60%)}.capability-number{color:var(--accent);margin-bottom:34px;font:11px Consolas,monospace;display:block}.capability-item h3{letter-spacing:-.03em;max-width:430px;margin:0;font-size:27px;font-weight:570}.capability-item p{max-width:510px;color:var(--muted);margin:18px 0 25px;font-size:14px;line-height:1.75}.capability-item ul{grid-template-columns:1fr 1fr;gap:11px 18px;margin:0;padding:0;list-style:none;display:grid}.capability-item li{color:#bdc6cf;align-items:flex-start;gap:8px;font-size:12px;line-height:1.5;display:flex}.capability-item li svg{color:var(--accent);flex:none;margin-top:2px}.live-section{background:var(--bg-soft);border-block:1px solid var(--line);width:100%;max-width:none;padding-left:max(22px,50vw - 590px);padding-right:max(22px,50vw - 590px)}.live-grid{grid-template-columns:.85fr 1.05fr 1.5fr .9fr;gap:14px;display:grid}.location-widget{background:linear-gradient(155deg,var(--surface),#63d5df0f)}.location-result{padding-top:32px}.location-result>svg{color:var(--cyan);stroke-width:1.4px;margin-bottom:24px}.location-result strong{overflow-wrap:anywhere;letter-spacing:-.035em;font-size:27px;font-weight:540;display:block}.location-result p{color:#b4c0ca;font-size:12px;line-height:1.6}.location-result small{color:var(--muted);margin-top:28px;font-size:10px;line-height:1.6;display:block}.live-widget{border:1px solid var(--line);background:var(--surface);border-radius:6px;min-height:310px;padding:22px}.live-widget>header{border-bottom:1px solid var(--line);color:var(--accent);align-items:center;gap:9px;padding-bottom:18px;display:flex}.live-widget h3{color:var(--text);margin:0;font-size:13px;font-weight:600}.live-widget header>span{color:var(--muted);letter-spacing:.12em;margin-left:auto;font:9px Consolas,monospace}.live-widget header button{border:1px solid var(--line);cursor:pointer;background:0 0;border-radius:3px;place-items:center;width:30px;height:30px;margin-left:auto;display:grid}.weather-main{align-items:center;gap:22px;padding:24px 0 19px;display:flex}.weather-main>strong{letter-spacing:-.06em;font-size:57px;font-weight:400}.weather-main>span{color:#c7d0d9;font-size:13px}.weather-main small{color:var(--muted);margin-top:6px;font-size:11px;display:block}.weather-meta{color:var(--muted);flex-wrap:wrap;gap:8px 14px;font-size:10px;display:flex}.forecast-row{grid-template-columns:repeat(3,1fr);gap:8px;margin-top:25px;display:grid}.forecast-row span{color:var(--muted);font-size:10px}.forecast-row b{color:#d9e0e6;margin-top:6px;font-size:11px;font-weight:500;display:block}.news-list{display:grid}.news-list>a,.news-list>div{border-bottom:1px solid var(--line);grid-template-columns:75px 1fr;gap:3px 12px;padding:13px 0;display:grid}.news-list time{color:var(--muted);grid-row:span 2;font:9px/1.5 Consolas,monospace}.news-list strong{color:#d3dbe3;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:500;overflow:hidden}.news-list small{color:var(--muted);font-size:9px}.news-list a:hover strong{color:var(--accent-soft)}.danger-widget{background:linear-gradient(155deg,var(--surface),#1446341a)}.danger-widget.danger-active{background:linear-gradient(155deg,var(--surface),#dc26261f)}.danger-status{padding-top:35px}.danger-status i{background:#34d399;border-radius:50%;width:10px;height:10px;margin-bottom:22px;display:block;box-shadow:0 0 20px #34d3998c}.danger-active .danger-status i{background:var(--danger);box-shadow:0 0 20px #ef444499}.danger-status strong{font-size:20px;font-weight:540;line-height:1.35;display:block}.danger-status p,.widget-empty{color:var(--muted);font-size:12px;line-height:1.65}.widget-skeleton{gap:13px;padding-top:25px;display:grid}.widget-skeleton i{background:#18212b;border-radius:3px;height:20px;animation:1.5s ease-in-out infinite skeleton-pulse;display:block}.widget-skeleton i:nth-child(2){width:75%}.widget-skeleton i:nth-child(3){width:45%}@keyframes skeleton-pulse{50%{opacity:.45}}.widget-error{color:#fca5a5;padding:22px 0;font-size:12px;line-height:1.6}.widget-locate{border:1px solid var(--line);color:var(--accent);cursor:pointer;background:0 0;border-radius:4px;align-items:center;gap:7px;margin-top:24px;padding:9px 14px;font-size:12px;display:inline-flex}.widget-locate:hover{border-color:var(--accent-soft);background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.widget-locate:hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}}.resilience-section{background:#080b10;padding:130px max(22px,50vw - 590px)}.resilience-statement{max-width:900px}.resilience-statement>svg{color:var(--accent);margin-bottom:26px}.resilience-grid{background:var(--line);border:1px solid var(--line);grid-template-columns:1fr 1.2fr .8fr;gap:1px;margin-top:70px;display:grid}.resilience-cell{background:#080b10;min-height:210px;padding:30px}.resilience-cell svg{color:var(--accent);stroke-width:1.4px}.resilience-cell strong{margin-top:35px;font-size:16px;font-weight:580;display:block}.resilience-cell span{color:var(--muted);margin-top:12px;font-size:12px;line-height:1.7;display:block}.utility-list{border-top:1px solid var(--line);grid-template-columns:1fr 1fr;display:grid}.utility-list>div{border-bottom:1px solid var(--line);gap:18px;padding:30px 26px 30px 0;display:flex}.utility-list>div:nth-child(odd){border-right:1px solid var(--line)}.utility-list>div:nth-child(2n){padding-left:26px}.utility-list svg{color:var(--accent);stroke-width:1.4px;flex:none}.utility-list span{color:var(--muted);font-size:12px;line-height:1.65}.utility-list strong{color:var(--text);margin-bottom:7px;font-size:15px;font-weight:580;display:block}.pricing-section{max-width:1180px}.pricing-layout{grid-template-columns:1fr 1.35fr;align-items:stretch;gap:50px;display:grid}.trial-card{border:1px solid var(--accent);flex-direction:column;min-height:280px;padding:30px;display:flex}@supports (color:color-mix(in lab,red,red)){.trial-card{border:1px solid color-mix(in srgb,var(--accent) 40%,transparent)}}.trial-card{background:var(--accent-dark);border-radius:6px}.trial-card>span{color:var(--accent-soft);letter-spacing:.1em;text-transform:uppercase;font:10px Consolas,monospace}.trial-card>strong{letter-spacing:-.05em;margin-top:20px;font-size:48px;font-weight:500}.trial-card p{color:#b6aa98;font-size:12px;line-height:1.6}.trial-card a{border-top:1px solid var(--accent);justify-content:space-between;align-items:center;margin-top:auto;padding-top:18px;display:flex}@supports (color:color-mix(in lab,red,red)){.trial-card a{border-top:1px solid color-mix(in srgb,var(--accent) 25%,transparent)}}.trial-card a{color:var(--accent-soft);font-size:12px}.plan-list{border-top:1px solid var(--line)}.plan-row{border-bottom:1px solid var(--line);grid-template-columns:1fr auto;align-items:center;padding:25px 0;display:grid}.plan-row>span{font-size:20px}.plan-row>strong{color:var(--accent-soft);font-size:25px;font-weight:500}.plan-row>small{color:var(--muted);text-align:right;grid-column:2;font-size:9px}.text-link{color:var(--accent-soft);align-items:center;gap:7px;margin-top:35px;font-size:12px;display:inline-flex}.login-layout{grid-template-columns:1.1fr .9fr;gap:16px;display:grid}.login-options,.telegram-card{border:1px solid var(--line);background:var(--surface);border-radius:6px}.login-options>a{border-bottom:1px solid var(--line);align-items:center;gap:16px;padding:24px;display:flex}.login-options>a>svg:first-child{color:var(--accent);stroke-width:1.5px}.login-options>a>svg:last-child{color:var(--muted);width:16px;margin-left:auto}.login-options>a span{gap:6px;display:grid}.login-options>a strong{font-size:14px;font-weight:600}.login-options>a small{color:var(--muted);font-size:11px;line-height:1.4}.login-options>p{color:var(--muted);margin:0;padding:20px 24px;font-size:11px;line-height:1.6}.login-options code{color:var(--accent-soft)}.telegram-card{flex-direction:column;justify-content:center;align-items:flex-start;min-height:290px;padding:34px;display:flex}.telegram-card>svg{color:var(--accent)}.telegram-card h3{margin:20px 0 0;font-size:21px;font-weight:570}.telegram-card>p{max-width:380px;color:var(--muted);font-size:12px;line-height:1.65}.telegram-login{min-height:40px;margin-top:14px}.login-fallback{color:var(--muted);font-size:11px}.site-footer{border-top:1px solid var(--line);background:#040608;grid-template-columns:2fr repeat(3,1fr);gap:40px;padding:70px max(22px,50vw - 590px) 30px;display:grid}.footer-brand{grid-template-columns:auto 1fr;align-items:center;gap:8px 10px;display:grid}.footer-brand svg{color:var(--accent)}.footer-brand strong{letter-spacing:.16em;font-size:13px}.footer-brand span{color:var(--muted);grid-column:1/-1;margin-top:14px;font-size:11px;line-height:1.7}.site-footer>div:not(.footer-brand):not(.footer-bottom){flex-direction:column;gap:12px;display:flex}.site-footer>div>strong{margin-bottom:7px;font-size:11px;font-weight:600}.site-footer a{color:var(--muted);font-size:11px}.site-footer a:hover{color:var(--accent-soft)}.footer-bottom{border-top:1px solid var(--line);color:#66717c;letter-spacing:.06em;grid-column:1/-1;justify-content:space-between;margin-top:30px;padding-top:22px;font:9px Consolas,monospace;display:flex}.mekbuda{display:none!important}.hydra-notice,.telemetry-pop{z-index:60;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);background:#1c0407f0;border:1px solid #dc262680;border-radius:4px;position:fixed;box-shadow:0 14px 50px #50000047}.hydra-notice{width:min(460px,100vw - 32px);padding:22px 42px 22px 22px;top:86px;left:50%;transform:translate(-50%)}.hydra-notice small,.telemetry-pop small{color:#f87171;letter-spacing:.12em;margin-bottom:10px;font:9px Consolas,monospace;display:block}.hydra-notice strong{color:#fecaca;font:13px/1.6 Consolas,monospace}.hydra-notice-line{color:#f87171;letter-spacing:.08em;border-top:1px solid #dc26264d;margin-top:10px;padding-top:8px;font:9px/1.5 Consolas,monospace;display:block}.icon-button{color:#fca5a5;cursor:pointer;background:0 0;border:0;place-items:center;width:28px;height:28px;display:grid;position:absolute;top:9px;right:9px}.telemetry-pop{width:310px;padding:20px;bottom:24px;right:24px}.telemetry-pop-1{bottom:150px;right:48px}.telemetry-pop code{color:#fca5a5;font:10px/1.6 Consolas,monospace}.whisper-button{z-index:55;color:#f87171;cursor:pointer;background:#140305d9;border:1px solid #dc262659;padding:8px 11px;font:9px Consolas,monospace;position:fixed;bottom:18px;left:18px}.hydra-mode .hero-vignette{background:linear-gradient(90deg,#0a0204f5,#0a0204ad 35%,#1400001a 70%)}.hydra-mode .site-shell:after{opacity:.06}@media(max-width:1180px){.brand-core,.clearance-badge small,.hydra-glyphs-inline{display:none}.main-nav{gap:18px}.entry-link{padding:0 10px}.hero-terminal{display:none}.hero-copy{width:min(610px,58vw)}.live-grid{grid-template-columns:1fr 1fr}.danger-widget{min-height:230px}}@media(max-width:900px){.topbar{gap:14px}.clearance-cluster,.main-nav{display:none}.entry-actions{margin-left:auto}.scene-hud,.scene-branch-stamp{display:none}.hydra-ribbon{flex-wrap:wrap;gap:10px;font-size:8px;top:68px}.hero-copy{width:min(590px,75vw)}.hero-vignette{background:linear-gradient(90deg,#05070af0,#05070a85 75%,#05070a4d)}.capability-grid{grid-template-columns:1fr}.capability-item{grid-column:auto}.capability-item:nth-child(odd){border-right:0}.capability-item article,.capability-item:nth-child(2n) article{padding:34px 0}.resilience-grid{grid-template-columns:1fr}.resilience-cell{min-height:180px}.login-layout{grid-template-columns:1fr}}@media(max-width:680px){.topbar{height:62px;padding:0 14px}.hydra-ribbon{top:62px}.brand-name{font-size:12px}.brand-mark{width:31px;height:31px}.entry-link{justify-content:center;width:34px;min-height:34px;padding:0;font-size:0}.entry-actions{gap:6px}.hero-copy{align-items:flex-end;width:100%;min-height:100dvh;padding:96px 22px 98px}.hero-copy h1{font-size:clamp(39px,11vw,55px)}.hero-copy p{max-width:430px;font-size:15px}.hero-actions{align-items:stretch}.button-primary,.button-secondary{min-height:46px;font-size:12px}.hero-vignette{background:linear-gradient(#05070a33 20%,#05070ad6 58%,#05070afa)}.scene-layer{top:-10%;right:-35%;bottom:20%;left:-35%}.scroll-cue{bottom:24px;left:22px}.capabilities-section,.live-section,.utility-section,.pricing-section,.login-section{padding-top:82px;padding-bottom:82px}.section-heading{margin-bottom:38px}.section-heading h2,.resilience-statement h2{font-size:37px}.section-heading p,.resilience-statement p{font-size:14px}.capability-item ul,.live-grid{grid-template-columns:1fr}.danger-widget{grid-column:auto}.live-widget{min-height:280px}.resilience-section{padding-top:85px;padding-bottom:85px}.resilience-grid{margin-top:45px}.utility-list{grid-template-columns:1fr}.utility-list>div:nth-child(odd){border-right:0}.utility-list>div:nth-child(2n){padding-left:0}.pricing-layout{grid-template-columns:1fr;gap:28px}.login-options>a{padding:20px 16px}.login-options>a small{max-width:220px}.telegram-card{padding:26px}.site-footer{grid-template-columns:1fr 1fr;gap:35px 22px}.footer-brand{grid-column:1/-1}.footer-bottom{flex-direction:column;align-items:flex-start;gap:9px}.telemetry-pop{width:calc(100vw - 32px);bottom:16px;right:16px}.telemetry-pop-1{bottom:145px}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,:before,:after{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}.scroll-cue span{transform:scaleX(1)}}.page-layout{background:var(--bg);min-height:100vh;color:var(--text);flex-direction:column;display:flex}.page-header{background:var(--surface-raised);border-bottom:1px solid var(--line);z-index:100;padding:16px 0;position:sticky;top:0}.page-nav{justify-content:space-between;align-items:center;gap:40px;max-width:1200px;margin:0 auto;padding:0 24px;display:flex}.page-nav-meta{justify-items:start;gap:4px;margin-left:16px;margin-right:auto;display:grid}.nav-meta-line{color:var(--muted);letter-spacing:.08em;font:8px/1.3 Consolas,monospace}.footer-intelligence p{letter-spacing:.04em;font:9px/1.55 Consolas,monospace}.hydra-footer-line{color:#ef6464}.footer-branch-tag{color:var(--muted);letter-spacing:.08em;font:9px Consolas,monospace}.logo-link{color:var(--text);white-space:nowrap;align-items:center;gap:10px;font-size:16px;font-weight:600;text-decoration:none;display:flex}.nav-links{flex:1;justify-content:flex-end;align-items:center;gap:24px;display:flex}.nav-links a{color:var(--muted);font-size:14px;transition:color .2s}.nav-links a:hover{color:var(--accent)}.page-content{flex:1;width:100%;max-width:1200px;margin:0 auto;padding:60px 24px}.page-footer{background:var(--surface);border-top:1px solid var(--line);margin-top:auto;padding:60px 24px}.footer-columns{grid-template-columns:repeat(4,1fr);gap:40px;max-width:1200px;margin:0 auto 40px;font-size:13px;display:grid}.footer-columns>div strong{color:var(--text);text-transform:uppercase;letter-spacing:.05em;margin-bottom:12px;font-size:12px;font-weight:600;display:block}.footer-columns a{color:var(--muted);margin-bottom:8px;transition:color .2s;display:block}.footer-columns a:hover{color:var(--accent)}.footer-columns p{color:var(--muted);margin:6px 0;line-height:1.6}.footer-bottom{border-top:1px solid var(--line);color:var(--muted);text-align:center;justify-content:center;align-items:center;gap:6px;padding-top:24px;font-size:12px;display:flex}.footer-bottom a{color:var(--accent);text-decoration:none}.footer-bottom a:hover{text-decoration:underline}.whisper-button{background:var(--danger);align-items:center;gap:10px;max-width:calc(100vw - 32px);display:flex;position:fixed;bottom:24px;right:24px}@supports (color:color-mix(in lab,red,red)){.whisper-button{background:color-mix(in srgb,var(--danger) 20%,transparent)}}.whisper-button{border:1px solid var(--danger);color:var(--danger);letter-spacing:.1em;text-transform:uppercase;cursor:pointer;z-index:200;border-radius:4px;padding:12px 20px;font-size:11px;font-weight:600;transition:all .2s}.whisper-button:hover{background:var(--danger)}@supports (color:color-mix(in lab,red,red)){.whisper-button:hover{background:color-mix(in srgb,var(--danger) 35%,transparent)}}.whisper-button:hover{border-color:var(--accent-soft)}.page-title{margin-bottom:48px}.update-date{color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;font-size:12px}.page-title h1{letter-spacing:-.02em;margin:12px 0 16px;font-size:48px;font-weight:600;line-height:1.2}.page-subtitle{color:var(--muted);margin:0;font-size:18px;line-height:1.6}.doc-page{max-width:900px;margin:0 auto}.doc-intro{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;margin-bottom:48px;padding:24px;font-size:14px;line-height:1.8}.doc-intro p{color:var(--muted);margin:12px 0}.doc-intro strong{color:var(--text)}.doc-intro a{color:var(--accent);text-decoration:none}.doc-intro a:hover{text-decoration:underline}.doc-section{margin-bottom:48px}.doc-section h2{color:var(--text);margin-bottom:16px;font-size:24px;font-weight:600}.doc-section p{color:var(--muted);margin-bottom:12px;font-size:14px;line-height:1.8}.doc-section ul{margin:0;padding:0;list-style:none}.doc-section li{color:var(--muted);margin-bottom:8px;padding-left:24px;font-size:14px;line-height:1.8;position:relative}.doc-section li:before{content:"→";color:var(--accent);position:absolute;left:0}.doc-section code{background:var(--surface-raised);border:1px solid var(--line);color:var(--accent);border-radius:3px;padding:2px 6px;font-family:Consolas,monospace;font-size:12px}.doc-section h3{color:var(--text);margin:20px 0 8px;font-size:16px;font-weight:600}.doc-section ol{margin:0;padding-left:20px}.doc-section ol li{color:var(--muted);margin-bottom:8px;padding-left:0;font-size:14px;line-height:1.8}.doc-section ol li:before{content:none}.doc-conclusion{border-top:1px solid var(--line);padding-top:24px}.doc-conclusion p{color:var(--text);font-size:15px;font-weight:500}.contact-grid{grid-template-columns:repeat(3,1fr);gap:14px;display:grid}.contact-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;gap:10px;padding:22px;display:flex}.contact-icon{font-size:26px;line-height:1}.contact-title{color:var(--text);margin:0;font-size:15px;font-weight:600}.contact-desc{color:var(--muted);flex:1;margin:0;font-size:13px;line-height:1.7}.contact-link{color:var(--accent);font-size:13px;text-decoration:none;display:inline-block}.contact-link:hover{text-decoration:underline}@media(max-width:720px){.contact-grid{grid-template-columns:1fr}}.terms-table{border-collapse:collapse;width:100%;margin:24px 0;font-size:14px}.terms-table thead{background:var(--surface-raised);border:1px solid var(--line)}.terms-table th{text-align:left;color:var(--text);border-bottom:1px solid var(--line);padding:16px;font-weight:600}.terms-table td{color:var(--muted);border-bottom:1px solid var(--line);padding:16px}.terms-table tbody tr:hover{background:var(--surface-raised)}.pricing-page{max-width:1000px;margin:0 auto}.intro-section{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;margin-bottom:48px;padding:32px;font-size:15px;line-height:1.8}.intro-section p{color:var(--muted);margin:16px 0}.intro-section strong{color:var(--accent-soft)}.pricing-grid{grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px;margin-bottom:48px;display:grid}.pricing-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;padding:32px;transition:all .2s;display:flex}.pricing-card:hover{border-color:var(--accent);background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.pricing-card:hover{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 5%)}}.pricing-card.free{border-color:var(--accent);background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.pricing-card.free{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 8%)}}.card-icon{margin-bottom:12px;font-size:32px}.pricing-card h3{color:var(--text);margin:12px 0 20px;font-size:18px;font-weight:600}.price{border-bottom:1px solid var(--line);flex-direction:column;margin-bottom:24px;padding-bottom:24px;display:flex}.price .amount{color:var(--accent-soft);font-size:32px;font-weight:600}.price .period{color:var(--muted);margin-top:4px;font-size:12px}.features{flex:1;margin:0 0 24px;padding:0;list-style:none}.features li{color:var(--muted);align-items:flex-start;gap:12px;margin-bottom:12px;font-size:14px;line-height:1.6;display:flex}.features svg{color:var(--accent);flex-shrink:0;margin-top:2px}.cta-button{background:var(--accent);justify-content:center;align-items:center;padding:12px 20px;display:inline-flex}@supports (color:color-mix(in lab,red,red)){.cta-button{background:color-mix(in srgb,var(--accent) 15%,transparent)}}.cta-button{border:1px solid var(--accent);color:var(--accent-soft);cursor:pointer;border-radius:4px;font-size:13px;font-weight:600;text-decoration:none;transition:all .2s}.cta-button:hover{background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.cta-button:hover{background:color-mix(in srgb,var(--accent) 25%,transparent)}}.cta-button:hover{border-color:var(--accent-soft)}.comparison-section{margin-bottom:48px}.comparison-section h2{color:var(--text);margin-bottom:24px;font-size:24px;font-weight:600}.comparison-table{border-collapse:collapse;background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;width:100%;font-size:14px;overflow:hidden}.comparison-table th{background:var(--surface);text-align:left;color:var(--text);border-bottom:1px solid var(--line);padding:16px;font-weight:600}.comparison-table td{color:var(--muted);border-bottom:1px solid var(--line);padding:14px 16px}.comparison-table tbody tr:hover{background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.comparison-table tbody tr:hover{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 3%)}}.notes-section{background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;margin-bottom:48px;padding:24px}.notes-section p{color:var(--muted);margin:0 0 12px;font-size:14px;font-weight:600}.notes-section ul{margin:0;padding:0;list-style:none}.notes-section li{color:var(--muted);margin-bottom:8px;padding-left:20px;font-size:13px;line-height:1.8;position:relative}.notes-section li:before{content:"•";color:var(--accent);position:absolute;left:0}.how-to-pay{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;padding:32px}.how-to-pay h2{color:var(--text);margin-bottom:20px;font-size:24px;font-weight:600}.how-to-pay ol{margin:0 0 20px;padding-left:24px;list-style:decimal}.how-to-pay li{color:var(--muted);margin-bottom:12px;font-size:14px;line-height:1.8}.how-to-pay a{color:var(--accent);text-decoration:none}.how-to-pay a:hover{text-decoration:underline}.how-to-pay>p{color:var(--muted);margin:0;font-size:14px}.downloads-page{max-width:1000px;margin:0 auto}.app-section{margin-bottom:64px}.app-header{justify-content:space-between;align-items:flex-start;gap:24px;margin-bottom:20px;display:flex}.app-header h2{color:var(--text);margin:0 0 6px;font-size:26px;font-weight:600}.app-header p{color:var(--muted);margin:0;font-size:14px}.app-header-actions{flex-wrap:wrap;justify-content:flex-end;gap:12px;display:flex}.app-header-actions .button-primary,.app-header-actions .button-secondary{white-space:nowrap;border-radius:4px;align-items:center;gap:8px;padding:12px 20px;font-size:13px;font-weight:600;text-decoration:none;transition:all .2s;display:inline-flex}.app-header-actions .button-primary{background:var(--accent);color:#05070a;border:1px solid var(--accent)}.app-header-actions .button-primary:hover{background:var(--accent-soft)}.app-header-actions .button-secondary{color:var(--text);border:1px solid var(--line);background:0 0}.app-header-actions .button-secondary:hover{border-color:var(--accent)}.app-description{color:var(--muted);margin:0 0 24px;font-size:15px;line-height:1.8}.platform-grid{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-bottom:24px;display:grid}.platform-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;gap:6px;padding:20px;transition:border-color .2s;display:flex}.platform-card:hover{border-color:var(--accent)}.platform-card svg{color:var(--accent);margin-bottom:4px}.platform-card h3{color:var(--text);margin:0;font-size:15px;font-weight:600}.platform-files{color:var(--accent-soft);font-family:Consolas,monospace;font-size:13px}.platform-note{color:var(--muted);font-size:12px}.install-note{background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;gap:14px;margin-bottom:8px;padding:20px;display:flex}.install-note svg{color:var(--accent);flex-shrink:0;margin-top:2px}.install-note strong{color:var(--text);font-size:14px}.install-note p{color:var(--muted);margin:4px 0 0;font-size:13px;line-height:1.7}.howto-list{counter-reset:howto;margin:0 0 16px;padding:0;list-style:none}.howto-list li{counter-increment:howto;margin-bottom:24px;padding-left:44px;position:relative}.howto-list li:before{content:counter(howto);background:var(--accent);width:28px;height:28px;position:absolute;top:0;left:0}@supports (color:color-mix(in lab,red,red)){.howto-list li:before{background:color-mix(in srgb,var(--accent) 18%,transparent)}}.howto-list li:before{border:1px solid var(--accent);color:var(--accent-soft);border-radius:4px;justify-content:center;align-items:center;font-size:13px;font-weight:600;display:flex}.howto-list strong{color:var(--text);font-size:15px}.howto-list p{color:var(--muted);margin:6px 0 0;font-size:14px;line-height:1.8}.howto-list code{background:var(--surface-raised);border:1px solid var(--line);color:var(--accent);border-radius:3px;padding:2px 6px;font-family:Consolas,monospace;font-size:12px}.doc-hint{color:var(--muted);font-size:14px}.doc-hint a{color:var(--accent);text-decoration:none}.doc-hint a:hover{text-decoration:underline}.vpn-plans{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-bottom:16px;display:grid}.vpn-plans--five{grid-template-columns:repeat(5,1fr)}.vpn-plan-card{background:var(--surface-raised);border:1px solid var(--line);text-align:center;border-radius:6px;flex-direction:column;align-items:center;gap:6px;padding:24px 16px;transition:border-color .2s;display:flex}.vpn-plan-card:hover{border-color:var(--accent)}.vpn-plan-card h3{color:var(--text);margin:0 0 12px;font-size:15px;font-weight:600}.vpn-plan-price{color:var(--accent-soft);margin-bottom:4px;font-size:28px;font-weight:600}.vpn-plan-period{color:var(--muted);font-size:12px}.vpn-plan-hot{border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.vpn-plan-hot{border-color:color-mix(in srgb,var(--accent) 45%,transparent)}}.vpn-plan-best{border-color:var(--accent)}@supports (color:color-mix(in lab,red,red)){.vpn-plan-best{border-color:color-mix(in srgb,var(--accent) 60%,transparent)}}.vpn-plan-best{background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.vpn-plan-best{background:color-mix(in srgb,var(--accent) 6%,var(--surface-raised))}}.vpn-plan-trial .vpn-plan-price{color:var(--text)}.vpn-plan-note{line-height:1.4}.vpn-plan-fine{color:var(--muted);font-size:11px;line-height:1.45}.doc-subtitle{color:var(--text);margin:24px 0 8px;font-size:17px;font-weight:600}@media(max-width:1080px){.vpn-plans--five{grid-template-columns:repeat(3,1fr)}}@media(max-width:720px){.vpn-plans--five{grid-template-columns:repeat(2,1fr)}}@media(max-width:460px){.vpn-plans--five{grid-template-columns:1fr}}.projects-page{max-width:1000px;margin:0 auto}.projects-grid{grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;margin-bottom:48px;display:grid}.project-card{background:var(--surface-raised);border:1px solid var(--line);border-radius:6px;flex-direction:column;padding:28px;transition:all .2s;display:flex}.project-card:hover{border-color:var(--accent);background:var(--surface-raised)}@supports (color:color-mix(in lab,red,red)){.project-card:hover{background:color-mix(in srgb,var(--surface-raised) 80%,var(--accent) 5%)}}.project-icon{color:var(--accent);margin-bottom:16px}.project-card h2{color:var(--text);margin:0 0 4px;font-size:20px;font-weight:600}.project-tagline{color:var(--accent-soft);margin:0 0 16px;font-size:13px}.project-description{color:var(--muted);flex:1;margin:0 0 20px;font-size:14px;line-height:1.7}.project-links{flex-wrap:wrap;gap:8px;display:flex}.project-links a{color:var(--accent);border:1px solid var(--line);border-radius:4px;align-items:center;gap:4px;padding:6px 12px;font-size:13px;text-decoration:none;transition:all .2s;display:inline-flex}.project-links a:hover{border-color:var(--accent);background:var(--accent)}@supports (color:color-mix(in lab,red,red)){.project-links a:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}}.project-future{background:var(--surface);border:1px solid var(--line);border-radius:6px;align-items:flex-start;gap:14px;padding:24px;display:flex}.project-future svg{color:var(--accent);flex-shrink:0;margin-top:2px}.project-future p{color:var(--muted);margin:0;font-size:14px;line-height:1.7}.project-future a{color:var(--accent);text-decoration:none}.project-future a:hover{text-decoration:underline}@media(max-width:768px){.page-nav{flex-direction:column;align-items:flex-start;gap:16px}.page-nav-meta{margin:0}.clearance-badge small{display:none}.nav-links{flex-direction:column;gap:12px;width:100%}.page-content{padding:40px 16px}.page-title h1{font-size:32px}.pricing-grid,.projects-grid{grid-template-columns:1fr}.app-header{flex-direction:column;align-items:flex-start}.app-header-actions{justify-content:flex-start;width:100%}.vpn-plans{grid-template-columns:1fr}.footer-columns{grid-template-columns:1fr 1fr;gap:28px 20px}.doc-section h2{font-size:20px}.doc-section li{padding-left:20px;font-size:13px}}@property --tw-rotate-x{syntax:"*";inherits:false}@property --tw-rotate-y{syntax:"*";inherits:false}@property --tw-rotate-z{syntax:"*";inherits:false}@property --tw-skew-x{syntax:"*";inherits:false}@property --tw-skew-y{syntax:"*";inherits:false}@media(max-width:768px){:root{--m-gutter: 16px;--m-safe-top: env(safe-area-inset-top, 0px);--m-safe-bottom: env(safe-area-inset-bottom, 0px);--m-safe-left: env(safe-area-inset-left, 0px);--m-safe-right: env(safe-area-inset-right, 0px);--m-header-total: calc(132px + var(--m-safe-top))}html{-webkit-text-size-adjust:100%;text-size-adjust:100%;overflow-x:clip;scroll-padding-top:calc(var(--m-header-total) + 12px)}body,#root,.site-shell,.page-layout{min-width:0;max-width:100%;overflow-x:clip}.site-shell,.page-layout{min-height:100vh;min-height:100dvh}section[id],div[id]{scroll-margin-top:calc(var(--m-header-total) + 10px)}img,video,iframe,canvas,svg{max-width:100%}button,a,input{touch-action:manipulation}.topbar{height:auto;min-height:62px;flex-wrap:wrap;align-items:center;gap:6px 10px;padding-top:calc(8px + var(--m-safe-top));padding-bottom:8px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.brand-button{min-width:44px;min-height:44px;gap:8px}.brand-mark{width:36px;height:36px;flex:0 0 auto}.brand-name{font-size:13px}.brand-core{display:none}.main-nav,.scene-hud,.orbital-label{display:none!important}.entry-actions{margin-left:auto;gap:6px}.entry-link{width:44px;min-width:44px;min-height:44px;padding:0;justify-content:center;font-size:0}.entry-link svg{width:18px;height:18px;flex:0 0 auto}.clearance-cluster{order:3;flex:1 1 100%;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}.clearance-badge{display:inline-flex;flex-wrap:wrap;align-items:center;gap:3px 6px;max-width:100%;min-width:0;min-height:26px;padding:4px 8px;border-radius:3px;font:10px/1.35 Consolas,Courier New,monospace;letter-spacing:.04em;overflow-wrap:anywhere}.clearance-badge small{flex:1 1 100%;font-size:10px;line-height:1.35;letter-spacing:.02em}.clearance-dot{flex:0 0 auto}.hydra-glyphs{max-width:100%;font-size:10px;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hydra-glyphs-inline{margin-left:6px;flex:0 1 auto}.hydra-ribbon{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 10px;max-width:100%;padding:6px 10px;font:10px/1.45 Consolas,Courier New,monospace;letter-spacing:.04em;text-align:center;overflow-wrap:anywhere}.site-shell>.hydra-ribbon{position:fixed;top:calc(var(--m-header-total) + 2px);left:0;right:0;z-index:39}.page-header .hydra-ribbon{position:static}.hero-section{min-height:100vh;min-height:100dvh;overflow:clip}.scene-layer{top:0;right:0;bottom:0;left:0;pointer-events:none!important;contain:layout paint}.hero-vignette{background:linear-gradient(0deg,#05070af5,#05070abd 42%,#05070a24 82%)}.hydra-mode .hero-vignette{background:linear-gradient(0deg,#0a0204f5,#0a0204bd 44%,#14000029 84%)}.hero-terminal{display:none!important}.hero-copy{align-items:flex-end;width:100%;max-width:100%;min-height:100vh;min-height:100dvh;padding-top:calc(var(--m-header-total) + 18px);padding-bottom:calc(88px + var(--m-safe-bottom));padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.hero-eyebrow{font-size:11px;line-height:1.5;letter-spacing:.12em;overflow-wrap:anywhere}.hero-copy h1{font-size:clamp(30px,8.4vw,46px);overflow-wrap:anywhere}.hero-copy p{font-size:15px;line-height:1.65;overflow-wrap:anywhere}.hero-actions{gap:10px}.hero-actions>a{flex:1 1 auto;min-height:48px;white-space:normal;text-align:center}.button-primary,.button-secondary,.cta-button{min-height:48px;padding-left:16px;padding-right:16px;white-space:normal;text-align:center}.scroll-cue{left:max(var(--m-gutter),var(--m-safe-left));bottom:calc(20px + var(--m-safe-bottom));font-size:10px;letter-spacing:.1em}.hydra-notice{top:calc(var(--m-header-total) + 10px);left:max(12px,var(--m-safe-left));right:max(12px,var(--m-safe-right));width:auto;max-width:none;max-height:45dvh;overflow-y:auto;padding:18px 46px 18px 16px;transform:none}.site-shell:has(>.hydra-ribbon) .hydra-notice{top:calc(var(--m-header-total) + 46px)}.hydra-notice small,.telemetry-pop small{font-size:10px;overflow-wrap:anywhere}.hydra-notice strong{font-size:12px;line-height:1.55;overflow-wrap:anywhere}.hydra-notice-line{display:block;margin-top:8px;font-size:10px;line-height:1.5;overflow-wrap:anywhere}.icon-button{top:4px;right:4px;width:44px;height:44px}.telemetry-pop,.telemetry-pop-1{left:max(12px,var(--m-safe-left));right:max(12px,var(--m-safe-right));bottom:calc(72px + var(--m-safe-bottom));width:auto;max-width:none;max-height:32dvh;overflow-y:auto;padding:16px 46px 16px 14px}.telemetry-pop code{font-size:11px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}.whisper-button{left:max(12px,var(--m-safe-left));right:max(12px,var(--m-safe-right));bottom:calc(12px + var(--m-safe-bottom));width:auto;max-width:none;min-height:44px;padding:10px 12px;font-size:10px;line-height:1.45;text-align:left;white-space:normal;overflow-wrap:anywhere}.capabilities-section,.live-section,.utility-section,.pricing-section,.login-section{width:100%;padding-top:64px;padding-bottom:64px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.section-heading{margin-bottom:32px}.section-heading h2,.resilience-statement h2{font-size:clamp(26px,7vw,36px);overflow-wrap:anywhere}.section-heading p,.resilience-statement p{font-size:14px;line-height:1.7}.capability-grid,.live-grid,.resilience-grid,.utility-list,.pricing-layout,.login-layout,.contact-grid,.pricing-grid,.projects-grid,.platform-grid,.vpn-plans,.vpn-plans--five{grid-template-columns:1fr}.capability-item article,.capability-item:nth-child(2n) article{padding:28px 0}.capability-number{margin-bottom:18px;font-size:12px}.capability-item h3{font-size:22px;overflow-wrap:anywhere}.capability-item p{font-size:14px;line-height:1.7}.capability-item li{font-size:13px;line-height:1.55}.live-widget{min-height:0;padding:18px 16px}.live-widget>header{flex-wrap:wrap;gap:8px}.live-widget h3{font-size:14px}.live-widget header>span{font-size:10px}.live-widget header button{width:44px;height:44px;margin-left:auto}.location-result{padding-top:22px}.location-result strong{font-size:24px;overflow-wrap:anywhere}.location-result p{font-size:13px}.location-result small{margin-top:18px;font-size:11px}.weather-main{gap:14px;padding:18px 0 14px}.weather-main>strong{font-size:clamp(42px,12vw,52px)}.weather-main>span{font-size:13px}.weather-meta,.forecast-row span{font-size:11px}.forecast-row{margin-top:18px}.news-list>a,.news-list>div{grid-template-columns:68px minmax(0,1fr);gap:2px 10px;min-height:44px;align-items:center;padding:14px 0}.news-list time{font-size:10px}.news-list strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12px;line-height:1.45;white-space:normal}.news-list small{font-size:10px}.widget-locate{min-height:44px;padding:10px 14px;font-size:13px;white-space:normal}.widget-error,.widget-empty,.danger-status p{font-size:13px}.danger-status{padding-top:24px}.danger-status strong{font-size:18px}.resilience-section{padding-top:64px;padding-bottom:64px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.resilience-grid{margin-top:36px}.resilience-cell{min-height:0;padding:22px 18px}.resilience-cell strong{margin-top:20px;font-size:16px}.resilience-cell span{font-size:13px}.utility-list>div,.utility-list>div:nth-child(2n){padding:22px 0;border-right:0}.utility-list span,.utility-list strong{font-size:14px}.trial-card{min-height:0;padding:24px 18px}.trial-card>strong{font-size:38px}.trial-card a{min-height:44px;font-size:13px}.plan-row{padding:18px 0}.plan-row>span{font-size:17px}.plan-row>strong{font-size:21px}.text-link{min-height:44px;margin-top:24px}.login-options>a{min-height:56px;padding:18px 14px}.login-options>a small{max-width:none;font-size:12px}.login-options>p{padding:16px 14px;font-size:12px}.telegram-card{min-height:0;padding:22px 18px}.telegram-card h3{font-size:19px}.telegram-card>p{font-size:13px}.terminal-shell{max-width:100%;overflow:hidden}.terminal-title{min-height:44px;padding:0 12px;font-size:11px;letter-spacing:.06em}.terminal-title span{overflow-wrap:anywhere}.terminal-output{height:auto;min-height:120px;max-height:34dvh}.terminal-output code{font-size:11px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}.terminal-form{min-height:48px;padding:6px 12px;font-size:14px}.terminal-form input{min-height:44px;font-size:16px}.site-footer{grid-template-columns:1fr 1fr;gap:28px 16px;padding-top:48px;padding-bottom:calc(28px + var(--m-safe-bottom));padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.footer-brand,.footer-bottom{grid-column:1 / -1}.footer-brand span{font-size:12px}.site-footer>div>strong{font-size:12px}.site-footer a{display:inline-flex;align-items:center;min-height:44px;font-size:13px}.footer-bottom{flex-direction:column;align-items:flex-start;gap:8px;margin-top:16px;font-size:11px;line-height:1.55;letter-spacing:.04em}.page-header{padding-top:calc(10px + var(--m-safe-top));padding-bottom:10px}.page-nav{gap:10px;padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.logo-link{min-height:44px;font-size:15px;flex-wrap:wrap}.page-nav-meta{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:100%;min-width:0}.nav-meta-line{max-width:100%;font:10px/1.45 Consolas,Courier New,monospace;letter-spacing:.04em;overflow-wrap:anywhere}.nav-links{flex-direction:row;flex-wrap:wrap;justify-content:flex-start;gap:2px 14px;width:100%;padding-top:4px;border-top:1px solid var(--line)}.nav-links a{display:inline-flex;align-items:center;min-height:44px;font-size:13px}.page-content{padding:32px max(var(--m-gutter),var(--m-safe-left))}.page-title{margin-bottom:32px}.page-title h1{font-size:clamp(28px,8vw,36px);overflow-wrap:anywhere}.page-subtitle,.doc-intro,.intro-section{font-size:14px;line-height:1.7}.doc-intro,.intro-section,.notes-section,.how-to-pay{padding:18px 16px;margin-bottom:32px}.doc-section{margin-bottom:36px}.doc-section h2,.comparison-section h2,.how-to-pay h2{font-size:20px;overflow-wrap:anywhere}.doc-section h3,.doc-subtitle{font-size:16px}.doc-section p,.doc-section li,.how-to-pay li,.notes-section li,.features li,.howto-list p,.doc-hint,.app-description{font-size:14px;line-height:1.7}.doc-section code,.howto-list code{font-size:12px;overflow-wrap:anywhere}.contact-card,.pricing-card,.project-card,.platform-card,.vpn-plan-card,.project-future,.install-note{padding:20px 16px}.contact-link{display:inline-flex;align-items:center;min-height:44px;font-size:14px}.project-links a{min-height:44px;padding:8px 12px;font-size:14px}.app-header-actions .button-primary,.app-header-actions .button-secondary{flex:1 1 100%;min-height:48px;padding:10px 16px}.howto-list li{padding-left:40px}.howto-list li:before{width:30px;height:30px}table.comparison-table,table.terms-table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;font-size:13px}.comparison-table thead,.comparison-table tbody,.terms-table thead,.terms-table tbody{display:table;width:100%;min-width:520px}.comparison-table th,.comparison-table td,.terms-table th,.terms-table td{padding:12px 10px;font-size:13px;white-space:normal;overflow-wrap:anywhere}.page-footer{padding-top:40px;padding-bottom:calc(28px + var(--m-safe-bottom));padding-left:max(var(--m-gutter),var(--m-safe-left));padding-right:max(var(--m-gutter),var(--m-safe-right))}.footer-columns{grid-template-columns:1fr 1fr;gap:24px 16px;margin-bottom:28px}.footer-columns>div,.footer-intelligence{min-width:0}.footer-columns a{display:inline-flex;align-items:center;min-height:44px;margin-bottom:0;font-size:13px;overflow-wrap:anywhere}.footer-columns p{font-size:12px;line-height:1.6;overflow-wrap:anywhere}.footer-bottom{justify-content:flex-start;flex-wrap:wrap;gap:6px 12px;font-size:11px;line-height:1.6}.footer-branch-tag,.hydra-footer-line{overflow-wrap:anywhere}[role=dialog]:not(.mobile-zola-sheet),[role=alertdialog],.modal,.modal-overlay,.dialog,.popup{max-width:calc(100% - 24px - var(--m-safe-left) - var(--m-safe-right));max-height:calc(100dvh - 32px - var(--m-safe-top) - var(--m-safe-bottom));overflow-y:auto;padding-bottom:calc(16px + var(--m-safe-bottom));overscroll-behavior:contain}[role=dialog] button,[role=alertdialog] button,.modal button,.dialog button{min-height:44px}:root[data-hydra=active] .clearance-badge,.hydra-mode .clearance-badge{border-color:#dc26268c;color:#fecaca}.terminal-shell-hydra .terminal-title{font-size:10px}.terminal-shell-hydra .terminal-output code{font-size:11px}}@media(max-width:480px){:root{--m-gutter: 14px;--m-header-total: calc(132px + var(--m-safe-top))}.hero-actions{flex-direction:column;align-items:stretch}.hero-actions>a{width:100%;flex:1 1 auto}.hero-copy{padding-top:calc(var(--m-header-total) + 14px);padding-bottom:calc(84px + var(--m-safe-bottom))}.hero-copy h1{font-size:clamp(28px,9vw,38px)}.section-heading h2,.resilience-statement h2{font-size:clamp(24px,7.4vw,30px)}.site-footer,.footer-columns{grid-template-columns:1fr;gap:24px}.clearance-badge{font-size:9px}.clearance-badge small{font-size:10px}.hydra-ribbon{font-size:9px;gap:2px 8px}.hydra-notice{padding:16px 44px 16px 14px}.scene-layer{top:0;right:0;bottom:0;left:0}}@media(max-width:360px){:root{--m-gutter: 12px}.brand-name{font-size:11px;letter-spacing:.12em}.entry-actions{gap:4px}.entry-link{width:44px;min-width:44px}.hero-copy h1{font-size:28px}.hero-eyebrow{font-size:10px}.weather-main>strong{font-size:40px}.forecast-row{gap:6px}.forecast-row b{font-size:10px}.news-list>a,.news-list>div{grid-template-columns:56px minmax(0,1fr);gap:2px 8px}.clearance-badge small{font-size:9px}.hydra-glyphs{letter-spacing:0;font-size:9px}.plan-row>span{font-size:15px}.plan-row>strong{font-size:18px}.footer-columns{grid-template-columns:1fr}}@media(max-width:900px)and (max-height:500px)and (orientation:landscape){.hero-section,.hero-copy{min-height:auto}.hero-copy{padding-top:calc(var(--m-header-total) + 12px);padding-bottom:44px}.scene-layer{opacity:.6}.hydra-notice{max-height:60dvh}}@media(hover:none)and (pointer:coarse){.entry-link:hover,.button-primary:hover,.button-secondary:hover,.cta-button:hover,.widget-locate:hover,.site-footer a:hover,.footer-columns a:hover,.nav-links a:hover{transform:none}a,button,input{-webkit-tap-highlight-color:transparent}}@media(prefers-reduced-motion:reduce){html,body,.site-shell,.hero-section,.hero-copy{scroll-behavior:auto!important}*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.scroll-cue span{animation:none!important;transform:scaleX(1)}.widget-skeleton i{animation:none!important;opacity:.7}}.mobile-zola-toggle,.mobile-zola-layer{display:none}@media(max-width:768px){.mobile-zola-toggle{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;width:100%;font-size:14px}.mobile-zola-layer{display:block;position:fixed;top:0;right:0;bottom:0;left:0;z-index:100}.mobile-zola-backdrop{position:absolute;top:0;right:0;bottom:0;left:0;background:#05070ab8}.mobile-zola-sheet{display:block;position:absolute;left:0;right:0;bottom:0;max-width:100%;max-height:72dvh;overflow-y:auto;padding:16px 16px calc(16px + var(--m-safe-bottom, env(safe-area-inset-bottom, 0px)));background:#070b12;border-top:1px solid rgba(0,229,255,.35);box-shadow:0 -18px 48px #000000bf;overscroll-behavior:contain}.mobile-zola-close{display:block;width:100%;min-height:44px;margin-top:12px;background:transparent;color:#9fb3c8;border:1px solid rgba(159,179,200,.35);border-radius:6px;font-size:14px}:root[data-hydra=active] .mobile-zola-sheet{border-top-color:#ff3c3c80}}
+RADAR_FILE_63
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/public_pages.py"
-cat > "radar/web/public_pages.py" <<'RADAR_FILE_63'
+cat > "radar/web/public_pages.py" <<'RADAR_FILE_64'
 """Публичные страницы сервиса: Privacy, Terms, Support, Pricing.
 
 Все страницы рендерятся без авторизации. Контент адаптирован из шаблонов telegra.ph
@@ -34193,9 +34425,9 @@ def render_pricing_page() -> str:
         "Оповещения бесплатно навсегда. Актуальные тарифы подписки и порядок оформления",
         _with_plans(PRICING_CONTENT),
     )
-RADAR_FILE_63
+RADAR_FILE_64
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/widgets.py"
-cat > "radar/web/widgets.py" <<'RADAR_FILE_64'
+cat > "radar/web/widgets.py" <<'RADAR_FILE_65'
 """Telegram Mini App widgets API: Weather, News, Danger status.
 
 Provides /api/widget/* endpoints for Telegram Mini App integration.
@@ -34871,9 +35103,9 @@ def routes(web_module):
 
 __all__ = ["routes", "WIDGET_JS", "widget_location", "widget_reverse",
            "widget_weather", "widget_news", "widget_danger"]
-RADAR_FILE_64
+RADAR_FILE_65
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/db/__init__.py"
-cat > "radar/db/__init__.py" <<'RADAR_FILE_65'
+cat > "radar/db/__init__.py" <<'RADAR_FILE_66'
 """Слой базы данных: модели, подключение, репозиторий."""
 
 # --------------------------------------------------------------------------
@@ -34906,9 +35138,9 @@ __all__ = [
     "create_schema", "dispose", "get_engine", "session", "session_factory",
     "stamp_alembic", "wait_ready",
 ]
-RADAR_FILE_65
+RADAR_FILE_66
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/db/models.py"
-cat > "radar/db/models.py" <<'RADAR_FILE_66'
+cat > "radar/db/models.py" <<'RADAR_FILE_67'
 """Схема базы данных.
 
 Перенос с JSON-хранилища версий 3.x: структура повторяет прежние сущности,
@@ -35290,9 +35522,9 @@ class ChatWarning(Base):
         DateTime(timezone=True), default=utcnow
     )
 
-RADAR_FILE_66
+RADAR_FILE_67
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/db/engine.py"
-cat > "radar/db/engine.py" <<'RADAR_FILE_67'
+cat > "radar/db/engine.py" <<'RADAR_FILE_68'
 """Подключение к PostgreSQL: движок, фабрика сессий, ожидание готовности базы.
 
 Функция называется `get_engine`, а не `engine`, намеренно: имя `engine`
@@ -35832,9 +36064,9 @@ async def dispose() -> None:
         await _engine.dispose()
         _engine = None
         _session_factory = None
-RADAR_FILE_67
+RADAR_FILE_68
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/db/repo.py"
-cat > "radar/db/repo.py" <<'RADAR_FILE_68'
+cat > "radar/db/repo.py" <<'RADAR_FILE_69'
 """Репозиторий: чтение и запись данных в PostgreSQL.
 
 Стратегия
@@ -36863,9 +37095,9 @@ async def warn_reset(chat_id: int, user_id: int) -> None:
         if row is not None:
             row.count = 0
 
-RADAR_FILE_68
+RADAR_FILE_69
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/db/importer.py"
-cat > "radar/db/importer.py" <<'RADAR_FILE_69'
+cat > "radar/db/importer.py" <<'RADAR_FILE_70'
 """Импорт данных из JSON-хранилища версии 3.x в PostgreSQL.
 
 Запускается автоматически при первом старте 4.x, если база пуста, а файл
@@ -37014,9 +37246,9 @@ async def run(path: str | None = None) -> dict[str, int]:
         "Обновитесь сначала до 4.6.0 — она перенесёт данные, — "
         "и только затем на текущую версию."
     )
-RADAR_FILE_69
+RADAR_FILE_70
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/db/transfer.py"
-cat > "radar/db/transfer.py" <<'RADAR_FILE_70'
+cat > "radar/db/transfer.py" <<'RADAR_FILE_71'
 """Перенос данных между SQLite и PostgreSQL (с 5.9).
 
 До 5.9 смена базы в установщике давала пустую новую базу: старая
@@ -37228,9 +37460,9 @@ async def _reset_sequences(connection: Any) -> None:
                 f"SELECT setval(:sequence, GREATEST(COALESCE((SELECT MAX({column.name}) "
                 f"FROM {table.name}), 1), 1), COALESCE((SELECT MAX({column.name}) "
                 f"FROM {table.name}), 0) >= 1)"), {"sequence": sequence})
-RADAR_FILE_70
+RADAR_FILE_71
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/doctor.py"
-cat > "radar/doctor.py" <<'RADAR_FILE_71'
+cat > "radar/doctor.py" <<'RADAR_FILE_72'
 #!/usr/bin/env python3
 """Проверка готовности системы до запуска бота.
 
@@ -37762,9 +37994,9 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_71
+RADAR_FILE_72
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/env.py"
-cat > "migrations/env.py" <<'RADAR_FILE_72'
+cat > "migrations/env.py" <<'RADAR_FILE_73'
 """Окружение Alembic: берёт строку подключения из конфигурации проекта."""
 
 from __future__ import annotations
@@ -37824,9 +38056,9 @@ if context.is_offline_mode():
     run_offline()
 else:
     asyncio.run(run_online_async())
-RADAR_FILE_72
+RADAR_FILE_73
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/script.py.mako"
-cat > "migrations/script.py.mako" <<'RADAR_FILE_73'
+cat > "migrations/script.py.mako" <<'RADAR_FILE_74'
 """${message}
 
 Revision ID: ${up_revision}
@@ -37851,9 +38083,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     ${downgrades if downgrades else "pass"}
-RADAR_FILE_73
+RADAR_FILE_74
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/versions/0001_initial.py"
-cat > "migrations/versions/0001_initial.py" <<'RADAR_FILE_74'
+cat > "migrations/versions/0001_initial.py" <<'RADAR_FILE_75'
 """Начальная схема версии 4.0
 
 Revision ID: 0001_initial
@@ -38020,9 +38252,9 @@ def downgrade() -> None:
     op.drop_table("sources")
     op.drop_table("locations")
     op.drop_table("users")
-RADAR_FILE_74
+RADAR_FILE_75
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/versions/0002_short_links.py"
-cat > "migrations/versions/0002_short_links.py" <<'RADAR_FILE_75'
+cat > "migrations/versions/0002_short_links.py" <<'RADAR_FILE_76'
 """Короткие ссылки.
 
 Отдельная таблица, а не поле в events: ссылку сокращают и для подборки,
@@ -38062,9 +38294,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("short_links")
-RADAR_FILE_75
+RADAR_FILE_76
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/versions/0003_promo_codes.py"
-cat > "migrations/versions/0003_promo_codes.py" <<'RADAR_FILE_76'
+cat > "migrations/versions/0003_promo_codes.py" <<'RADAR_FILE_77'
 """Промокоды партнёрских проектов.
 
 Уникальность пары «проект + пользователь» задана в схеме, а не только
@@ -38112,9 +38344,9 @@ def downgrade() -> None:
     op.drop_index("ix_promo_codes_user_key", table_name="promo_codes")
     op.drop_index("ix_promo_codes_project", table_name="promo_codes")
     op.drop_table("promo_codes")
-RADAR_FILE_76
+RADAR_FILE_77
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/versions/0004_lang_and_media_quota.py"
-cat > "migrations/versions/0004_lang_and_media_quota.py" <<'RADAR_FILE_77'
+cat > "migrations/versions/0004_lang_and_media_quota.py" <<'RADAR_FILE_78'
 """Язык интерфейса и квоты загрузки видео.
 
 Поле `lang` пустое у всех, кто уже пользуется ботом, — это и есть признак
@@ -38159,9 +38391,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("media_quota")
     op.drop_column("users", "lang")
-RADAR_FILE_77
+RADAR_FILE_78
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/versions/0005_subscription_state.py"
-cat > "migrations/versions/0005_subscription_state.py" <<'RADAR_FILE_78'
+cat > "migrations/versions/0005_subscription_state.py" <<'RADAR_FILE_79'
 """Общая подписка и медиаквота сохраняются в профиле пользователя.
 
 До этой миграции значения жили только в памяти: перезапуск позволял получить
@@ -38200,9 +38432,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_column("users", "media_quota")
     op.drop_column("users", "sub")
-RADAR_FILE_78
+RADAR_FILE_79
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "migrations/versions/0006_user_music.py"
-cat > "migrations/versions/0006_user_music.py" <<'RADAR_FILE_79'
+cat > "migrations/versions/0006_user_music.py" <<'RADAR_FILE_80'
 """Музыкальное состояние пользователя сохраняется между перезапусками.
 
 Здесь личные файлы, избранное внешнего каталога, история и настройки профиля.
@@ -38231,9 +38463,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_column("users", "music")
-RADAR_FILE_79
+RADAR_FILE_80
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/__init__.py"
-cat > "radar/platforms/__init__.py" <<'RADAR_FILE_80'
+cat > "radar/platforms/__init__.py" <<'RADAR_FILE_81'
 """Адаптеры мессенджеров: единый формат событий поверх разных API."""
 
 # --------------------------------------------------------------------------
@@ -38259,9 +38491,9 @@ __all__ = [
     "Button", "EventKind", "InboundEvent", "Keyboard", "OutboundMessage",
     "Transport", "MaxTransport",
 ]
-RADAR_FILE_80
+RADAR_FILE_81
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/base.py"
-cat > "radar/platforms/base.py" <<'RADAR_FILE_81'
+cat > "radar/platforms/base.py" <<'RADAR_FILE_82'
 """Единый формат событий и ответов, общий для всех мессенджеров.
 
 Ядро системы — разбор новостей, сопоставление с локациями, роли, погода —
@@ -38386,9 +38618,9 @@ class Transport(Protocol):
 
     def render(self, text: str) -> str:
         """Привести общую HTML-разметку к возможностям платформы."""
-RADAR_FILE_81
+RADAR_FILE_82
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/max.py"
-cat > "radar/platforms/max.py" <<'RADAR_FILE_82'
+cat > "radar/platforms/max.py" <<'RADAR_FILE_83'
 """Адаптер мессенджера MAX.
 
 ⚠️ НАПИСАН ПО ДОКУМЕНТАЦИИ, НА ЖИВОМ СЕРВЕРЕ НЕ ПРОВЕРЕН.
@@ -38829,9 +39061,9 @@ class MaxTransport:
         self._running = False
         if self._session is not None and not self._session.closed:
             await self._session.close()
-RADAR_FILE_82
+RADAR_FILE_83
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/maxbot.py"
-cat > "radar/platforms/maxbot.py" <<'RADAR_FILE_83'
+cat > "radar/platforms/maxbot.py" <<'RADAR_FILE_84'
 """Ответчик MAX (4.9.9.4; полноценный вход в общий аккаунт — 5.7).
 
 ⚠️ НА ЖИВОМ СЕРВЕРЕ НЕ ПРОВЕРЕН — как и весь адаптер MAX.
@@ -38950,9 +39182,9 @@ def enabled() -> bool:
     from .. import features
 
     return features.enabled("platform_max") and bool(config.MAX_BOT_TOKEN)
-RADAR_FILE_83
+RADAR_FILE_84
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/discord.py"
-cat > "radar/platforms/discord.py" <<'RADAR_FILE_84'
+cat > "radar/platforms/discord.py" <<'RADAR_FILE_85'
 """Адаптер Discord (с 5.5): канал сообщества, а не оповещения по адресам.
 
 ⚠️ НАПИСАН ПО ИСХОДНИКАМ discord.py, С ЖИВЫМ DISCORD НЕ ПРОВЕРЕН.
@@ -39523,9 +39755,9 @@ class DiscordTransport:
         self._stopping = True
         if self.session is not None:
             await self.session.close()
-RADAR_FILE_84
+RADAR_FILE_85
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/discordbot.py"
-cat > "radar/platforms/discordbot.py" <<'RADAR_FILE_85'
+cat > "radar/platforms/discordbot.py" <<'RADAR_FILE_86'
 """Discord как канал сообщества: сводки и статус системы (с 5.5).
 
 ⚠️ С ЖИВЫМ DISCORD НЕ ПРОВЕРЕН.
@@ -40088,9 +40320,9 @@ async def community(transport: Any) -> None:
         except Exception:  # noqa: BLE001
             log.warning("Discord: публикация в канал не удалась", exc_info=True)
         await asyncio.sleep(CHECK_EVERY)
-RADAR_FILE_85
+RADAR_FILE_86
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/vk.py"
-cat > "radar/platforms/vk.py" <<'RADAR_FILE_86'
+cat > "radar/platforms/vk.py" <<'RADAR_FILE_87'
 """Адаптер ВКонтакте как мессенджера (с 5.6, раздел 7.0 дорожной карты).
 
 ⚠️ СВЕРЕН С ИСХОДНИКАМИ vkbottle, С ЖИВЫМ СООБЩЕСТВОМ НЕ ПРОВЕРЕН.
@@ -40352,9 +40584,9 @@ class VkTransport:
         self._stopping = True
         if self.session is not None:
             await self.session.close()
-RADAR_FILE_86
+RADAR_FILE_87
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/vkbot.py"
-cat > "radar/platforms/vkbot.py" <<'RADAR_FILE_87'
+cat > "radar/platforms/vkbot.py" <<'RADAR_FILE_88'
 """Ответчик ВКонтакте (5.6; полноценный вход в общий аккаунт — 5.7).
 
 ⚠️ С ЖИВЫМ СООБЩЕСТВОМ НЕ ПРОВЕРЕН.
@@ -40414,9 +40646,9 @@ async def reply(event: InboundEvent, transport: Any) -> None:
     text = await answer(event)
     if text and not await transport.send(event.chat_id, OutboundMessage(text=text)):
         log.warning("VK: ответ не доставлен")
-RADAR_FILE_87
+RADAR_FILE_88
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/platforms/textbot.py"
-cat > "radar/platforms/textbot.py" <<'RADAR_FILE_88'
+cat > "radar/platforms/textbot.py" <<'RADAR_FILE_89'
 """Общий текстовый ответчик для сетей без Telegram-интерфейса (с 5.7).
 
 ⚠️ С ЖИВЫМИ ВК И MAX НЕ ПРОВЕРЕН.
@@ -40693,9 +40925,9 @@ async def answer(platform: str, external_id: str | int, text: str = "", *,
         return status_text(lang) + "\n\n" + _t("text.disclaimer", lang, DISCLAIMER)
 
     return help_text(lang, bool((user or {}).get("locs")))
-RADAR_FILE_88
+RADAR_FILE_89
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/links.py"
-cat > "radar/links.py" <<'RADAR_FILE_89'
+cat > "radar/links.py" <<'RADAR_FILE_90'
 """Общий аккаунт одного человека в разных сетях (с 5.6, в обе стороны — с 5.7).
 
 Один человек — один профиль: адреса, настройки, роль и подписка. Telegram,
@@ -41212,9 +41444,9 @@ async def handle_text(platform: str, external_id: str | int, text: str,
         return f"❌ {reason}"
     return proposal_text(theirs, lang) + "\n\n" + _t(
         "link.answer", lang, "Ответьте «да» или «нет».")
-RADAR_FILE_89
+RADAR_FILE_90
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/mirror.py"
-cat > "radar/mirror.py" <<'RADAR_FILE_90'
+cat > "radar/mirror.py" <<'RADAR_FILE_91'
 """Доставка в сети кроме Telegram и копии тревог (с 5.6).
 
 Тревога, уже доставленная в Telegram, уходит копией на аккаунты ВК и MAX,
@@ -41324,9 +41556,9 @@ async def drain() -> None:
     """Дождаться отправленных копий — для тестов и корректной остановки."""
     while _tasks:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
-RADAR_FILE_90
+RADAR_FILE_91
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/linking.py"
-cat > "radar/handlers/linking.py" <<'RADAR_FILE_91'
+cat > "radar/handlers/linking.py" <<'RADAR_FILE_92'
 """Общий аккаунт в Telegram-боте: привязка других сетей (5.6, в обе стороны — 5.7).
 
 Здесь можно и выдать код (его вводят в ВК, MAX или Discord), и ввести код,
@@ -41468,9 +41700,9 @@ async def decide(call: CallbackQuery, user: dict) -> None:
     await call.answer()
     asyncio.get_running_loop().create_task(links.announce(owner, links.TELEGRAM))
     await safe_edit(call, esc(links.linked_text(lang)), None)
-RADAR_FILE_91
+RADAR_FILE_92
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/storage.py"
-cat > "radar/storage.py" <<'RADAR_FILE_92'
+cat > "radar/storage.py" <<'RADAR_FILE_93'
 """Рабочий набор данных: словари в памяти поверх PostgreSQL.
 
 Обработчики работают с обычными словарями, как в версиях 3.x, — сигнатуры
@@ -41665,9 +41897,9 @@ async def meta_get(key: str, default: Any = None) -> Any:
 
 async def meta_set(key: str, value: Any) -> None:
     await repo.set_meta(key, value)
-RADAR_FILE_92
+RADAR_FILE_93
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/exporting.py"
-cat > "radar/exporting.py" <<'RADAR_FILE_93'
+cat > "radar/exporting.py" <<'RADAR_FILE_94'
 """Обмен списками источников: экспорт в файл и импорт обратно.
 
 Формат намеренно простой и версионированный, чтобы файл, выгруженный сегодня,
@@ -41873,9 +42105,9 @@ def merge(
             added_rss += 1
 
     return added_channels, added_rss
-RADAR_FILE_93
+RADAR_FILE_94
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/ai.py"
-cat > "radar/ai.py" <<'RADAR_FILE_94'
+cat > "radar/ai.py" <<'RADAR_FILE_95'
 """Слой Google Gemini: автовыбор модели, совместимость поколений, экономия квоты.
 
 Устойчивость к отключению моделей
@@ -42784,9 +43016,9 @@ async def summarize_topic(title: str, entries: Sequence[str]) -> str:
     except Exception as exc:  # noqa: BLE001
         log.info("Пересказ темы «%s» не получился: %s", title, exc)
         return ""
-RADAR_FILE_94
+RADAR_FILE_95
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/geocode.py"
-cat > "radar/geocode.py" <<'RADAR_FILE_95'
+cat > "radar/geocode.py" <<'RADAR_FILE_96'
 """Обратное геокодирование (Nominatim) с бережным соблюдением лимита 1 запрос/сек."""
 
 # --------------------------------------------------------------------------
@@ -43025,9 +43257,9 @@ async def forward(
     # в Nominatim адреса появляются.
     _FORWARD.put(key, [dict(item) for item in results])
     return results
-RADAR_FILE_95
+RADAR_FILE_96
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/weather.py"
-cat > "radar/weather.py" <<'RADAR_FILE_96'
+cat > "radar/weather.py" <<'RADAR_FILE_97'
 """Погода Open-Meteo: получение данных и оформление сводки.
 
 Разбор ответа и вёрстка разделены: `fetch` ходит в сеть, `render` — чистая
@@ -43529,9 +43761,9 @@ async def deliver(
             log.exception("Картинка погоды не ушла, отправляю текстом")
 
     await send_html(chat_id, render(data, title, lang), markup)
-RADAR_FILE_96
+RADAR_FILE_97
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/sources.py"
-cat > "radar/sources.py" <<'RADAR_FILE_97'
+cat > "radar/sources.py" <<'RADAR_FILE_98'
 """Сбор сообщений из источников: публичные Telegram-каналы и RSS-ленты СМИ."""
 
 # --------------------------------------------------------------------------
@@ -43910,9 +44142,9 @@ async def fetch_vk(
         link = f"https://vk.com/wall{owner}_{post_id}" if owner and post_id else ""
         items.append(Item(source=f"vk/{identifier}", text=text, kind="vk", link=link))
     return items
-RADAR_FILE_97
+RADAR_FILE_98
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/sourceedit.py"
-cat > "radar/sourceedit.py" <<'RADAR_FILE_98'
+cat > "radar/sourceedit.py" <<'RADAR_FILE_99'
 #!/usr/bin/env python3
 """Правка списка источников: добавление, удаление, проверка формата.
 
@@ -44056,9 +44288,9 @@ def listing(kind: str) -> list[str]:
 
 def counts() -> dict[str, int]:
     return {kind: len(_bucket(kind) or []) for kind in KINDS}
-RADAR_FILE_98
+RADAR_FILE_99
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/filedrop.py"
-cat > "radar/filedrop.py" <<'RADAR_FILE_99'
+cat > "radar/filedrop.py" <<'RADAR_FILE_100'
 #!/usr/bin/env python3
 """Выдача крупных файлов по ссылке.
 
@@ -44421,9 +44653,9 @@ def summary() -> str:
         lines.append(f"• {item.name} — {item.size_mb:.0f} МБ, "
                      f"осталось {item.hours_left:.0f} ч")
     return "\n".join(lines)
-RADAR_FILE_99
+RADAR_FILE_100
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/agents.py"
-cat > "radar/agents.py" <<'RADAR_FILE_100'
+cat > "radar/agents.py" <<'RADAR_FILE_101'
 #!/usr/bin/env python3
 """Свои агенты ИИ: несколько сервисов вместо одного.
 
@@ -44638,9 +44870,9 @@ def forget(slot: int) -> bool:
         secrets.write(LEGACY_KEY_ENV, "")
     log.info("Свой агент в слоте %s удалён", slot)
     return True
-RADAR_FILE_100
+RADAR_FILE_101
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/aistar.py"
-cat > "radar/aistar.py" <<'RADAR_FILE_101'
+cat > "radar/aistar.py" <<'RADAR_FILE_102'
 """AI Star: активация подписки по коду доступа и каталог агентов.
 
 Откуда протокол
@@ -45039,9 +45271,9 @@ def save_api_key(token: str) -> bool:
 def choose_model(model_id: str) -> bool:
     """Запоминает выбранного агента AI Star без перезапуска."""
     return provider.set_model(provider.AI_STAR, model_id)
-RADAR_FILE_101
+RADAR_FILE_102
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/redeem.py"
-cat > "radar/redeem.py" <<'RADAR_FILE_102'
+cat > "radar/redeem.py" <<'RADAR_FILE_103'
 #!/usr/bin/env python3
 """Погашение кодов, выданных на стороне.
 
@@ -45202,9 +45434,9 @@ async def summary() -> str:
         return "Кодов пока нет."
     used = sum(1 for item in items if item.get("used_by"))
     return f"Кодов: {len(items)}, погашено: {used}, свободно: {len(items) - used}"
-RADAR_FILE_102
+RADAR_FILE_103
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/tg.py"
-cat > "radar/tg.py" <<'RADAR_FILE_103'
+cat > "radar/tg.py" <<'RADAR_FILE_104'
 """Экземпляр бота и безопасные обёртки отправки сообщений."""
 
 # --------------------------------------------------------------------------
@@ -45384,9 +45616,9 @@ async def safe_edit(
         await send_html(
             call.message.chat.id, chunk, markup if index == len(chunks) - 1 else None
         )
-RADAR_FILE_103
+RADAR_FILE_104
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/timezones.py"
-cat > "radar/timezones.py" <<'RADAR_FILE_104'
+cat > "radar/timezones.py" <<'RADAR_FILE_105'
 #!/usr/bin/env python3
 """Часовой пояс пользователя.
 
@@ -45529,9 +45761,9 @@ def local_now(user: dict[str, Any] | None, now_utc: datetime) -> datetime:
 def user_label(user: dict[str, Any] | None, lang: str = "ru") -> str:
     """Подпись пояса пользователя для кнопок и сводок."""
     return label(offset_of(user), lang)
-RADAR_FILE_104
+RADAR_FILE_105
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/keyboards.py"
-cat > "radar/keyboards.py" <<'RADAR_FILE_105'
+cat > "radar/keyboards.py" <<'RADAR_FILE_106'
 """Инлайн-клавиатуры. Формат callback_data: «раздел:действие:аргумент»."""
 
 # --------------------------------------------------------------------------
@@ -46194,9 +46426,9 @@ def queue_item(lang: str = "ru") -> InlineKeyboardMarkup:
                                   callback_data="menu:mod")],
         ]
     )
-RADAR_FILE_105
+RADAR_FILE_106
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/states.py"
-cat > "radar/states.py" <<'RADAR_FILE_106'
+cat > "radar/states.py" <<'RADAR_FILE_107'
 """Состояния FSM."""
 
 # --------------------------------------------------------------------------
@@ -46234,9 +46466,9 @@ class Form(StatesGroup):
     quiet_hours = State()          # интервал тихих часов
     chat_message = State()         # объявление в группу (суперадминистратор)
     chat_invite = State()          # ссылка приглашения в группу
-RADAR_FILE_106
+RADAR_FILE_107
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/middlewares.py"
-cat > "radar/middlewares.py" <<'RADAR_FILE_107'
+cat > "radar/middlewares.py" <<'RADAR_FILE_108'
 """Middleware доступа: регистрация по инвайту и отсев посторонних."""
 
 # --------------------------------------------------------------------------
@@ -46431,9 +46663,9 @@ class AccessMiddleware(BaseMiddleware):
             pass
         except Exception:  # noqa: BLE001
             log.debug("Не удалось спросить про язык")
-RADAR_FILE_107
+RADAR_FILE_108
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/monitor.py"
-cat > "radar/monitor.py" <<'RADAR_FILE_108'
+cat > "radar/monitor.py" <<'RADAR_FILE_109'
 """Фоновый цикл: сбор источников, разбор через ИИ, группировка и рассылка."""
 
 # --------------------------------------------------------------------------
@@ -47430,9 +47662,9 @@ async def _run_once() -> None:
                     return
             elapsed = time.monotonic() - started
             await asyncio.sleep(max(15.0, config.POLL_INTERVAL - elapsed))
-RADAR_FILE_108
+RADAR_FILE_109
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/health.py"
-cat > "radar/health.py" <<'RADAR_FILE_109'
+cat > "radar/health.py" <<'RADAR_FILE_110'
 """Проверка жизни бота для HEALTHCHECK контейнера.
 
 Запускается снаружи процесса — `python -m radar.health` — и потому смотрит
@@ -47497,9 +47729,9 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_109
+RADAR_FILE_110
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/netguard.py"
-cat > "radar/netguard.py" <<'RADAR_FILE_110'
+cat > "radar/netguard.py" <<'RADAR_FILE_111'
 """Куда боту можно ходить по ссылке, присланной человеком.
 
 Ссылку в бот присылает кто угодно, а запрос по ней делает бот — изнутри
@@ -47637,9 +47869,9 @@ async def allowed(url: str) -> bool:
     # Достаточно одного внутреннего адреса, чтобы отказать: имя с двумя
     # записями, одна из которых 127.0.0.1, — это и есть обход проверки.
     return all(is_public_ip(item) for item in addresses)
-RADAR_FILE_110
+RADAR_FILE_111
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/dockerapi.py"
-cat > "radar/dockerapi.py" <<'RADAR_FILE_111'
+cat > "radar/dockerapi.py" <<'RADAR_FILE_112'
 """Общий клиент Docker Engine API поверх Unix-сокета.
 
 Вынесено из `radar/updater.py` в 4.9.8.4: `radar/rustdesk.py` управляет
@@ -47819,9 +48051,9 @@ async def list_containers(session_, prefix: str = "radar") -> list[dict]:
         })
     result.sort(key=lambda row: row["name"])
     return result
-RADAR_FILE_111
+RADAR_FILE_112
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/appapi.py"
-cat > "radar/appapi.py" <<'RADAR_FILE_112'
+cat > "radar/appapi.py" <<'RADAR_FILE_113'
 """API для приложений HydraVPN: вход по коду из бота и выдача подписок (5.9.1).
 
 Приложения — HydraVPN для Android и HydraVPN for Routers — не заводят
@@ -48090,9 +48322,9 @@ async def subscriptions(uid: str | int) -> list[dict[str, Any]]:
 
 __all__ = ["enabled", "issue_code", "exchange", "session_of", "devices", "all_devices", "revoke",
            "revoke_token", "profile", "subscriptions", "CODE_TTL", "MAX_DEVICES"]
-RADAR_FILE_112
+RADAR_FILE_113
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/settingsets.py"
-cat > "radar/settingsets.py" <<'RADAR_FILE_113'
+cat > "radar/settingsets.py" <<'RADAR_FILE_114'
 """Настройки, которые раньше правились только в .env (5.9.2.2).
 
 До 5.9.2.2 в панели можно было изменить ключи ИИ и несколько токенов, а всё
@@ -48333,9 +48565,9 @@ def refine(settings: tuple[Any, ...]) -> tuple[Any, ...]:
         changes.update(REFINE.get(item.key, {}))
         result.append(dataclasses.replace(item, **changes) if changes else item)
     return tuple(result)
-RADAR_FILE_113
+RADAR_FILE_114
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/sourceprune.py"
-cat > "radar/sourceprune.py" <<'RADAR_FILE_114'
+cat > "radar/sourceprune.py" <<'RADAR_FILE_115'
 """Удаление молчащих источников (с 5.9.2.1).
 
 `sourcecheck` находит источники, которые умерли или затихли, но убирать их
@@ -48443,9 +48675,9 @@ def apply(candidates: list[Candidate]) -> list[Candidate]:
 
 
 __all__ = ["Candidate", "DEFAULT_DAYS", "silent_days", "select", "suspicious", "apply"]
-RADAR_FILE_114
+RADAR_FILE_115
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnslots.py"
-cat > "radar/vpnslots.py" <<'RADAR_FILE_115'
+cat > "radar/vpnslots.py" <<'RADAR_FILE_116'
 """Добавление, правка и удаление VPN-панелей (слотов) из веб-панели (5.9.2.1).
 
 До 5.9.2.1 панель можно было завести только правкой десяти отдельных
@@ -48638,9 +48870,9 @@ async def check(number: int) -> tuple[bool, str]:
 
 __all__ = ["KindInfo", "FIELDS", "SECRET_FIELDS", "kinds", "numbers", "read", "configured",
            "free_number", "validate", "save", "issued_on", "remove", "check"]
-RADAR_FILE_115
+RADAR_FILE_116
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/updater.py"
-cat > "radar/updater.py" <<'RADAR_FILE_116'
+cat > "radar/updater.py" <<'RADAR_FILE_117'
 """Обновление системы из веб-панели.
 
 Панель живёт внутри контейнера, а `install.sh` — хостовый скрипт: он
@@ -49056,9 +49288,9 @@ def progress(lines: int = 40) -> tuple[str, str]:
         return "", ""
     latest = items[0]
     return latest.name, logs_module.tail(latest, lines)
-RADAR_FILE_116
+RADAR_FILE_117
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/uploads.py"
-cat > "radar/uploads.py" <<'RADAR_FILE_117'
+cat > "radar/uploads.py" <<'RADAR_FILE_118'
 """Приём присланных файлов: один вход для всех разделов бота.
 
 До 5.9.0.1 у каждого раздела был свой обработчик `F.document`, и работал
@@ -49158,9 +49390,9 @@ def reset() -> None:
 
 __all__ = ["COOKIES", "SOURCES", "EXPECT_TTL", "register", "handler_for",
            "expect", "expected", "done", "classify", "looks_like_cookies", "reset"]
-RADAR_FILE_117
+RADAR_FILE_118
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/wipe.py"
-cat > "radar/wipe.py" <<'RADAR_FILE_118'
+cat > "radar/wipe.py" <<'RADAR_FILE_119'
 """Полное удаление системы с сервера, запускаемое из панели.
 
 Зачем отдельный модуль, а не кнопка в updater: обновление и удаление
@@ -49334,9 +49566,9 @@ async def start(actor: str) -> tuple[bool, str]:
 
     log.warning("ЗАПУЩЕНО ПОЛНОЕ УДАЛЕНИЕ СИСТЕМЫ из панели (%s)", actor)
     return True, ""
-RADAR_FILE_118
+RADAR_FILE_119
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/moderation.py"
-cat > "radar/moderation.py" <<'RADAR_FILE_119'
+cat > "radar/moderation.py" <<'RADAR_FILE_120'
 """Правила модерации групп: решение отдельно от Telegram.
 
 Здесь нет ни aiogram, ни сети — только «текст плюс состояние автора
@@ -49528,9 +49760,9 @@ def describe(decision: Decision, settings: Settings) -> str:
     if decision.delete_message:
         return f"🧹 Удалено: {decision.reason}"
     return ""
-RADAR_FILE_119
+RADAR_FILE_120
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/chatlink.py"
-cat > "radar/chatlink.py" <<'RADAR_FILE_120'
+cat > "radar/chatlink.py" <<'RADAR_FILE_121'
 """Ссылка на группу, где бот работает модератором.
 
 Зачем отдельный модуль: ссылка нужна и боту, и веб-панели, а правило
@@ -49702,9 +49934,9 @@ async def link_for(chat_id: int, bot=None) -> tuple[bool, str]:
         return False, "Telegram не вернул ссылку."
     _cache[chat_id] = link
     return True, link
-RADAR_FILE_120
+RADAR_FILE_121
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cloudstore.py"
-cat > "radar/cloudstore.py" <<'RADAR_FILE_121'
+cat > "radar/cloudstore.py" <<'RADAR_FILE_122'
 """Облачное хранилище музыки по WebDAV (с 4.9.9).
 
 Продолжение внешнего носителя из 4.9.5.4: там каталог музыки выносился
@@ -49967,9 +50199,9 @@ async def check() -> tuple[bool, str]:
     from .music import format_size
 
     return True, f"доступно, свободно {format_size(available)}"
-RADAR_FILE_121
+RADAR_FILE_122
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/rclonerc.py"
-cat > "radar/rclonerc.py" <<'RADAR_FILE_122'
+cat > "radar/rclonerc.py" <<'RADAR_FILE_123'
 """Управляющее API rclone: подключение облаков без терминала (с 4.9.9.1).
 
 В 4.9.9 облако подключалось руками на сервере: `rclone config`, потом
@@ -50273,9 +50505,9 @@ async def check() -> tuple[bool, str]:
     if not ok:
         return False, str(body)
     return True, "управляющее API отвечает"
-RADAR_FILE_122
+RADAR_FILE_123
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/metrics.py"
-cat > "radar/metrics.py" <<'RADAR_FILE_123'
+cat > "radar/metrics.py" <<'RADAR_FILE_124'
 """Метрики и здоровье системы в одном месте (с 4.9.9.3).
 
 Закрывает два пункта раздела 4.9 дорожной карты:
@@ -50576,9 +50808,9 @@ def render(data: dict[str, Any]) -> str:
             lines.append(f"{icon} {esc(row['name'])} — {esc(state)}{esc(tail)}")
 
     return "\n".join(lines)
-RADAR_FILE_123
+RADAR_FILE_124
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/adfilter.py"
-cat > "radar/adfilter.py" <<'RADAR_FILE_124'
+cat > "radar/adfilter.py" <<'RADAR_FILE_125'
 """Реклама VPN-сервисов в пересылаемых текстах (с 4.9.9.3).
 
 Городские каналы и СМИ всё чаще вставляют в посты рекламу VPN:
@@ -50724,9 +50956,9 @@ def split_entries(entries: Iterable[Item]) -> tuple[list[Item], int]:
         if text.strip():
             clean.append(replace(entry, summary=text.strip()))
     return clean, removed
-RADAR_FILE_124
+RADAR_FILE_125
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/musicmeta.py"
-cat > "radar/musicmeta.py" <<'RADAR_FILE_125'
+cat > "radar/musicmeta.py" <<'RADAR_FILE_126'
 """Метаданные треков из открытых баз (с 4.9.9.3).
 
 Пункт 3 раздела 4.9.5 дорожной карты: «источники для подбора». Подбор
@@ -50941,9 +51173,9 @@ def apply(track: dict, meta: dict[str, Any]) -> bool:
         track["related"] = related
         changed = True
     return changed
-RADAR_FILE_125
+RADAR_FILE_126
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/chatpost.py"
-cat > "radar/chatpost.py" <<'RADAR_FILE_126'
+cat > "radar/chatpost.py" <<'RADAR_FILE_127'
 """Объявления в группы от имени бота: правила отдельно от отправки.
 
 Суперадминистратор пишет в администрируемую группу прямо из раздела
@@ -51116,9 +51348,9 @@ def preview(draft: Draft) -> str:
         "———\n\n"
         "<i>Отправляется от имени бота и не отзывается. Проверьте текст.</i>"
     )
-RADAR_FILE_126
+RADAR_FILE_127
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/group.py"
-cat > "radar/handlers/group.py" <<'RADAR_FILE_127'
+cat > "radar/handlers/group.py" <<'RADAR_FILE_128'
 """Модерация групп: исполнение решений и команды администраторов.
 
 Разделение намеренное: что делать — решает `radar/moderation.py`, чистый
@@ -51700,9 +51932,9 @@ async def moderate(message: Message) -> None:
     log.info("Модерация %s: %s (%s)", message.chat.id, decision.action,
              decision.reason)
     await _apply(message, decision, settings)
-RADAR_FILE_127
+RADAR_FILE_128
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/chats.py"
-cat > "radar/handlers/chats.py" <<'RADAR_FILE_128'
+cat > "radar/handlers/chats.py" <<'RADAR_FILE_129'
 """Раздел «Чаты» в самой переписке с ботом.
 
 Отсюда видно, где бот модерирует, и отсюда же можно перейти в группу:
@@ -52186,9 +52418,9 @@ async def list_groups(call: CallbackQuery, user: dict) -> None:
             )
         )
     await safe_edit(call, text, InlineKeyboardMarkup(inline_keyboard=rows))
-RADAR_FILE_128
+RADAR_FILE_129
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/adminsock.py"
-cat > "radar/adminsock.py" <<'RADAR_FILE_129'
+cat > "radar/adminsock.py" <<'RADAR_FILE_130'
 """Канал управления в работающий процесс бота (с 5.9.3).
 
 **Поломка, ради которой он нужен.** Командная строка запускается через
@@ -52396,9 +52628,9 @@ def call(argv: list[str]) -> tuple[int, str, str] | None:
         return 1, "", "Связь с ботом прервалась; результат неизвестен — проверьте командой list.\n"
     finally:
         client.close()
-RADAR_FILE_129
+RADAR_FILE_130
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/accounts.py"
-cat > "radar/accounts.py" <<'RADAR_FILE_130'
+cat > "radar/accounts.py" <<'RADAR_FILE_131'
 """Живые и мёртвые аккаунты в Telegram (с 5.9.4).
 
 Три разные задачи, и важно не путать, на что способен Bot API:
@@ -52612,9 +52844,9 @@ async def remove_deleted(bot: Any, chat_id: int, ids: list[int],
     if removed:
         log.info("Чат %s: исключено удалённых аккаунтов — %d", chat_id, removed)
     return removed
-RADAR_FILE_130
+RADAR_FILE_131
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli.py"
-cat > "radar/cli.py" <<'RADAR_FILE_131'
+cat > "radar/cli.py" <<'RADAR_FILE_132'
 """Командная строка: то же, что умеет веб-панель, только из консоли.
 
 Зачем. Панель требует браузера, входа через Telegram и живого домена.
@@ -53471,9 +53703,9 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_131
+RADAR_FILE_132
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_ops.py"
-cat > "radar/cli_ops.py" <<'RADAR_FILE_132'
+cat > "radar/cli_ops.py" <<'RADAR_FILE_133'
 """Консоль: подписки, VPN-панели и доступы, партнёры, перезапуск (с 5.9.8).
 
 Продолжение `radar.cli`, как и `cli_admin`: подкоманды зовут те же функции,
@@ -53958,9 +54190,9 @@ def register(subparsers, common) -> None:
                                     parents=[common])
     restart_cmd.add_argument("--yes", action="store_true")
     restart_cmd.set_defaults(func=cmd_restart)
-RADAR_FILE_132
+RADAR_FILE_133
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/ops.py"
-cat > "radar/ops.py" <<'RADAR_FILE_133'
+cat > "radar/ops.py" <<'RADAR_FILE_134'
 """Действия администрации, общие для панели и консоли (с 5.9.8).
 
 Раньше правка партнёрских проектов и перезапуск бота жили внутри
@@ -54285,9 +54517,9 @@ async def pin_model(name: str, target: str = "assistant") -> Result:
         return Result(False, "Не удалось закрепить модель")
     return Result(True, f"Модель {'разбора новостей' if role == ai.ANALYSIS else 'ассистента'}: "
                         f"{name}", role)
-RADAR_FILE_133
+RADAR_FILE_134
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/discordmusic.py"
-cat > "radar/discordmusic.py" <<'RADAR_FILE_134'
+cat > "radar/discordmusic.py" <<'RADAR_FILE_135'
 """Музыка в голосовом канале Discord по ссылке (с 5.9.7).
 
 ⚠️ С ЖИВЫМ DISCORD НЕ ПРОВЕРЕНО.
@@ -54878,9 +55110,9 @@ class DiscordPyHost(VoiceHost):
     def channel_of(self, handle: Any) -> str:
         channel = getattr(handle, "channel", None)
         return str(getattr(channel, "id", "") or "")
-RADAR_FILE_134
+RADAR_FILE_135
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/discordverify.py"
-cat > "radar/discordverify.py" <<'RADAR_FILE_135'
+cat > "radar/discordverify.py" <<'RADAR_FILE_136'
 """Проверка участников Discord-сервера (с 5.9.5): логика без сети.
 
 Честно о том, что тут возможно. У Discord нет капчи для ботов, и надёжно
@@ -55066,9 +55298,9 @@ def evaluate(user_id: int | str, username: str = "", global_name: str = "",
     if suspicious_name(username, global_name):
         return Verdict("kick", "в имени реклама или приглашение")
     return Verdict("allow")
-RADAR_FILE_135
+RADAR_FILE_136
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_admin.py"
-cat > "radar/cli_admin.py" <<'RADAR_FILE_136'
+cat > "radar/cli_admin.py" <<'RADAR_FILE_137'
 """Команды консоли для пользователей, ключей, журналов и статистики (с 5.9.3.1).
 
 Продолжение `radar.cli`: тот же принцип — подкоманды зовут те же функции,
@@ -55531,9 +55763,9 @@ def register(subparsers, common) -> None:
     audit_cmd.add_argument("--limit", type=int, default=50)
     audit_cmd.add_argument("--yes", action="store_true")
     audit_cmd.set_defaults(func=cmd_audit)
-RADAR_FILE_136
+RADAR_FILE_137
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_extra.py"
-cat > "radar/cli_extra.py" <<'RADAR_FILE_137'
+cat > "radar/cli_extra.py" <<'RADAR_FILE_138'
 """Консоль: проверка ссылок, cookies, история, события, облако, музыка,
 чаты (ссылка, объявление, предупреждения) и короткие ссылки (с 5.9.10).
 
@@ -55896,9 +56128,9 @@ def register(subparsers, common) -> None:
     cloud_cmd.add_argument("--set", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕНИЕ")
     cloud_cmd.add_argument("--yes", action="store_true")
     cloud_cmd.set_defaults(func=cmd_cloud)
-RADAR_FILE_137
+RADAR_FILE_138
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_ai.py"
-cat > "radar/cli_ai.py" <<'RADAR_FILE_138'
+cat > "radar/cli_ai.py" <<'RADAR_FILE_139'
 """Консоль: ИИ, метрики, замеры, сеть (с 5.9.9).
 
 Продолжение `radar.cli`. Часть данных живёт только в памяти работающего
@@ -56191,9 +56423,9 @@ def register(subparsers, common) -> None:
                                                   "egress and proxy: status"),
                                     parents=[common])
     net_cmd.set_defaults(func=cmd_net)
-RADAR_FILE_138
+RADAR_FILE_139
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/clitext.py"
-cat > "radar/clitext.py" <<'RADAR_FILE_139'
+cat > "radar/clitext.py" <<'RADAR_FILE_140'
 """Язык командной строки: русский и английский (с 5.9.3.1).
 
 Строки консоли не идут через `radar/i18n.py`: тот словарь — для бота и
@@ -56258,9 +56490,9 @@ def current() -> str:
 def L(ru: str, en: str) -> str:  # noqa: N802 — короткое имя нужно ради читаемости вызовов
     """Строка на языке консоли."""
     return ru if _current == RU else en
-RADAR_FILE_139
+RADAR_FILE_140
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/__main__.py"
-cat > "radar/__main__.py" <<'RADAR_FILE_140'
+cat > "radar/__main__.py" <<'RADAR_FILE_141'
 """Точка входа пакета: `python -m radar` — то же, что `python -m radar.cli`.
 
 Короткая форма существует ради обёртки `tools/radarctl.sh` и ради того,
@@ -56282,9 +56514,9 @@ from .cli import main
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_140
+RADAR_FILE_141
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/uninstall.sh"
-cat > "tools/uninstall.sh" <<'RADAR_FILE_141'
+cat > "tools/uninstall.sh" <<'RADAR_FILE_142'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -56426,9 +56658,9 @@ if [ -n "$final_backup" ]; then
     printf "  Когда она станет не нужна: rm %s\n" "$final_backup"
 fi
 printf "\n"
-RADAR_FILE_141
+RADAR_FILE_142
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/restore.sh"
-cat > "tools/restore.sh" <<'RADAR_FILE_142'
+cat > "tools/restore.sh" <<'RADAR_FILE_143'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -56679,9 +56911,9 @@ else
 fi
 
 printf "\n  Проверьте данные в боте: /stats — пользователи, локации, источники\n\n"
-RADAR_FILE_142
+RADAR_FILE_143
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/radarctl.sh"
-cat > "tools/radarctl.sh" <<'RADAR_FILE_143'
+cat > "tools/radarctl.sh" <<'RADAR_FILE_144'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -56787,9 +57019,9 @@ case "$1" in
         exec docker exec -i "$CONTAINER" python -m radar.cli "$@"
         ;;
 esac
-RADAR_FILE_143
+RADAR_FILE_144
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/rustdesk.py"
-cat > "radar/rustdesk.py" <<'RADAR_FILE_144'
+cat > "radar/rustdesk.py" <<'RADAR_FILE_145'
 """Управление RustDesk-сервером (hbbs/hbbr) из бота.
 
 Открытая версия `rustdesk-server` не публикует API: число подключений
@@ -56982,9 +57214,9 @@ async def control(action: str) -> tuple[bool, str]:
     if problems:
         return False, "; ".join(problems)
     return True, ""
-RADAR_FILE_144
+RADAR_FILE_145
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnpanels.py"
-cat > "radar/vpnpanels.py" <<'RADAR_FILE_145'
+cat > "radar/vpnpanels.py" <<'RADAR_FILE_146'
 """Единый слой поверх VPN-панелей (с 5.0, десять видов — с 5.0.1).
 
 Раздел выдачи не знает, какая панель стоит за слотом: он зовёт шесть
@@ -58738,9 +58970,9 @@ def build(kind: str, **options: Any) -> Panel | None:
     """Клиент нужной панели или None, если название незнакомое."""
     cls = KINDS.get(normalize_kind(kind))
     return cls(**options) if cls else None
-RADAR_FILE_145
+RADAR_FILE_146
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpn.py"
-cat > "radar/vpn.py" <<'RADAR_FILE_146'
+cat > "radar/vpn.py" <<'RADAR_FILE_147'
 """Выдача VPN-доступа: несколько панелей, решение — только суперадминистратора.
 
 С 5.0 — выдача уже авторизованным без платежей. С 5.0.1:
@@ -59560,9 +59792,9 @@ def describe(account: Account, lang: str = "ru") -> str:
     if not account.enabled:
         lines.append(i18n.t("vpn.disabled", lang, "⛔ Доступ отключён"))
     return "\n".join(lines)
-RADAR_FILE_146
+RADAR_FILE_147
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/payments.py"
-cat > "radar/payments.py" <<'RADAR_FILE_147'
+cat > "radar/payments.py" <<'RADAR_FILE_148'
 """Платёжный слой со сменным провайдером (с 5.0.2).
 
 Пункт 5 блока 5.0: продажи не должны знать, кто принимает деньги.
@@ -59935,9 +60167,9 @@ def provider() -> Provider:
                                return_url=_setting("PAY_PLATEGA_RETURN_URL"),
                                failed_url=_setting("PAY_PLATEGA_FAILED_URL"))
     return ManualProvider()
-RADAR_FILE_147
+RADAR_FILE_148
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnsales.py"
-cat > "radar/vpnsales.py" <<'RADAR_FILE_148'
+cat > "radar/vpnsales.py" <<'RADAR_FILE_149'
 """Продажа VPN-доступа по тарифам (с 5.0.2).
 
 Пункт 4 блока 5.0. Тариф — срок, предел трафика и число устройств;
@@ -60328,9 +60560,9 @@ STATUS_TITLES = {
     NEW: "ждёт оплаты", PAID: "оплачен, выдаётся", DONE: "выдан",
     FAILED: "оплачен, выдать не удалось", EXPIRED: "истёк", CANCELLED: "отменён",
 }
-RADAR_FILE_148
+RADAR_FILE_149
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnbot.py"
-cat > "radar/vpnbot.py" <<'RADAR_FILE_149'
+cat > "radar/vpnbot.py" <<'RADAR_FILE_150'
 """Переключение продажи VPN: встроенные тарифы или внешний бот (с 6.0.7).
 
 Продажа подписок вынесена в отдельного бота: он выдаёт доступ автоматически.
@@ -60494,9 +60726,9 @@ def available() -> bool:
     from . import vpnsales
 
     return vpnsales.ready()[0]
-RADAR_FILE_149
+RADAR_FILE_150
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/__init__.py"
-cat > "radar/handlers/__init__.py" <<'RADAR_FILE_150'
+cat > "radar/handlers/__init__.py" <<'RADAR_FILE_151'
 """Роутеры обработчиков. Порядок подключения важен: ассистент — последним."""
 
 # --------------------------------------------------------------------------
@@ -60640,9 +60872,9 @@ def setup(dp: Dispatcher) -> None:
 
 
 __all__ = ["setup"]
-RADAR_FILE_150
+RADAR_FILE_151
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/common.py"
-cat > "radar/handlers/common.py" <<'RADAR_FILE_151'
+cat > "radar/handlers/common.py" <<'RADAR_FILE_152'
 """Команды /start, /menu, /help, /id, /cancel и главное меню."""
 
 # --------------------------------------------------------------------------
@@ -61140,9 +61372,9 @@ async def stats_button(call: CallbackQuery, role: str, user: dict) -> None:
         return
     await call.answer()
     await safe_edit(call, _stats_text(), back_kb("menu:manage", "◀️ Назад"))
-RADAR_FILE_151
+RADAR_FILE_152
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/locations.py"
-cat > "radar/handlers/locations.py" <<'RADAR_FILE_152'
+cat > "radar/handlers/locations.py" <<'RADAR_FILE_153'
 """Локации пользователя: добавление, список, удаление, погода по группам."""
 
 # --------------------------------------------------------------------------
@@ -61309,9 +61541,9 @@ async def show_weather(call: CallbackQuery, user: dict[str, Any]) -> None:
                 user,
                 cluster=index,
             )
-RADAR_FILE_152
+RADAR_FILE_153
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/settings.py"
-cat > "radar/handlers/settings.py" <<'RADAR_FILE_153'
+cat > "radar/handlers/settings.py" <<'RADAR_FILE_154'
 """Настройки: категории оповещений и режим отправки погоды."""
 
 # --------------------------------------------------------------------------
@@ -61830,9 +62062,9 @@ async def save_quiet(message: Message, state: FSMContext, user: dict[str, Any]) 
         ),
         reply_markup=keyboards.settings_menu(user),
     )
-RADAR_FILE_153
+RADAR_FILE_154
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/sources.py"
-cat > "radar/handlers/sources.py" <<'RADAR_FILE_154'
+cat > "radar/handlers/sources.py" <<'RADAR_FILE_155'
 """Источники: предложение пользователем, очередь модерации, ручное добавление."""
 
 # --------------------------------------------------------------------------
@@ -62338,9 +62570,9 @@ async def cmd_check_sources(message: Message, role: str, user: dict) -> None:
     except Exception:  # noqa: BLE001
         pass
     await send_html(message.chat.id, sourcecheck.render(report), back_kb("menu:mod", _t(user, "menu.back", "◀️ Назад")))
-RADAR_FILE_154
+RADAR_FILE_155
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/users.py"
-cat > "radar/handlers/users.py" <<'RADAR_FILE_155'
+cat > "radar/handlers/users.py" <<'RADAR_FILE_156'
 """Пользователи: список, карточка, смена роли, удаление, правка локаций и настроек.
 
 Переведено на английский в 4.9.9.3 (ROADMAP, п.20: «модераторские экраны —
@@ -62784,9 +63016,9 @@ async def pick_location(call: CallbackQuery, state: FSMContext, role: str,
                             i18n.language_of(user)),
     )
     await _notify_owner(target, location)
-RADAR_FILE_155
+RADAR_FILE_156
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/features.py"
-cat > "radar/handlers/features.py" <<'RADAR_FILE_156'
+cat > "radar/handlers/features.py" <<'RADAR_FILE_157'
 """Управление возможностями системы. Доступно только суперадминистратору.
 
 Флаги переключаются на живой системе: изменение сразу попадает в память
@@ -62933,9 +63165,9 @@ async def toggle(call: CallbackQuery, role: str) -> None:
     else:
         await call.answer(f"{flag.title}: {'включено' if value else 'выключено'}")
     await safe_edit(call, _group_text(group), _menu(group))
-RADAR_FILE_156
+RADAR_FILE_157
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/logs.py"
-cat > "radar/handlers/logs.py" <<'RADAR_FILE_157'
+cat > "radar/handlers/logs.py" <<'RADAR_FILE_158'
 """Журналы в интерфейсе бота. Доступно только суперадминистратору.
 
 Журналы содержат идентификаторы пользователей, адреса и внутренние ошибки,
@@ -63223,9 +63455,9 @@ async def clear_kind(call: CallbackQuery, role: str) -> None:
     removed, freed = logs.purge({kind})
     await call.answer(f"Удалено файлов: {removed}")
     await safe_edit(call, _overview(), _menu())
-RADAR_FILE_157
+RADAR_FILE_158
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/perf.py"
-cat > "radar/handlers/perf.py" <<'RADAR_FILE_158'
+cat > "radar/handlers/perf.py" <<'RADAR_FILE_159'
 """Отчёт о том, куда уходит время цикла. Только суперадминистратору.
 
 Нужен, чтобы оптимизировать по замерам, а не по догадке. На слабом
@@ -63472,9 +63704,9 @@ async def metrics_show(call: CallbackQuery, role: str) -> None:
     await call.answer()
     await safe_edit(call, metrics.render(await metrics.snapshot()),
                     _metrics_menu())
-RADAR_FILE_158
+RADAR_FILE_159
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/shortlink.py"
-cat > "radar/handlers/shortlink.py" <<'RADAR_FILE_159'
+cat > "radar/handlers/shortlink.py" <<'RADAR_FILE_160'
 """Сокращение ссылок — администрации.
 
 Публичным сервис намеренно не сделан: короткая ссылка, которую может
@@ -63845,9 +64077,9 @@ async def section_clear_ask(call: CallbackQuery, role: str) -> None:
             [InlineKeyboardButton(text="◀️ Отмена", callback_data="short:menu")],
         ]),
     )
-RADAR_FILE_159
+RADAR_FILE_160
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/partners.py"
-cat > "radar/handlers/partners.py" <<'RADAR_FILE_160'
+cat > "radar/handlers/partners.py" <<'RADAR_FILE_161'
 """Раздел «Партнёрские проекты».
 
 Список проектов автора вместо одной кнопки. Просмотр — всем, правка —
@@ -64423,9 +64655,9 @@ async def promo_export(call: CallbackQuery, role: str) -> None:
             "в файле нет и по коду они не восстанавливаются.</i>"
         ),
     )
-RADAR_FILE_160
+RADAR_FILE_161
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/history.py"
-cat > "radar/handlers/history.py" <<'RADAR_FILE_161'
+cat > "radar/handlers/history.py" <<'RADAR_FILE_162'
 """Журнал событий пользователя.
 
 Функция `repo.history()` была написана давно и не вызывалась ниоткуда:
@@ -64526,9 +64758,9 @@ async def menu_history(call: CallbackQuery, user: dict) -> None:
         return
     await call.answer()
     await safe_edit(call, await _render(call.from_user.id, i18n.language_of(user)), back_kb())
-RADAR_FILE_161
+RADAR_FILE_162
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/language.py"
-cat > "radar/handlers/language.py" <<'RADAR_FILE_162'
+cat > "radar/handlers/language.py" <<'RADAR_FILE_163'
 """Выбор языка интерфейса.
 
 Спрашиваем один раз: при первом запуске у новых, при первом обращении
@@ -64616,9 +64848,9 @@ async def choose(call: CallbackQuery, user: dict, role: str) -> None:
         await call.message.answer(
             greeting, reply_markup=keyboards.main_menu(role, user)
         )
-RADAR_FILE_162
+RADAR_FILE_163
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/sos.py"
-cat > "radar/handlers/sos.py" <<'RADAR_FILE_163'
+cat > "radar/handlers/sos.py" <<'RADAR_FILE_164'
 """Кнопка SOS в интерфейсе бота."""
 
 # --------------------------------------------------------------------------
@@ -65039,9 +65271,9 @@ async def cancel_alert(call: CallbackQuery, user: dict) -> None:
         "✅ <b>Отбой</b>\n\nПовторные сигналы прекращены, контакты уведомлены.",
         back_kb(),
     )
-RADAR_FILE_163
+RADAR_FILE_164
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media.py"
-cat > "radar/handlers/media.py" <<'RADAR_FILE_164'
+cat > "radar/handlers/media.py" <<'RADAR_FILE_165'
 """Загрузка видео по ссылке в интерфейсе бота.
 
 Роутер подключается перед ассистентом, но после всех остальных: ссылку
@@ -66125,9 +66357,9 @@ async def apply_media_payment(message, user: dict, payload: str,
         return
     subscription.remember_payment(user, charge_id)
     await message.answer(_payment_done_text(), reply_markup=back_kb())
-RADAR_FILE_164
+RADAR_FILE_165
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/settings_admin.py"
-cat > "radar/handlers/settings_admin.py" <<'RADAR_FILE_165'
+cat > "radar/handlers/settings_admin.py" <<'RADAR_FILE_166'
 """Настройки системы для суперадминистратора: ключи доступа и проверка ИИ.
 
 Здесь же запускается сравнение провайдеров: раньше это был отдельный скрипт
@@ -66881,9 +67113,9 @@ async def ai_models(call: CallbackQuery, role: str) -> None:
     await send_html(
         call.message.chat.id, "<i>Готово.</i>", keyboards.ai_menu()
     )
-RADAR_FILE_165
+RADAR_FILE_166
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/network.py"
-cat > "radar/handlers/network.py" <<'RADAR_FILE_166'
+cat > "radar/handlers/network.py" <<'RADAR_FILE_167'
 """Выход бота в интернет и выбор провайдера ИИ. Только суперадминистратор."""
 
 # --------------------------------------------------------------------------
@@ -67407,9 +67639,9 @@ async def provider_pick(call: CallbackQuery, role: str) -> None:
     lines.append("\n<i>Действует со следующего разбора новостей.</i>")
 
     await safe_edit(call, "\n".join(lines), _provider_menu())
-RADAR_FILE_166
+RADAR_FILE_167
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/rustdesk.py"
-cat > "radar/handlers/rustdesk.py" <<'RADAR_FILE_167'
+cat > "radar/handlers/rustdesk.py" <<'RADAR_FILE_168'
 """Раздел «RustDesk»: адрес и ключ сервера, число подключений, управление.
 
 Три уровня доступа в одном разделе:
@@ -67617,9 +67849,9 @@ async def do_action(call: CallbackQuery, role: str) -> None:
     await safe_edit(call, text, InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="◀️ Назад", callback_data="rd:menu")],
     ]))
-RADAR_FILE_167
+RADAR_FILE_168
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/vpn.py"
-cat > "radar/handlers/vpn.py" <<'RADAR_FILE_168'
+cat > "radar/handlers/vpn.py" <<'RADAR_FILE_169'
 """Раздел «VPN»: заявка, выдача на выбранные панели, ссылки (с 5.0).
 
 Кто что видит (с 5.0.1):
@@ -68630,9 +68862,9 @@ async def list_orders(call: CallbackQuery, role: str) -> None:
     state = "продажи включены" if ok else f"продажи не работают: {esc(reason)}"
     await safe_edit(call, f"🧾 <b>Заказы VPN</b> — {state}\n\n{body}",
                     InlineKeyboardMarkup(inline_keyboard=rows))
-RADAR_FILE_168
+RADAR_FILE_169
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/digest.py"
-cat > "radar/handlers/digest.py" <<'RADAR_FILE_169'
+cat > "radar/handlers/digest.py" <<'RADAR_FILE_170'
 """Новостные подборки в интерфейсе бота и оплата через Telegram Stars."""
 
 # --------------------------------------------------------------------------
@@ -69057,9 +69289,9 @@ async def _apply_plans(message: Message, state: FSMContext, value: str) -> None:
         f"✅ Тарифы обновлены: {esc(plans)}",
         reply_markup=back_kb("sub:admin", "◀️ Назад"),
     )
-RADAR_FILE_169
+RADAR_FILE_170
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/documents.py"
-cat > "radar/handlers/documents.py" <<'RADAR_FILE_170'
+cat > "radar/handlers/documents.py" <<'RADAR_FILE_171'
 """Единая точка приёма документов (с 5.9.0.1).
 
 Раньше `F.document` слушали два раздела сразу — источники и cookies, —
@@ -69100,9 +69332,9 @@ async def route_document(message: Message, role: str, user: dict) -> None:
 
 
 __all__ = ["router"]
-RADAR_FILE_170
+RADAR_FILE_171
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/subscription.py"
-cat > "radar/handlers/subscription.py" <<'RADAR_FILE_171'
+cat > "radar/handlers/subscription.py" <<'RADAR_FILE_172'
 """Подписка одной кнопкой: состояние, пробный период, оплата.
 
 До 4.9 подписка продавалась из двух мест — из раздела подборок и из раздела
@@ -69364,9 +69596,9 @@ async def admin(call: CallbackQuery, role: str) -> None:
         "версию крупного видео ссылкой. Загрузка видео без предела — всем.",
         InlineKeyboardMarkup(inline_keyboard=rows),
     )
-RADAR_FILE_171
+RADAR_FILE_172
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/assistant.py"
-cat > "radar/handlers/assistant.py" <<'RADAR_FILE_172'
+cat > "radar/handlers/assistant.py" <<'RADAR_FILE_173'
 """ИИ-ассистент в диалоге. Доступен начиная с роли «модератор».
 
 Роутер подключается последним: перехватывает любой необработанный текст.
@@ -69516,9 +69748,9 @@ async def free_chat(message: Message, state: FSMContext, role: str, user: dict) 
         return
 
     await run(message, text)
-RADAR_FILE_172
+RADAR_FILE_173
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/linkcheck.py"
-cat > "radar/handlers/linkcheck.py" <<'RADAR_FILE_173'
+cat > "radar/handlers/linkcheck.py" <<'RADAR_FILE_174'
 """Проверка ссылок на признаки мошенничества — команда /check.
 
 Функция приехала из отдельного бота linkcheck (с 4.9.4 — часть «Радара»
@@ -69986,9 +70218,9 @@ async def choice_skip(call: CallbackQuery) -> None:
     _pending.pop(call.data.split(":")[2], None)
     await call.answer()
     await _drop_choice(call)
-RADAR_FILE_173
+RADAR_FILE_174
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cookies.py"
-cat > "radar/cookies.py" <<'RADAR_FILE_174'
+cat > "radar/cookies.py" <<'RADAR_FILE_175'
 """Файл cookies для закрытых площадок — приём и подключение.
 
 Некоторые записи («закрыта настройками приватности», возрастные
@@ -70122,9 +70354,9 @@ def describe() -> str:
     except OSError:
         return "Cookies подключены."
     return f"Cookies подключены, обновлены {stamp}."
-RADAR_FILE_174
+RADAR_FILE_175
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/music.py"
-cat > "radar/music.py" <<'RADAR_FILE_175'
+cat > "radar/music.py" <<'RADAR_FILE_176'
 """Музыка и плейлисты (с 4.9.5.2, каркас).
 
 Замысел из дорожной карты (раздел 4.9.5): треки присылаются файлом
@@ -70990,9 +71222,9 @@ def disk_report(paths: list[str]) -> str:
     if worst_percent >= DISK_WARN_PERCENT:
         head += f"\n⚠️ Один из дисков заполнен более чем на {DISK_WARN_PERCENT}% — место кончается."
     return head + "\n" + "\n".join(lines)
-RADAR_FILE_175
+RADAR_FILE_176
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/musicsearch.py"
-cat > "radar/musicsearch.py" <<'RADAR_FILE_176'
+cat > "radar/musicsearch.py" <<'RADAR_FILE_177'
 """Поиск и получение музыки из бесплатного каталога SoundCloud/YouTube.
 
 Движок адаптирован из ``core/app_logic.py`` проекта not_a_music
@@ -72274,9 +72506,9 @@ class MusicSearchClient:
         except _DOWNLOAD_FALLBACK_ERRORS as exc:
             log.info("Прямое скачивание %s не удалось (%s), пробую yt-dlp", track_id, exc)
             return await self._download_with_ytdlp(info, progress_cb)
-RADAR_FILE_176
+RADAR_FILE_177
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/music_social.py"
-cat > "radar/music_social.py" <<'RADAR_FILE_177'
+cat > "radar/music_social.py" <<'RADAR_FILE_178'
 """Социальная механика внешнего музыкального каталога (6.0.0).
 
 Здесь нет Telegram и сети: только записи пользователя и JSON в ``meta``.
@@ -72940,9 +73172,9 @@ async def stats(user: dict, uid: str | int | None = None) -> dict[str, int]:
         "saved": len(music.saved_tracks(user)),
         "playlists": own_playlists,
     }
-RADAR_FILE_177
+RADAR_FILE_178
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music.py"
-cat > "radar/handlers/music.py" <<'RADAR_FILE_178'
+cat > "radar/handlers/music.py" <<'RADAR_FILE_179'
 """Музыка: приём треков, плейлисты, воспроизведение (с 4.9.5.2).
 
 Каркас из дорожной карты 4.9.5: трек присылается файлом, играет
@@ -73733,9 +73965,9 @@ async def smart_build(call) -> None:
                     .format(name=esc(result),
                             describe=music.describe(user, _role_of(call))),
                     _menu(user, _role_of(call)))
-RADAR_FILE_178
+RADAR_FILE_179
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_search.py"
-cat > "radar/handlers/music_search.py" <<'RADAR_FILE_179'
+cat > "radar/handlers/music_search.py" <<'RADAR_FILE_180'
 """Поиск и прослушивание внешнего музыкального каталога (6.0.0).
 
 Постоянно сохраняются только метаданные и Telegram ``file_id``. Байты аудио
@@ -74855,9 +75087,9 @@ async def inline_search(query: InlineQuery) -> None:
     await musicsearch.catalog_merge(tracks)
     results = [await _inline_track_result(track, lang) for track in tracks[:20]]
     await query.answer(results, cache_time=30, is_personal=True)
-RADAR_FILE_179
+RADAR_FILE_180
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_social.py"
-cat > "radar/handlers/music_social.py" <<'RADAR_FILE_180'
+cat > "radar/handlers/music_social.py" <<'RADAR_FILE_181'
 """Кнопки соцмеханики внешнего музыкального каталога."""
 
 # --------------------------------------------------------------------------
@@ -75364,9 +75596,9 @@ async def take_about(message: Message, user: dict, state) -> None:
     await state.clear()
     await message.answer(_tr(lang, "mss.about_updated", "✅ Профиль обновлён."),
                          reply_markup=search.menu_kb(lang))
-RADAR_FILE_180
+RADAR_FILE_181
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/__init__.py"
-cat > "support/__init__.py" <<'RADAR_FILE_181'
+cat > "support/__init__.py" <<'RADAR_FILE_182'
 """Отдельный бот тикет-поддержки «Радара»."""
 
 # --------------------------------------------------------------------------
@@ -75375,9 +75607,9 @@ cat > "support/__init__.py" <<'RADAR_FILE_181'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_181
+RADAR_FILE_182
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/__main__.py"
-cat > "support/__main__.py" <<'RADAR_FILE_182'
+cat > "support/__main__.py" <<'RADAR_FILE_183'
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
 # Автор: SecretHero · https://github.com/Chistovik92/radar
@@ -75387,9 +75619,9 @@ cat > "support/__main__.py" <<'RADAR_FILE_182'
 from .main import main
 
 main()
-RADAR_FILE_182
+RADAR_FILE_183
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/main.py"
-cat > "support/main.py" <<'RADAR_FILE_183'
+cat > "support/main.py" <<'RADAR_FILE_184'
 """Точка входа отдельного aiogram-бота поддержки."""
 
 # --------------------------------------------------------------------------
@@ -75545,9 +75777,9 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-RADAR_FILE_183
+RADAR_FILE_184
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/i18n.py"
-cat > "support/i18n.py" <<'RADAR_FILE_184'
+cat > "support/i18n.py" <<'RADAR_FILE_185'
 """Небольшой ru/en словарь; русский — язык по умолчанию."""
 
 # --------------------------------------------------------------------------
@@ -75662,23 +75894,23 @@ def t(key: str, lang: str = "ru", **values: object) -> str:
     item = TEXTS.get(key, {})
     text = item.get(lang) or item.get("ru") or key
     return text.format(**values) if values else text
-RADAR_FILE_184
+RADAR_FILE_185
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/requirements.txt"
-cat > "support/requirements.txt" <<'RADAR_FILE_185'
+cat > "support/requirements.txt" <<'RADAR_FILE_186'
 aiogram>=3.13,<4
 aiohttp>=3.9,<4
 SQLAlchemy[asyncio]>=2.0,<3
 aiosqlite>=0.20
 asyncpg>=0.29
 python-dotenv>=1.0
-RADAR_FILE_185
+RADAR_FILE_186
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/requirements-ai.txt"
-cat > "support/requirements-ai.txt" <<'RADAR_FILE_186'
+cat > "support/requirements-ai.txt" <<'RADAR_FILE_187'
 # Опциональный Gemini: устанавливать вместе с requirements.txt только при SUPPORT_AI=1.
 google-genai>=1.0
-RADAR_FILE_186
+RADAR_FILE_187
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/README.md"
-cat > "support/README.md" <<'RADAR_FILE_187'
+cat > "support/README.md" <<'RADAR_FILE_188'
 # Отдельный бот поддержки
 
 Базовая установка не включает Gemini и не выполняет AI-запросы:
@@ -75704,9 +75936,9 @@ docker build --build-arg SUPPORT_AI=1 -f support/Dockerfile .
 ```
 
 Это build arg только для установки пакета; в runtime всё равно нужны `SUPPORT_AI=1` и `GEMINI_API_KEY`. Модель по умолчанию — `gemini-3.6-flash`; переопределяется через `SUPPORT_GEMINI_MODEL` (`gemini-2.5-flash` закрыт для новых ключей). При `SUPPORT_AI=1` старт проверяет наличие ключа и пакета `google-genai` и падает с понятной ошибкой, а не молча отключает ИИ.
-RADAR_FILE_187
+RADAR_FILE_188
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/.env.example"
-cat > "support/.env.example" <<'RADAR_FILE_188'
+cat > "support/.env.example" <<'RADAR_FILE_189'
 SUPPORT_BOT_TOKEN=123456:support_token
 SUPPORT_ADMIN_ID=123456789
 # Внутри контейнера том ./data/support смонтирован в /app/data
@@ -75720,9 +75952,9 @@ SUPPORT_EXPORT_DIR=data/exports
 SUPPORT_AI=0
 GEMINI_API_KEY=
 SUPPORT_GEMINI_MODEL=gemini-3.6-flash
-RADAR_FILE_188
+RADAR_FILE_189
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/Dockerfile"
-cat > "support/Dockerfile" <<'RADAR_FILE_189'
+cat > "support/Dockerfile" <<'RADAR_FILE_190'
 FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
@@ -75735,9 +75967,9 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
 COPY support /app/support
 RUN mkdir -p /app/data/exports
 CMD ["python", "-m", "support"]
-RADAR_FILE_189
+RADAR_FILE_190
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/__init__.py"
-cat > "support/core/__init__.py" <<'RADAR_FILE_190'
+cat > "support/core/__init__.py" <<'RADAR_FILE_191'
 """Прикладная логика бота поддержки, независимая от Telegram."""
 
 # --------------------------------------------------------------------------
@@ -75746,9 +75978,9 @@ cat > "support/core/__init__.py" <<'RADAR_FILE_190'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_190
+RADAR_FILE_191
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/config.py"
-cat > "support/core/config.py" <<'RADAR_FILE_191'
+cat > "support/core/config.py" <<'RADAR_FILE_192'
 """Конфигурация только из SUPPORT_* переменных окружения."""
 
 # --------------------------------------------------------------------------
@@ -75879,9 +76111,9 @@ class Settings:
 def postgres_url(user: str, password: str, host: str, port: int, database: str) -> str:
     """Вспомогательный конструктор для установщика и тестов конфигурации."""
     return f"postgresql+asyncpg://{user}:{quote_plus(password)}@{host}:{port}/{database}"
-RADAR_FILE_191
+RADAR_FILE_192
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/stt.py"
-cat > "support/core/stt.py" <<'RADAR_FILE_192'
+cat > "support/core/stt.py" <<'RADAR_FILE_193'
 """Транскрибация голосовых сообщений в текст.
 
 Telegram Bot API сам не отдаёт распознанный текст голосового сообщения:
@@ -75977,9 +76209,9 @@ async def transcribe(bot: Any, file_id: str, api_url: str, api_key: str,
     except Exception as exc:  # noqa: BLE001 — сеть не должна ронять приём тикета
         log.warning("Транскрибация голосового сообщения не удалась: %s", exc)
         return ""
-RADAR_FILE_192
+RADAR_FILE_193
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/roles.py"
-cat > "support/core/roles.py" <<'RADAR_FILE_193'
+cat > "support/core/roles.py" <<'RADAR_FILE_194'
 """Иерархия ролей: user < moderator < admin < superadmin."""
 
 # --------------------------------------------------------------------------
@@ -76026,9 +76258,9 @@ def can_assign(actor_role: str | None, target_role: str | None, new_role: str) -
     if new_role not in assignable_roles(actor_role) or target_role == SUPERADMIN:
         return False
     return actor_role == SUPERADMIN or level(target_role) < level(actor_role)
-RADAR_FILE_193
+RADAR_FILE_194
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/classify.py"
-cat > "support/core/classify.py" <<'RADAR_FILE_194'
+cat > "support/core/classify.py" <<'RADAR_FILE_195'
 """Детерминированные FAQ/категории и необязательный Gemini."""
 
 # --------------------------------------------------------------------------
@@ -76153,9 +76385,9 @@ class KnowledgeBase:
         if deterministic is not None or self.ai is None:
             return deterministic
         return await self.ai.ask(text)
-RADAR_FILE_194
+RADAR_FILE_195
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/attachments.py"
-cat > "support/core/attachments.py" <<'RADAR_FILE_195'
+cat > "support/core/attachments.py" <<'RADAR_FILE_196'
 """Преобразование вложений Telegram в данные, пригодные для хранения."""
 
 # --------------------------------------------------------------------------
@@ -76205,9 +76437,9 @@ def from_message(message: Any) -> Attachment | None:
 def describe(attachment: Attachment) -> str:
     label = attachment.name or attachment.kind
     return f"[{attachment.kind}: {label}]" + (f" {attachment.caption}" if attachment.caption else "")
-RADAR_FILE_195
+RADAR_FILE_196
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/stt.py"
-cat > "support/core/stt.py" <<'RADAR_FILE_196'
+cat > "support/core/stt.py" <<'RADAR_FILE_197'
 """Транскрибация голосовых сообщений в текст.
 
 Telegram Bot API сам не отдаёт распознанный текст голосового сообщения:
@@ -76303,9 +76535,9 @@ async def transcribe(bot: Any, file_id: str, api_url: str, api_key: str,
     except Exception as exc:  # noqa: BLE001 — сеть не должна ронять приём тикета
         log.warning("Транскрибация голосового сообщения не удалась: %s", exc)
         return ""
-RADAR_FILE_196
+RADAR_FILE_197
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/export.py"
-cat > "support/core/export.py" <<'RADAR_FILE_197'
+cat > "support/core/export.py" <<'RADAR_FILE_198'
 """Человекочитаемый TXT-экспорт и файловый архив."""
 
 # --------------------------------------------------------------------------
@@ -76393,9 +76625,9 @@ def save_dialogue(data: dict[str, Any], directory: str) -> str:
         if os.path.exists(temporary):
             os.unlink(temporary)
     return path
-RADAR_FILE_197
+RADAR_FILE_198
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/sla.py"
-cat > "support/core/sla.py" <<'RADAR_FILE_198'
+cat > "support/core/sla.py" <<'RADAR_FILE_199'
 """Расчёт SLA первого ответа."""
 
 # --------------------------------------------------------------------------
@@ -76427,9 +76659,9 @@ def is_overdue(sla_due_at: datetime, status: str, first_response_at: datetime | 
 def response_within_sla(created_at: datetime, first_response_at: datetime | None,
                         minutes: int) -> bool:
     return first_response_at is not None and first_response_at <= deadline(created_at, minutes)
-RADAR_FILE_198
+RADAR_FILE_199
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/__init__.py"
-cat > "support/db/__init__.py" <<'RADAR_FILE_199'
+cat > "support/db/__init__.py" <<'RADAR_FILE_200'
 """Автономное хранилище обращений на SQLAlchemy."""
 
 # --------------------------------------------------------------------------
@@ -76438,9 +76670,9 @@ cat > "support/db/__init__.py" <<'RADAR_FILE_199'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_199
+RADAR_FILE_200
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/models.py"
-cat > "support/db/models.py" <<'RADAR_FILE_200'
+cat > "support/db/models.py" <<'RADAR_FILE_201'
 """Схема SQLite/PostgreSQL для автономного бота поддержки."""
 
 # --------------------------------------------------------------------------
@@ -76523,7 +76755,7 @@ class TicketMessage(Base):
     sender_id: Mapped[int | None] = mapped_column(
         BigIntType, ForeignKey("users.id"), nullable=True
     )
-    kind: Mapped[str] = mapped_column(String(16), default="text")
+    kind: Mapped[str] = mapped_column(String(16), default="text")  # text/attachment/system/close
     body: Mapped[str] = mapped_column(Text, default="")
     attachment_file_id: Mapped[str] = mapped_column(String(256), default="")
     attachment_type: Mapped[str] = mapped_column(String(32), default="")
@@ -76540,9 +76772,9 @@ class Meta(Base):
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-RADAR_FILE_200
+RADAR_FILE_201
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/engine.py"
-cat > "support/db/engine.py" <<'RADAR_FILE_201'
+cat > "support/db/engine.py" <<'RADAR_FILE_202'
 """Изолированный async engine; никакого общего состояния с основным ботом."""
 
 # --------------------------------------------------------------------------
@@ -76631,9 +76863,9 @@ class Database:
 
     async def close(self) -> None:
         await self.engine.dispose()
-RADAR_FILE_201
+RADAR_FILE_202
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/repo.py"
-cat > "support/db/repo.py" <<'RADAR_FILE_202'
+cat > "support/db/repo.py" <<'RADAR_FILE_203'
 # -*- coding: utf-8 -*-
 """Операции с тикетами; проверка доступа выполняется в каждом публичном методе."""
 
@@ -76975,7 +77207,7 @@ class SupportRepository:
             ticket.closed_at = closed
             ticket.updated_at = closed
             active.add(TicketMessage(
-                ticket_id=ticket.id, sender_id=None, kind="system",
+                ticket_id=ticket.id, sender_id=None, kind="close",
                 body=f"тикет закрыт пользователем id {user.external_id}", created_at=closed,
             ))
             await active.flush()
@@ -77167,7 +77399,7 @@ class SupportRepository:
             for message in rows:
                 body = " ".join((message.body or "").split())
                 if body.startswith("тикет закрыт пользователем id "):
-                    continue  # закрытие уже отправляется ботом поддержки
+                    continue  # закрытие отправляется отдельным наблюдателем 6.1.9
                 if body.startswith("SLA ") or "SLA первого ответа просрочен" in body:
                     continue  # служебная запись SLA, а не ответ оператора
                 ticket = await active.get(Ticket, message.ticket_id)
@@ -77362,9 +77594,9 @@ class SupportRepository:
             await active.execute(delete(TicketMessage).where(TicketMessage.ticket_id == ticket.id))
             await active.delete(ticket)
             return True
-RADAR_FILE_202
+RADAR_FILE_203
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/__init__.py"
-cat > "support/handlers/__init__.py" <<'RADAR_FILE_203'
+cat > "support/handlers/__init__.py" <<'RADAR_FILE_204'
 """Обработчики aiogram для клиентов, операторов и группы."""
 
 # --------------------------------------------------------------------------
@@ -77373,9 +77605,9 @@ cat > "support/handlers/__init__.py" <<'RADAR_FILE_203'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_203
+RADAR_FILE_204
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/common.py"
-cat > "support/handlers/common.py" <<'RADAR_FILE_204'
+cat > "support/handlers/common.py" <<'RADAR_FILE_205'
 """Общие Telegram-операции с устойчивостью к сетевым ошибкам."""
 
 # --------------------------------------------------------------------------
@@ -77509,6 +77741,8 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
         return
     # Копия в форум-топик нужна только для ответов из панели: сообщения из
     # группы уже видны в этом топике, повторная отправка даёт дубликат.
+    # Уведомление о закрытии (6.1.9) доставляется наблюдателем основного
+    # бота, поэтому его не дублируем здесь.
     if not from_support_bot and (ticket.group_id and ticket.thread_id):
         if message.kind == "attachment":
             await send_attachment(bot, ticket.group_id, message, ticket.thread_id, text)
@@ -77516,7 +77750,9 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
             await safe(bot.send_message(
                 ticket.group_id, text, message_thread_id=ticket.thread_id
             ), where="сообщение в топик")
-    elif not from_support_bot and group_id:
+    # Уведомление о закрытии (6.1.9) приходит в чат бота поддержки из
+    # наблюдателя основного бота; не дублируем его здесь.
+    if not from_support_bot and group_id and message.kind not in ("close", "system"):
         ticket = await ensure_group_topic(bot, repo, ticket, group_id)
         if ticket.group_id and ticket.thread_id:
             if message.kind == "attachment":
@@ -77547,9 +77783,9 @@ async def deliver_export(bot: Bot, repo: SupportRepository, ticket: Ticket,
         chat_id, document, caption=caption, **kwargs
     ), where="TXT-экспорт")
     return path
-RADAR_FILE_204
+RADAR_FILE_205
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/client.py"
-cat > "support/handlers/client.py" <<'RADAR_FILE_205'
+cat > "support/handlers/client.py" <<'RADAR_FILE_206'
 """Личный чат: создание, переписка, вложения, закрытие и оценка."""
 
 # --------------------------------------------------------------------------
@@ -77773,9 +78009,9 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
         return
     ticket, stored = result
     await notify_message(message.bot, repo, ticket, user, stored, config.group_id)
-RADAR_FILE_205
+RADAR_FILE_206
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/operator.py"
-cat > "support/handlers/operator.py" <<'RADAR_FILE_206'
+cat > "support/handlers/operator.py" <<'RADAR_FILE_207'
 """Команды операторов: очередь, ответы, SLA, экспорт, статистика и FAQ."""
 
 # --------------------------------------------------------------------------
@@ -78055,9 +78291,9 @@ async def delete_ticket(message: Message, repo: SupportRepository, config: Setti
     parsed = parse_number(reference)
     changed = await repo.delete_ticket(parsed[1] if parsed else reference, user.external_id)
     await message.answer("Тикет удалён; номер не будет переиспользован." if changed else "Нужна роль admin и существующий номер.")
-RADAR_FILE_206
+RADAR_FILE_207
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/group.py"
-cat > "support/handlers/group.py" <<'RADAR_FILE_207'
+cat > "support/handlers/group.py" <<'RADAR_FILE_208'
 """Форум-группа: одна тема строго соответствует одному тикету."""
 
 # --------------------------------------------------------------------------
@@ -78212,9 +78448,9 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         await notify_message(
             message.bot, repo, ticket, user, stored, config.group_id, mirror_group=False,
         )
-RADAR_FILE_207
+RADAR_FILE_208
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/__init__.py"
-cat > "multitool/__init__.py" <<'RADAR_FILE_208'
+cat > "multitool/__init__.py" <<'RADAR_FILE_209'
 """Мультитул — отдельные утилиты рядом с «Радаром».
 
 Здесь живут инструменты, не относящиеся к мониторингу городских угроз:
@@ -78240,9 +78476,9 @@ cat > "multitool/__init__.py" <<'RADAR_FILE_208'
 from __future__ import annotations
 
 __all__ = ["linkcheck"]
-RADAR_FILE_208
+RADAR_FILE_209
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/__init__.py"
-cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_209'
+cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_210'
 """Проверка ссылок на признаки мошенничества.
 
 Пакет отвечает на вопрос «что в этой ссылке настораживает», а не
@@ -78275,9 +78511,9 @@ cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_209'
 from __future__ import annotations
 
 __all__ = ["analyze", "netcheck", "report"]
-RADAR_FILE_209
+RADAR_FILE_210
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/analyze.py"
-cat > "multitool/linkcheck/analyze.py" <<'RADAR_FILE_210'
+cat > "multitool/linkcheck/analyze.py" <<'RADAR_FILE_211'
 """Разбор ссылки на признаки мошенничества без обращения к сети.
 
 Результат — список признаков с весом и кратким пояснением.
@@ -78684,9 +78920,9 @@ def levenshtein(a: str, b: str, limit: int = 2) -> int:
         if min(prev) > limit:
             return limit + 1
     return prev[-1]
-RADAR_FILE_210
+RADAR_FILE_211
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/netcheck.py"
-cat > "multitool/linkcheck/netcheck.py" <<'RADAR_FILE_211'
+cat > "multitool/linkcheck/netcheck.py" <<'RADAR_FILE_212'
 """Сетевые проверки: раскрытие редиректов, возраст домена, Safe Browsing.
 
 Все функции асинхронны, каждая возвращает деградированный результат
@@ -79170,9 +79406,9 @@ async def full_check(url: str, api_key: str | None = None) -> "NetResult":
         mixed_content=sec.mixed_content,
         login_form_http=sec.login_form_http,
     )
-RADAR_FILE_211
+RADAR_FILE_212
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/report.py"
-cat > "multitool/linkcheck/report.py" <<'RADAR_FILE_212'
+cat > "multitool/linkcheck/report.py" <<'RADAR_FILE_213'
 """Формирование отчёта для Telegram в виде HTML-сообщения.
 
 Отчёт содержит перечень найденных признаков и сетевые проверки,
@@ -79412,9 +79648,9 @@ def build_report_plain(v: Verdict) -> str:
         "Всегда проверяйте источник через официальные каналы."
     )
     return "\n".join(lines)
-RADAR_FILE_212
+RADAR_FILE_213
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/supervisor.py"
-cat > "radar/supervisor.py" <<'RADAR_FILE_213'
+cat > "radar/supervisor.py" <<'RADAR_FILE_214'
 """Надзор за фоновыми задачами, сторож мониторинга и остановка процесса.
 
 Вынесено из main.py: расширение composition root перестало помещаться
@@ -79629,9 +79865,9 @@ def run() -> None:
             "и логи radar_db: docker logs --tail 40 radar_db"
         )
         raise SystemExit(1)
-RADAR_FILE_213
+RADAR_FILE_214
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/startup.py"
-cat > "radar/startup.py" <<'RADAR_FILE_214'
+cat > "radar/startup.py" <<'RADAR_FILE_215'
 """Подготовка запуска и сборка приложения «Радар».
 
 Вынесено из main.py: подготовка базы, сборка dispatcher/роутеров,
@@ -79760,6 +79996,9 @@ async def start_workers() -> bool:
     from radar import support_notifier
 
     spawn(support_notifier.run(), "support-notifier")
+    from radar import support_closer
+
+    spawn(support_closer.run(), "support-closer")
 
     # Канал управления для командной строки (5.9.3): без него radarctl
     # менял бы только базу, а бот держит всё в памяти и затирал бы правки.
@@ -79899,9 +80138,9 @@ async def main() -> None:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         await shutdown(panel_started)
-RADAR_FILE_214
+RADAR_FILE_215
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/support_notifier.py"
-cat > "radar/support_notifier.py" <<'RADAR_FILE_215'
+cat > "radar/support_notifier.py" <<'RADAR_FILE_216'
 """Оповещения основного бота о новых обращениях в поддержку (6.1.2, фикс 6.1.3).
 
 Бот поддержки живёт в отдельном контейнере с собственной базой ``support.db``
@@ -80119,9 +80358,238 @@ async def run() -> None:
         except Exception:  # noqa: BLE001
             log.warning("Ошибка опроса support.db для уведомлений", exc_info=True)
         await asyncio.sleep(POLL_INTERVAL)
-RADAR_FILE_215
+RADAR_FILE_216
+printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/support_closer.py"
+cat > "radar/support_closer.py" <<'RADAR_FILE_217'
+# -*- coding: utf-8 -*-
+"""Оповещения о закрытии тикетов поддержки (6.1.9).
+
+Все три пути закрытия тикета — панель «Радар», бот поддержки
+(личный чат / форум-топик) и сам пользователь через /close — пишут
+в ``ticket_messages`` системную запись ``тикет закрыт пользователем id …``.
+
+Раньше такие записи игнорировались: в чате бота поддержки не приходило
+сообщение о закрытии, а основной бот не уведомлял модераторов и выше.
+Наблюдатель читает новые записи по отдельному курсору в ``meta`` и:
+* рассылает «Решено: тикет … закрыт» всем модераторам и выше из основной
+  базы через ``radar.tg.send_html`` (основной бот «Радар»);
+* отправляет автору тикета уведомление о закрытии из основного бота
+  (если у автора есть чат с «Радаром»), чтобы закрытие было видно и тому,
+  кто открыл обращение;
+* отправляет подтверждение в чат бота поддержки (заявителю), если тот
+  не является автором закрытия.
+"""
+
+# --------------------------------------------------------------------------
+# Система «Радар» — мониторинг городских угроз и аварий ЖКХ
+# Автор: SecretHero · https://github.com/Chistovik92/radar
+# Лицензия: GPL-3.0
+# --------------------------------------------------------------------------
+
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+
+from radar import roles, storage, support_store
+
+log = logging.getLogger("radar.support_closer")
+
+CLOSE_META_KEY = "radar_support_close_notified"
+POLL_INTERVAL = 5.0
+CLOSE_PREFIX = "тикет закрыт пользователем id "
+
+
+def close_text(number: str, subject: str = "") -> str:
+    """Текст уведомления о закрытии тикета для модераторов основного бота."""
+    head = f"✅ <b>Решено: тикет закрыт</b> <code>{html.escape(number)}</code>"
+    if subject:
+        head += f"\nТема: {html.escape(subject[:120])}"
+    return head + "\n\n<i>Открыть раздел «Поддержка» в панели для деталей.</i>"
+
+
+def author_close_text(number: str) -> str:
+    """Уведомление автору обращения из основного бота «Радар»."""
+    return (
+        f"✅ <b>Ваше обращение закрыто</b> <code>{html.escape(number)}</code>\n"
+        "<i>Если вопрос остался — создайте новое обращение в поддержке.</i>"
+    )
+
+
+def support_chat_text(number: str) -> str:
+    """Подтверждение в чате бота поддержки, где ведётся диалог по тикету."""
+    return f"✅ <b>Решено: тикет закрыт</b> <code>{html.escape(number)}</code>"
+
+
+async def _meta(repo) -> dict:
+    async with support_store.engine().begin() as active:
+        row = (await active.execute(
+            support_store.select(support_store.meta)
+            .where(support_store.meta.c.key == CLOSE_META_KEY)
+        )).mappings().first()
+    return dict(row["value"]) if row and isinstance(row["value"], dict) else {}
+
+
+async def _save_meta(repo, value: dict) -> None:
+    async with support_store.engine().begin() as active:
+        row = (await active.execute(
+            support_store.select(support_store.meta)
+            .where(support_store.meta.c.key == CLOSE_META_KEY)
+        )).mappings().first()
+        if row:
+            await active.execute(
+                support_store.meta.update()
+                .where(support_store.meta.c.key == CLOSE_META_KEY)
+                .values(value=value)
+            )
+        else:
+            await active.execute(
+                support_store.meta.insert().values(key=CLOSE_META_KEY, value=value)
+            )
+
+
+async def _close_records(repo, after_id: int) -> list[dict]:
+    async with support_store.engine().begin() as active:
+        rows = (await active.execute(
+            support_store.select(support_store.messages, support_store.tickets)
+            .select_from(support_store.messages.join(
+                support_store.tickets,
+                support_store.messages.c.ticket_id == support_store.tickets.c.id,
+            ))
+            .where(
+                support_store.messages.c.id > after_id,
+                support_store.messages.c.kind.in_(("close", "system")),
+                support_store.messages.c.body.startswith(CLOSE_PREFIX),
+            )
+            .order_by(support_store.messages.c.id)
+            .limit(50)
+        )).mappings().all()
+    result = []
+    for row in rows:
+        message = {key: row[key] for key in support_store.messages.c.keys()}
+        ticket = {key: row[key] for key in support_store.tickets.c.keys()}
+        try:
+            actor_id = int(str(message.get("body") or "").split()[-1])
+        except (IndexError, ValueError):
+            actor_id = 0
+        result.append({"message": message, "ticket": ticket, "actor_id": actor_id})
+    return result
+
+
+def _staff_ids() -> list[str]:
+    return [
+        uid for uid, user in list(storage.users().items())
+        if roles.is_moderator(user.get("role")) and not user.get("blocked")
+        and str(uid).isdigit()
+    ]
+
+
+async def _author_external_id(ticket: dict) -> int | None:
+    async with support_store.engine().begin() as active:
+        row = (await active.execute(
+            support_store.select(support_store.users.c.external_id)
+            .where(support_store.users.c.id == ticket["author_id"])
+        )).scalar()
+        return int(row) if row else None
+
+
+async def _support_bot_send(bot, target: int, text: str) -> bool:
+    from aiogram import Bot
+    from aiogram.client.default import DefaultBotProperties
+    from aiogram.enums import ParseMode
+    import os
+
+    token = os.getenv("SUPPORT_BOT_TOKEN") or ""
+    if not token:
+        return False
+    own = isinstance(bot, Bot)
+    client = bot if own else Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    try:
+        await client.send_message(target, text)
+        return True
+    except Exception:  # noqa: BLE001 — один получатель не роняет рассылку
+        log.warning("Не удалось доставить закрытие в чат бота поддержки %s", target,
+                    exc_info=True)
+        return False
+    finally:
+        if not own:
+            await client.session.close()
+
+
+async def poll_closes(repo, send=None, support_send=None) -> int:
+    """Один проход: разослать уведомления о всех новых закрытиях тикетов."""
+    if send is None:
+        from radar.tg import send_html as send
+    if support_send is None:
+        support_send = _support_bot_send
+
+    state = await _meta(repo)
+    if "last_id" not in state:
+        async with support_store.engine().begin() as active:
+            initial = (await active.execute(
+                support_store.select(support_store.messages.c.id)
+                .order_by(support_store.messages.c.id.desc()).limit(1)
+            )).scalar() or 0
+        await _save_meta(repo, {"last_id": initial})
+        return 0
+    last = int(state["last_id"])
+    records = await _close_records(repo, last)
+    if not records:
+        return 0
+    staff = _staff_ids()
+    sent = 0
+    for item in records:
+        message, ticket = item["message"], item["ticket"]
+        last = max(last, int(message["id"]))
+        number = support_store.ticket_number(ticket)
+        author_id = await _author_external_id(ticket)
+        # 1. Всем модераторам и выше — из основного бота «Радар».
+        for uid in dict.fromkeys(staff):
+            try:
+                if await send(uid, close_text(number, ticket.get("subject") or "")):
+                    sent += 1
+            except Exception:  # noqa: BLE001 — один адресат не роняет рассылку
+                log.warning("Не удалось уведомить %s о закрытии тикета %s",
+                            uid, number, exc_info=True)
+        # 2. Автору, открывшему обращение, — из основного бота «Радар».
+        if author_id and str(author_id) not in staff and item["actor_id"] != author_id:
+            try:
+                if await send(str(author_id), author_close_text(number)):
+                    sent += 1
+            except Exception:  # noqa: BLE001
+                log.warning("Не удалось уведомить автора %s о закрытии %s",
+                            author_id, number, exc_info=True)
+        # 3. В чат бота поддержки — подтверждение о закрытии по тикету.
+        if support_send is not None and author_id and item["actor_id"] != author_id:
+            if await support_send(author_id, support_chat_text(number)):
+                sent += 1
+        await asyncio.sleep(0.05)
+    await _save_meta(repo, {"last_id": last})
+    return sent
+
+
+async def run() -> None:
+    """Фоновый цикл; молчит, если слой поддержки не сконфигурирован."""
+    if not support_store.available():
+        return
+    try:
+        await support_store.ensure_schema()
+        repo = support_store
+    except Exception:  # noqa: BLE001
+        log.warning("Наблюдатель закрытий не запущен: база недоступна", exc_info=True)
+        return
+    while True:
+        try:
+            await poll_closes(repo)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.warning("Ошибка опроса support.db о закрытиях", exc_info=True)
+        await asyncio.sleep(POLL_INTERVAL)
+RADAR_FILE_217
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media_helpers.py"
-cat > "radar/handlers/media_helpers.py" <<'RADAR_FILE_216'
+cat > "radar/handlers/media_helpers.py" <<'RADAR_FILE_218'
 """Вспомогательные функции обработчиков загрузки медиа: клавиатуры и текст.
 
 Модуль вынесен из `radar/handlers/media.py`, чтобы форматирование, кнопки
@@ -80313,9 +80781,9 @@ def _payment_done_text() -> str:
         "Подписка на бота открывает новостные подборки и ссылку на "
         "полную версию крупного видео: /subscription."
     )
-RADAR_FILE_216
+RADAR_FILE_218
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media_format.py"
-cat > "radar/handlers/media_format.py" <<'RADAR_FILE_217'
+cat > "radar/handlers/media_format.py" <<'RADAR_FILE_219'
 """Форматирование текста и клавиатур обработчиков загрузки медиа.
 
 Чистые функции без сети и без Telegram: подписи к файлам, тексты
@@ -80450,9 +80918,9 @@ def _transcode_progress_text(height: int, share: float, spent: str) -> str:
         f"🗜 <b>Сжимаю до {height}p</b> — {share * 100:.0f}%\n"
         f"<i>Всего {spent}. Оповещения при этом идут как обычно.</i>"
     )
-RADAR_FILE_217
+RADAR_FILE_219
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/panel_assets.py"
-cat > "radar/web/panel_assets.py" <<'RADAR_FILE_218'
+cat > "radar/web/panel_assets.py" <<'RADAR_FILE_220'
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
 # Автор: SecretHero · https://github.com/Chistovik92/radar
@@ -81142,7 +81610,7 @@ def panel_headers(*, https: bool = False, csp: bool = True) -> dict[str, str]:
             f"max-age={HSTS_MAX_AGE}; includeSubDomains"
         )
     return headers
-RADAR_FILE_218
+RADAR_FILE_220
 ok "Развёрнуто файлов: $(printf '%s' "$FILE_COUNT")"
 
 # Сборщик журналов на стороне хоста. Журналы контейнеров Docker боту
