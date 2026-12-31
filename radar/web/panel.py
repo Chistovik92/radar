@@ -192,7 +192,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.3 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.4 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -200,7 +200,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.1.3 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.1.4 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -779,7 +779,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.3 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.4 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -1001,7 +1001,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.1.3 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.1.4 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -1294,7 +1294,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.1.3.</p>'
+        'ваш вариант Мультивселенной #6.1.4.</p>'
         + (
             '<p><a class="btn" href="/support-tickets">💬 Ответы на тикеты · чат поддержки</a></p>'
             if support_tickets.available() and roles.is_moderator(user.get("role"))
@@ -2663,7 +2663,7 @@ async def _support_list_body(session) -> str:
         number = html.escape(str(ticket.get("number") or ticket.get("id")))
         rows.append(
             "<tr>"
-            f'<td><a href="/support-tickets/{int(ticket["id"])}">{number}</a></td>'
+            f'<td><a href="/support-tickets/{html.escape(str(ticket.get("number") or ticket.get("id")))}">{number}</a></td>'
             f"<td>{html.escape(str(ticket.get('subject') or 'Без темы')[:70])}</td>"
             f"<td>{_support_status_badge(str(ticket.get('status') or ''))}</td>"
             f"<td>{html.escape(str(ticket.get('priority') or ''))}</td>"
@@ -2871,7 +2871,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.3 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.4 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'

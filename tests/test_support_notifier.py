@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Регрессионные тесты 6.1.2/6.1.3: доступ модератора, уведомления и общий слой support.db."""
+"""Регрессионные тесты 6.1.2/6.1.3/6.1.4: доступ модератора, уведомления и общий слой support.db."""
 
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
@@ -99,8 +99,7 @@ class SupportStoreTest(unittest.TestCase):
                 try:
                     async def flow():
                         await support_store.ensure_schema()
-                        await support_store.sync_role(97361649, "superadmin")
-                        await support_store.sync_role(2089343380, "moderator")
+                        from radar.web import support_tickets
                         # Заявитель пишет первое сообщение
                         now = datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc)
                         due = datetime(2026, 12, 31, 11, 0, tzinfo=timezone.utc)
@@ -135,20 +134,31 @@ class SupportStoreTest(unittest.TestCase):
                             await active.execute(support_store.users.insert().values(
                                 external_id=2089343380, username="moder", role="moderator"))
                         session = SimpleNamespace(user_key="tg:2089343380", role="moderator")
-                        from radar.web import support_tickets
                         self.assertEqual(len(await support_tickets.list_tickets(session)), 1)
                         ref = support_store.ticket_number(
                             (await support_tickets.list_tickets(session))[0])
                         self.assertEqual(ref, "#2026-7")
+                        # Суперадминистратор без записи в support.db получает её
+                        # при синхронизации и видит чужие тикеты.
+                        super_session = SimpleNamespace(user_key="tg:97361649", role="superadmin")
+                        await support_tickets.sync_role(super_session)
+                        self.assertEqual(len(await support_tickets.list_tickets(super_session)), 1)
+                        self.assertIsNotNone(await support_tickets.ticket_detail(super_session, "7"))
                         detail = await support_tickets.ticket_detail(session, ref)
                         self.assertEqual(detail["ticket"]["subject"], "Помогите")
+                        # Ссылка в таблице панели ведёт на голый ID (/support-tickets/7)
+                        detail = await support_tickets.ticket_detail(session, "7")
+                        self.assertEqual(detail["ticket"]["id"], 7)
+                        self.assertEqual(detail["ticket"]["number"], "#2026-7")
+                        ok, _msg = await support_tickets.reply(session, "7", "Ответили по ID")
+                        self.assertTrue(ok)
                         ok, _msg = await support_tickets.reply(session, ref, "Ответили")
                         self.assertTrue(ok)
                         ok, _msg = await support_tickets.set_priority(session, ref, "high")
                         self.assertTrue(ok)
                         detail = await support_tickets.ticket_detail(session, ref)
                         self.assertEqual(detail["ticket"]["priority"], "high")
-                        self.assertEqual(len(detail["messages"]), 2)
+                        self.assertEqual(len(detail["messages"]), 3)
                         ok, _msg = await support_tickets.close_ticket(session, ref)
                         self.assertTrue(ok)
                     asyncio.run(flow())

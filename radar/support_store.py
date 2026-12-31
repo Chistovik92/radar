@@ -1,4 +1,4 @@
-"""Общий доступ к SQLite/PostgreSQL бота поддержки из основного образа (6.1.3).
+"""Общий доступ к SQLite/PostgreSQL бота поддержки из основного образа (6.1.3, фикс 6.1.4).
 
 Основной образ Docker не содержит пакет ``support`` (он живёт в отдельном
 ``support_image`` и монтирует ``data/support`` как ``/app/data``). Поэтому
@@ -38,6 +38,7 @@ log = logging.getLogger("radar.support_store")
 
 META_KEY = "radar_support_notified_message"
 NUMBER_RE = re.compile(r"^#?(\d{4})-(\d+)$")
+ID_RE = re.compile(r"^#?(\d+)$")
 POSTGRES_PREFIXES = ("postgresql+asyncpg://", "postgresql://", "postgres://")
 
 metadata = MetaData()
@@ -134,20 +135,28 @@ def ticket_number(row) -> str:
 def _parse_reference(reference: str | int) -> tuple[int | None, int | None]:
     if isinstance(reference, int):
         return reference, None
-    found = NUMBER_RE.fullmatch(str(reference or "").strip())
-    if not found:
-        return None, None
-    return int(found.group(2)), int(found.group(1))
+    raw = str(reference or "").strip()
+    found = NUMBER_RE.fullmatch(raw)
+    if found:
+        return int(found.group(2)), int(found.group(1))
+    # Ссылки в панели ведут на /support-tickets/{id} (голый номер из таблицы),
+    # а бот поддержки использует "#год-id". Принимаем оба вида: без года
+    # проверку по году не делаем, ID тикета однозначен.
+    found = ID_RE.fullmatch(raw)
+    if found:
+        return int(found.group(1)), None
+    return None, None
 
 
-def _dict(row) -> dict[str, Any]:
-    return dict(row) if row is not None else {}
+def _dict(row) -> dict[str, Any] | None:
+    return dict(row) if row is not None else None
 
 
 async def _get_user(active, external_id: int) -> dict[str, Any] | None:
-    return _dict((await active.execute(
+    row = (await active.execute(
         select(users).where(users.c.external_id == external_id)
-    )).mappings().first())
+    )).mappings().first()
+    return dict(row) if row is not None else None
 
 
 async def _accessible(active, reference: str | int, external_id: int):
@@ -216,12 +225,22 @@ async def ensure_schema() -> None:
 
 
 async def sync_role(external_id: int, new_role: str) -> bool:
-    """Приводит роль в support.db к роли radar; суперадмин не понижается."""
+    """Приводит роль в support.db к роли radar; суперадмин не понижается.
+
+    Если записи оператора в support.db ещё нет (например, суперадминистратор
+    вошёл в панель до первого обращения в поддержку), создаём её: иначе
+    ``list_tickets``/``ticket_detail`` не найдут пользователя и панель
+    покажет ложное «недостаточно прав».
+    """
     if new_role not in radar_roles.ORDER or external_id <= 0:
         return False
     async with engine().begin() as active:
         user = await _get_user(active, external_id)
         if user is None:
+            await active.execute(users.insert().values(
+                external_id=external_id, role=new_role, lang="ru", blocked=False,
+                created_at=datetime.now(timezone.utc),
+            ))
             return True
         if user.get("role") == radar_roles.SUPERADMIN:
             return True
