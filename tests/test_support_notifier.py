@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Регрессионные тесты 6.1.2/6.1.3/6.1.4: доступ модератора, уведомления и общий слой support.db."""
+"""Регрессионные тесты 6.1.2/6.1.3/6.1.5: доступ модератора, уведомления и общий слой support.db."""
 
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
@@ -146,7 +146,12 @@ class SupportStoreTest(unittest.TestCase):
                         self.assertIsNotNone(await support_tickets.ticket_detail(super_session, "7"))
                         detail = await support_tickets.ticket_detail(session, ref)
                         self.assertEqual(detail["ticket"]["subject"], "Помогите")
-                        # Ссылка в таблице панели ведёт на голый ID (/support-tickets/7)
+                        # Ссылка в таблице панели ведёт на голый ID (/support-tickets/7),
+                        # а не на #2026-1: '#' в URL браузер трактует как якорь.
+                        from radar.web import panel
+                        listing = await panel._support_list_body(session)
+                        self.assertIn('href="/support-tickets/7"', listing)
+                        self.assertNotIn('href="/support-tickets/#', listing)
                         detail = await support_tickets.ticket_detail(session, "7")
                         self.assertEqual(detail["ticket"]["id"], 7)
                         self.assertEqual(detail["ticket"]["number"], "#2026-7")
