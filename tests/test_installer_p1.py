@@ -88,7 +88,8 @@ class Orphans(unittest.TestCase):
                 continue
             if re.search(r"\$COMPOSE\b.*\bup\s+-d\b", stripped) \
                     and "postgres" not in stripped \
-                    and "caddy" not in stripped:
+                    and "caddy" not in stripped \
+                    and "support" not in stripped:
                 self.assertIn("--remove-orphans", stripped, stripped)
 
 

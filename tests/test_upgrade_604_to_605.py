@@ -150,8 +150,10 @@ class UpgradePaths(unittest.TestCase):
 class UpgradeMechanics(unittest.TestCase):
     """Орфан-контейнеры, pg_tune/pg_wait_ready, схемы БД, SHA256."""
 
-    def test_support_start_uses_remove_orphans(self) -> None:
-        self.assertIn('$COMPOSE --profile support up -d support --remove-orphans', TEMPLATE)
+    def test_support_start_does_not_remove_caddy(self) -> None:
+        """--remove-orphans на запуске поддержки удалял radar_tls (Caddy во втором compose)."""
+        self.assertIn('$COMPOSE --profile support up -d support', TEMPLATE)
+        self.assertNotIn('$COMPOSE --profile support up -d support --remove-orphans', TEMPLATE)
         self.assertIn('$COMPOSE $COMPOSE_ARGS up -d --remove-orphans', TEMPLATE)
         self.assertIn('$COMPOSE down --remove-orphans', TEMPLATE)
 

@@ -7,7 +7,7 @@
 # --------------------------------------------------------------------------
 
 #
-# Система «Радар» v6.1.0 — автономный установщик.
+# Система «Радар» v6.1.1 — автономный установщик.
 #
 #   Надёжный способ — сначала скачать, потом запустить:
 #     curl -fsSLo radar-install.sh https://raw.githubusercontent.com/Chistovik92/radar/main/install.sh
@@ -47,7 +47,7 @@ radar_installer_main() {
 
 set -Eeuo pipefail
 
-VERSION="6.1.0"
+VERSION="6.1.1"
 APP_DIR="${RADAR_HOME:-$HOME/radar_bot}"
 IMAGE_NAME="${RADAR_IMAGE:-radar_image}"
 CONTAINER_NAME="${RADAR_CONTAINER:-radar_container}"
@@ -3828,7 +3828,7 @@ cat > "radar/__init__.py" <<'RADAR_FILE_08'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-__version__ = "6.1.0"
+__version__ = "6.1.1"
 __author__ = "SecretHero"
 __license__ = "GPL-3.0"
 __url__ = "https://github.com/Chistovik92/radar"
@@ -4817,6 +4817,9 @@ from radar import config
 # «Из прошлых версий» дописывались друг к другу и дублировались, а название
 # базы было вписано жестко — при переходе на SQLite оно стало враньем.
 RELEASES: list[tuple[str, list[str]]] = [
+    ("6.1.1", [
+        "🌐 <b>Веб-версия больше не падает после обновления.</b> При запуске бота поддержки установщик выполнял <code>docker compose ... up -d support --remove-orphans</code>, что удаляло отдельный контейнер Caddy (<code>radar_tls</code>) — лендинг, панель и личный кабинет становились недоступны. Флаг <code>--remove-orphans</code> убран, а сразу после запуска поддержки Caddy принудительно восстанавливается через <code>ensure_tls_running</code>.",
+    ]),
     ("6.1.0", [
         "🔧 <b>Исправлены страницы «Обслуживание» и «События» веб-панели.</b> Обе страницы отвечали 500 Internal Server Error: функции формирования тела обращались к <code>session.role</code>, а в «Событиях» ещё к <code>message</code> и <code>failed</code>, которых не было в области видимости. Теперь роль и сообщения передаются из обработчиков аргументами; добавлена статическая проверка отсутствия неопределённых имён в <code>radar/web/panel.py</code>.",
         "🧪 <b>Надёжность тестовой заглушки и погодного виджета.</b> <code>tools/stubcheck.py</code> стал идемпотентным и предоставляет корректные классы исключений и методов виджета, чтобы полный прогон тестов в любом порядке не ломал откат виджета на картинку/текст.",
@@ -81034,8 +81037,12 @@ fi
 ok "Бот вышел в рабочий режим"
 
 if [ "$SUPPORT_INSTALL" = true ]; then
-    run_slow "Запуск поддержки" $COMPOSE --profile support up -d support --remove-orphans \
+    run_slow "Запуск поддержки" $COMPOSE --profile support up -d support \
         || warn "Поддержка не запущена; основной бот продолжает работать"
+    # `--remove-orphans` здесь удалял бы radar_tls: Caddy живёт во втором
+    # Compose-файле и для этого вызова является orphan. Сразу поднимаем
+    # его обратно, иначе веб-панель остаётся недоступной до ручного вмешательства.
+    ensure_tls_running
     SUPPORT_STATE="$(docker inspect -f '{{.State.Status}}' support_container 2>/dev/null || echo нет)"
     if [ "$SUPPORT_STATE" = "running" ]; then
         ok "Бот поддержки запущен в support_container"

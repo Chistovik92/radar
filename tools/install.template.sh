@@ -4182,8 +4182,12 @@ fi
 ok "Бот вышел в рабочий режим"
 
 if [ "$SUPPORT_INSTALL" = true ]; then
-    run_slow "Запуск поддержки" $COMPOSE --profile support up -d support --remove-orphans \
+    run_slow "Запуск поддержки" $COMPOSE --profile support up -d support \
         || warn "Поддержка не запущена; основной бот продолжает работать"
+    # `--remove-orphans` здесь удалял бы radar_tls: Caddy живёт во втором
+    # Compose-файле и для этого вызова является orphan. Сразу поднимаем
+    # его обратно, иначе веб-панель остаётся недоступной до ручного вмешательства.
+    ensure_tls_running
     SUPPORT_STATE="$(docker inspect -f '{{.State.Status}}' support_container 2>/dev/null || echo нет)"
     if [ "$SUPPORT_STATE" = "running" ]; then
         ok "Бот поддержки запущен в support_container"

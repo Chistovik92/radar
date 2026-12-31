@@ -60,6 +60,18 @@ class SupportInstallTests(unittest.TestCase):
         self.assertNotIn('COMPOSE_ARGS="$COMPOSE_ARGS --profile support"', source)
         self.assertIn("Токен поддержки должен отличаться от BOT_TOKEN", source)
 
+    def test_support_start_does_not_remove_caddy(self) -> None:
+        """Запуск поддержки не должен уносить radar_tls (orphan во втором compose)."""
+        source = read("tools/install.template.sh")
+        line = next(
+            item for item in source.splitlines()
+            if "$COMPOSE --profile support up -d support" in item
+        )
+        self.assertNotIn("--remove-orphans", line)
+        block = source.split(line, 1)[1].split("\nfi", 1)[0]
+        self.assertIn("ensure_tls_running", block)
+        self.assertIn("ensure_tls_running", read("install.sh"))
+
     def test_manifest_contains_every_support_source(self) -> None:
         from tools import build_installer
 
