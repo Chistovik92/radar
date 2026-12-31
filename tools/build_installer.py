@@ -125,6 +125,7 @@ MANIFEST = [
     "radar/sourceedit.py",
     "radar/filedrop.py",
     "radar/agents.py",
+    "radar/aistar.py",
     "radar/redeem.py",
     "radar/tg.py",
     "radar/timezones.py",

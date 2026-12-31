@@ -1,4 +1,4 @@
-# Radar v6.0.7
+# Radar v6.1.0
 
 [Русская версия](README.md)
 

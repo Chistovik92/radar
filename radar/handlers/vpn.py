@@ -170,6 +170,13 @@ async def _menu_view(uid: str, user: dict[str, Any], role: str
         if url:
             rows.insert(0, [InlineKeyboardButton(
                 text=vpnbot.button_text(lang), url=url)])
+        else:
+            # Адрес внешнего бота ещё не задан, но встроенная продажа
+            # заморожена: ведём в главный бот за подпиской, а не в пустоту.
+            rows.insert(0, [InlineKeyboardButton(
+                text=i18n.t("vpn.external_buy_button", lang,
+                            "💳 Купить подписку VPN"),
+                url="https://t.me/SecretHeroBot")])
     elif ok and vpnsales.ready()[0]:
         rows.insert(0, [_button(i18n.t("vpn.buy_button", lang, "💳 Купить доступ"),
                                 "vpn:buy")])

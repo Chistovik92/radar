@@ -582,7 +582,7 @@ async def _openai_chat(
     # Строгий JSON поддерживают не все совместимые сервисы, и на тех, кто
     # не поддерживает, поле роняет запрос целиком. Просим его только там,
     # где точно умеют; остальных дисциплинирует системная строка.
-    if json_mode and name in ("deepseek", "openai", "mistral"):
+    if json_mode and name in ("deepseek", "openai", "mistral", provider.AI_STAR):
         payload["response_format"] = {"type": "json_object"}
 
     if not await limiter.try_acquire(priority=False):
@@ -867,24 +867,36 @@ async def summarize_topic(title: str, entries: Sequence[str]) -> str:
     именно объединение — сводка вместо списка обрывков.
 
     Работает с любым выбранным провайдером, а не только с Gemini:
-    `generate()` сама маршрутизирует OpenAI-совместимые сервисы.
-    priority=False: подборки не срочные, и при нехватке квоты они обязаны
-    уступить место оповещениям об опасности. Пустая строка означает
-    «пересказа нет» — вызывающий покажет исходный список.
+    OpenAI-совместимые сервисы идут через `_openai_chat`, остальные —
+    через `generate()`. priority=False: подборки не срочные, и при
+    нехватке квоты они обязаны уступить место оповещениям об опасности.
+    Пустая строка означает «пересказа нет» — вызывающий покажет исходный список.
     """
     if not entries:
         return ""
 
     from . import provider as provider_choice
 
-    active = provider_choice.all_infos().get(provider_choice.current())
+    active_name = provider_choice.current()
+    active = provider_choice.all_infos().get(active_name)
     if not ENABLED and (active is None or active.kind != provider_choice.KIND_OPENAI):
         return ""
 
     listing = "\n".join(f"- {text[:400]}" for text in entries[:12])
+    prompt = f"Тема: {title}\n\nНовости:\n{listing}"
     try:
+        if active is not None and active.kind == provider_choice.KIND_OPENAI:
+            return (await _openai_chat(
+                [
+                    {"role": "system", "content": DIGEST_SYSTEM},
+                    {"role": "user", "content": prompt},
+                ],
+                active_name,
+                temperature=0.5,
+                max_tokens=400,
+            )).strip()
         return (await generate(
-            f"Тема: {title}\n\nНовости:\n{listing}",
+            prompt,
             system=DIGEST_SYSTEM,
             max_tokens=400,
             temperature=0.5,

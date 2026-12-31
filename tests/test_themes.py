@@ -128,6 +128,40 @@ class Navigation(unittest.TestCase):
                              "Суперадминистратор", "superadmin")
         self.assertNotIn('class="back"', html)
 
+    def test_body_helpers_have_no_undefined_names(self) -> None:
+        # В 6.0.4 «Обслуживание» и «События» падали с 500: шапка допуска
+        # ссылалась на session.role, которого не было в области видимости
+        # функций-помощников. Проверяем статически все функции модуля, чтобы
+        # такая ошибка не вернулась в другой раздел.
+        import builtins
+        import symtable
+
+        with open(os.path.join(ROOT, "radar", "web", "panel.py"),
+                  encoding="utf-8") as handle:
+            table = symtable.symtable(handle.read(), "panel.py", "exec")
+        module_names = {
+            sym.get_name() for sym in table.get_symbols()
+            if sym.is_assigned() or sym.is_imported() or sym.is_namespace()
+        } | {"__conditional_annotations__", "__annotations__"}
+
+        def check(scope, prefix=""):
+            name = prefix + scope.get_name()
+            local_names = {
+                sym.get_name() for sym in scope.get_symbols()
+                if sym.is_local() or sym.is_free() or sym.is_parameter()
+                or sym.is_imported() or sym.is_namespace()
+            }
+            for sym in scope.get_symbols():
+                ref = sym.get_name()
+                if (sym.is_referenced() and ref not in local_names
+                        and ref not in module_names
+                        and ref not in dir(builtins)):
+                    self.fail(f"{name}: неопределённое имя {ref}")
+            for child in scope.get_children():
+                check(child, name + ".")
+
+        check(table)
+
 
 class Markup(unittest.TestCase):
     def test_page_carries_theme_styles_and_script(self) -> None:

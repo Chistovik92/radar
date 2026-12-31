@@ -52,7 +52,11 @@ class Setting:
 
 SETTINGS: tuple[Setting, ...] = (
     # --- провайдеры ИИ ---
-    Setting("GEMINI_API_KEY", "Google Gemini", "Основной провайдер: разбор новостей и ассистент.",
+    Setting("AI_STAR_API_KEY", "AI Star: ключ подписки",
+            "Основной провайдер: разбор новостей и ассистент. Выдаётся после "
+            "активации кода доступа в разделе «Агенты».",
+            "ИИ", where="ai.starimg.ru → раздел «Агенты»"),
+    Setting("GEMINI_API_KEY", "Google Gemini", "Резервный провайдер: разбор новостей и ассистент.",
             "ИИ", where="aistudio.google.com/apikey"),
     Setting("GROQ_API_KEY", "Groq", "Быстрые открытые модели, щедрый бесплатный тариф.",
             "ИИ", where="console.groq.com/keys"),
@@ -273,7 +277,7 @@ SETTINGS: tuple[Setting, ...] = (
             "механизм тарифов и заказов. Менять может только суперадминистратор.",
             "Внешний бот VPN", secret=False, kind="choice",
             choices=("external", "builtin"), default="external"),
-    Setting("VPN_SALES_BOT", "Продажа VPN: ссылка на внешний бота",
+    Setting("VPN_SALES_BOT", "Продажа VPN: ссылка на внешний бот",
             "Адрес отдельного бота, который продаёт и выдаёт подписки, "
             "например https://t.me/YourVpnBot или @YourVpnBot. "
             "Задаёт только суперадминистратор.",

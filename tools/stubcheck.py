@@ -114,7 +114,14 @@ class _Markup:
             setattr(self, key, value)
 
 
+_INSTALLED = False
+
+
 def install() -> None:
+    global _INSTALLED
+    if _INSTALLED:
+        return
+    _INSTALLED = True
     module("dotenv", load_dotenv=lambda *a, **k: None)
 
     # SQLAlchemy: заглушки достаточно, чтобы модели импортировались.
@@ -149,8 +156,13 @@ def install() -> None:
     module("google", genai=genai)
     module("google.genai.types")
 
+    class _WidgetMethod:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
     aiogram = module(
-        "aiogram", Bot=Any, Dispatcher=Dispatcher, Router=Router, F=Any(), BaseMiddleware=object
+        "aiogram", Bot=Any, Dispatcher=Dispatcher, Router=Router, F=Any(),
+        BaseMiddleware=object, methods=None,
     )
     module("aiogram.client.default", DefaultBotProperties=Any)
     module("aiogram.client.session.aiohttp", AiohttpSession=Any)
@@ -164,6 +176,15 @@ def install() -> None:
         TelegramRetryAfter=type("TelegramRetryAfter", (Exception,), {}),
         TelegramServerError=type("TelegramServerError", (Exception,), {}),
     )
+    sys.modules["aiogram.exceptions"].TelegramAPIError = type(
+        "TelegramAPIError", (Exception,), {}
+    )
+    methods = module(
+        "aiogram.methods",
+        SendWidget=_WidgetMethod,
+        EditMessageWidgetData=type("EditMessageWidgetData", (_WidgetMethod,), {}),
+    )
+    aiogram.methods = methods
     module("aiogram.filters", Command=Any, CommandStart=Any, StateFilter=Any)
     module("aiogram.fsm.context", FSMContext=Any)
     module("aiogram.fsm.state", State=Any, StatesGroup=object)

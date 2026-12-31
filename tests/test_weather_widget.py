@@ -32,32 +32,13 @@ import stubcheck  # noqa: E402
 
 stubcheck.install()
 
-import types  # noqa: E402
-
-# Настоящие классы методов из aiogram 3.34 нужны тестам, чтобы различать
-# sendWidget и editMessageWidgetData. Заглушка stubcheck их не содержит.
-_methods = types.ModuleType("aiogram.methods")
-
-
-class _SendWidget:
-    def __init__(self, **kwargs):
-        self.__dict__.update(kwargs)
-
-
-class _EditMessageWidgetData:
-    def __init__(self, **kwargs):
-        self.__dict__.update(kwargs)
-
-
-_methods.SendWidget = _SendWidget
-_methods.EditMessageWidgetData = _EditMessageWidgetData
-sys.modules["aiogram.methods"] = _methods
-sys.modules["aiogram"].methods = _methods
-
-_exceptions = sys.modules["aiogram.exceptions"]
-_exceptions.TelegramAPIError = _exceptions.TelegramBadRequest
-
 from radar import features, weather, weather_widget  # noqa: E402
+
+# Заглушки методов и исключений задаются в stubcheck, чтобы при полном
+# прогоне unittest порядок импорта тестов не ломал перехват отказов виджета.
+_methods = sys.modules["aiogram.methods"]
+_SendWidget = _methods.SendWidget
+_EditMessageWidgetData = _methods.EditMessageWidgetData
 
 
 def sample(local_time: str = "14:20") -> weather.Weather:

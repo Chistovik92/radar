@@ -87,6 +87,24 @@ class VpnBotSwitchTests(unittest.TestCase):
                 for button in row if button.url]
         self.assertIn("https://t.me/MyVpnBot", urls)
 
+    def test_bot_menu_external_button_exists_even_before_url_is_saved(self) -> None:
+        from radar import storage, vpn
+        from radar.handlers import vpn as vpn_handlers
+
+        # Внешний режим выбран по умолчанию, но ссылка ещё не сохранена:
+        # кнопка всё равно ведёт в главный бот, а не пропадает из раздела.
+        features.set_local("vpn", False)
+
+        async def no_record(_uid):
+            return {}
+
+        with mock.patch.object(storage, "meta_get", side_effect=AssertionError("db")):
+            with mock.patch.object(vpn, "record", no_record):
+                _text, markup = asyncio.run(vpn_handlers._menu_view("42", {}, "user"))
+        urls = [button.url for row in markup.inline_keyboard
+                for button in row if button.url]
+        self.assertEqual(urls[0], "https://t.me/SecretHeroBot")
+
     def test_url_validation_and_normalization(self) -> None:
         self.assertEqual(vpnbot.check_url(""), "")
         self.assertEqual(vpnbot.normalize_url("@My_VpnBot"), "https://t.me/My_VpnBot")

@@ -153,6 +153,85 @@ async def agent_model(name: str, model: str) -> Result:
     return Result(True, f"Модель {name} сохранена", name)
 
 
+# --------------------------------------------------------------------------
+#  AI Star: подписка и выбор агента (с 6.1.0)
+# --------------------------------------------------------------------------
+
+async def aistar_activate(code: str) -> Result:
+    """Активирует код доступа AI Star и делает его основным провайдером."""
+    from . import aistar, provider
+
+    try:
+        activated = await aistar.activate(code)
+    except aistar.AIStarError as exc:
+        return Result(False, str(exc))
+    if not aistar.save_activation(activated):
+        return Result(False, "Не удалось записать подписку — проверьте права на .env")
+    provider.select(provider.AI_STAR)
+    return Result(
+        True,
+        f"Подписка AI Star активирована. Ключ сохранён, агент выбран в списке ниже."
+        + (f" Лимит: {activated.limit}, использовано: {activated.used}."
+           if activated.limit or activated.used else ""),
+        "activate",
+    )
+
+
+async def aistar_key(token: str) -> Result:
+    """Сохраняет уже выданный ключ `sk-star-...` без активации кодом."""
+    from . import aistar, provider
+
+    token = (token or "").strip()
+    if not token:
+        return Result(False, "Введите ключ API AI Star (начинается с sk-star-)")
+    if not aistar.is_api_key(token):
+        return Result(False, "Ключ AI Star должен начинаться с sk-star-")
+    if not aistar.save_api_key(token):
+        return Result(False, "Не удалось записать ключ — проверьте права на .env")
+    provider.select(provider.AI_STAR)
+    return Result(True, "Ключ AI Star сохранён. Загрузите список агентов ниже.", "key")
+
+
+async def aistar_check() -> Result:
+    """Проверяет соединение и подписку, не подменяя отказ успехом."""
+    from . import aistar
+
+    health = await aistar.check()
+    if not health.ok:
+        return Result(False, f"AI Star недоступен: {health.detail or 'нет ответа'}")
+    return Result(True, f"Соединение с AI Star проверено: {health.balance}", "check")
+
+
+async def aistar_models(refresh: bool = True) -> Result:
+    """Загружает каталог агентов AI Star и сообщает о результате."""
+    from . import aistar
+
+    try:
+        found = await aistar.catalog(refresh=refresh)
+    except aistar.AIStarError as exc:
+        return Result(False, f"Не удалось загрузить агентов AI Star: {exc}")
+    if found.detail:
+        return Result(False, found.detail)
+    return Result(True, f"Загружено агентов AI Star: {len(found.agents)} ({found.source})",
+                  str(len(found.agents)))
+
+
+async def aistar_select(model: str) -> Result:
+    """Выбирает конкретного агента AI Star для разбора и ассистента."""
+    from . import aistar, provider
+
+    model = (model or "").strip()
+    if not model:
+        return Result(False, "Выберите агента из списка")
+    if not aistar.api_key():
+        return Result(False, "Сначала активируйте подписку или задайте ключ AI Star")
+    if not provider.select(provider.AI_STAR):
+        return Result(False, "Не удалось выбрать провайдера AI Star")
+    if not aistar.choose_model(model):
+        return Result(False, "Не удалось сохранить выбранного агента — проверьте права на .env")
+    return Result(True, f"Агент AI Star выбран: {model} (разбор новостей и ассистент)", model)
+
+
 async def pin_model(name: str, target: str = "assistant") -> Result:
     """Закрепить модель Gemini из доступных ключу (как /setmodel)."""
     from . import ai

@@ -837,7 +837,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
     return "".join(parts)
 
 
-def _maintenance_body() -> str:
+def _maintenance_body(role: str) -> str:
     """Обслуживание: то, к чему обращаются редко и по делу.
 
     Копии, партнёры, возможности и журнал действий раньше висели в общем
@@ -885,7 +885,7 @@ def _maintenance_body() -> str:
     )
     return (
         _clearance_banner(
-            session.role,
+            role,
             "АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ",
             "Директорат Щ.И.Т.: редкие операции и снимки этой ветки "
             "Радара — копии, возможности и журнал действий.",
@@ -1521,7 +1521,8 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
                  f'<a href="{html.escape(link)}" rel="noopener noreferrer">'
                  f'{html.escape(link)}</a></span>' if link else
                  '<span class="warn">Адрес внешнего бота ещё не задан — '
-                 'введите его ниже.</span>')
+                 'введите его ниже в поле «Продажа VPN: ссылка на внешний бот» '
+                 'и нажмите «Сохранить» (например @YourVpnBot).</span>')
     else:
         state = '<span class="ok">Включён встроенный механизм продажи (заморожен).</span>'
     switch_word = "Включить встроенную продажу" if external else "Вернуть внешний бот"
@@ -1534,7 +1535,8 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
         '<div class="card"><h3>Продажа подписок VPN</h3>'
         "<p>По умолчанию пользователей ведёт в отдельный бот, который выдаёт "
         "подписки автоматически. Весь ранее собранный механизм продажи "
-        "заморожен и включается только суперадминистратором.</p>"
+        "заморожен и включается только суперадминистратором. Адрес внешнего "
+        "бота сохраняется кнопкой «Сохранить» в поле ниже, без перезапуска.</p>"
         f"<p>Сейчас: {state}</p>"
         '<form method="post" action="/vpn/sales-mode">'
         f'<input type="hidden" name="csrf" value="{token}">'
@@ -1938,6 +1940,10 @@ async def _models_section(session) -> str:
     for info in provider.available():
         if info.custom or info.kind != provider.KIND_OPENAI:
             continue
+        # У AI Star свой блок подписки и выбора агента выше: не делаем
+        # второй такой же список и не ходим на /v1/models дважды.
+        if info.key == provider.AI_STAR:
+            continue
         current = provider.model_of(info.key)
         try:
             models = await provider.list_models(info.key)
@@ -1976,6 +1982,111 @@ async def _models_section(session) -> str:
             '<span class="muted">— список подтягивается у самого сервиса, '
             "поэтому опечатка в имени модели больше не доживёт до первой "
             "тревоги.</span></div>" + "".join(cards))
+
+
+async def _aistar_section(session) -> str:
+    """AI Star: подписка, проверка соединения, агенты, выбор агента.
+
+    В mod отдельной сущности «агенты» нет: каталог AI Star — это модели
+    (Claude, GPT, Gemini, Grok, DeepSeek и другие). Здесь каждая модель
+    показывается как агент, а выбранный агент используется и для пакетного
+    разбора новостей, и для персонального ассистента через `provider.current()`.
+    """
+    from .. import aistar, provider
+
+    token = auth.csrf_token(session)
+    key = aistar.api_key()
+    code = aistar.access_code()
+    picked = aistar.selected_model()
+    active = provider.current()
+    try:
+        found = await aistar.catalog()
+    except aistar.AIStarError as exc:
+        found = aistar.Catalog(source="ошибка загрузки", detail=str(exc))
+
+    state = (
+        '<div class="hint ok">подписка подключена; основной провайдер: '
+        f'{html.escape(provider.PROVIDERS[provider.AI_STAR].title)}'
+        + (" ← активен" if active == provider.AI_STAR else "")
+        + "</div>"
+        if key else
+        '<div class="hint warn">подписка не активирована: AI Star ещё не выбран '
+        "основным провайдером, разбор идёт через резервный Gemini</div>"
+    )
+    details = []
+    if code:
+        details.append(f"код доступа: <code>{html.escape(secrets_module.mask(code))}</code>")
+    if key:
+        details.append(f"ключ API: <code>{html.escape(secrets_module.mask(key))}</code>")
+    if found.source:
+        details.append(f"источник списка: {html.escape(found.source)}")
+    if found.detail:
+        details.append(f'<span class="warn">{html.escape(found.detail)}</span>')
+
+    activate_form = (
+        '<form method="post" action="/agents/aistar/activate">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<div class="keyrow"><div><b>Код доступа AI Star</b></div>'
+        '<div class="hint">16–20 заглавных букв и цифр из личного кабинета '
+        'ai.starimg.ru. Активация выдаст API-ключ и сохранит его здесь же.</div>'
+        '<input type="text" name="code" maxlength="20" autocomplete="off" '
+        'placeholder="XXXXXXXXXXXXXXXX"></div>'
+        '<button type="submit">Активировать подписку</button></form>'
+    )
+    key_form = (
+        '<form method="post" action="/agents/aistar/key" style="margin-top:12px">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<div class="keyrow"><div><b>Или готовый ключ API</b></div>'
+        '<div class="hint">Если подписка уже активирована в другом месте, вставьте '
+        'ключ <code>sk-star-…</code>. Пустое поле оставит прежний ключ.</div>'
+        '<input type="password" name="key" autocomplete="off" '
+        'placeholder="sk-star-…"></div>'
+        '<button type="submit">Сохранить ключ</button></form>'
+    )
+    check_form = (
+        '<form class="inline" method="post" action="/agents/aistar/check">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<button class="ghost" type="submit">Проверить соединение</button></form>'
+    )
+    refresh_form = (
+        '<form class="inline" method="post" action="/agents/aistar/models">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<button class="ghost" type="submit">Обновить список агентов</button></form>'
+    )
+
+    picker = ""
+    if found.agents:
+        visible = found.agents[:120]
+        options = "".join(
+            f'<option value="{html.escape(agent.id)}"'
+            f'{" selected" if agent.id == picked else ""}>'
+            f'{html.escape(agent.name)} — {html.escape(agent.id)}</option>'
+            for agent in visible
+        )
+        note = (f"Доступно агентов: {len(found.agents)}"
+                + (f" (показаны первые {len(visible)})" if len(found.agents) > len(visible) else "")
+                + ". Выбор запоминается без перезапуска и применяется "
+                "и к разбору новостей, и к ассистенту.")
+        picker = (
+            f'<div class="hint">{html.escape(note)}</div>'
+            '<form class="inline" method="post" action="/agents/aistar/select">'
+            f'<input type="hidden" name="csrf" value="{token}">'
+            f'<select name="model">{options}</select>'
+            '<button type="submit">Выбрать агента</button></form>'
+        )
+    elif found.detail:
+        picker = f'<div class="hint warn">{html.escape(found.detail)}</div>'
+
+    return (
+        '<div class="card"><h3>AI Star — подписка и агенты</h3>'
+        f"{state}"
+        + (f'<div class="hint">{" · ".join(details)}</div>' if details else "")
+        + activate_form + key_form
+        + '<div class="inline" style="margin-top:12px">' + check_form + refresh_form + "</div>"
+        + (f'<div style="margin-top:14px"><b>Агент (модель) AI Star</b>{picker}</div>'
+           if picker else "")
+        + "</div>"
+    )
 
 
 async def _agents_body(session, message: str = "", failed: str = "") -> str:
@@ -2063,6 +2174,7 @@ async def _agents_body(session, message: str = "", failed: str = "") -> str:
                 "ДОСЬЕ АГЕНТОВ Щ.И.Т.: свои модели, шлюзы и ключи. "
                 "Первые слоты доступны в боте, остальные — только директорату.",
             )
+            + await _aistar_section(session)
             + head
             + "".join(form(item) for item in items) + form(None) + picked)
 
@@ -2351,7 +2463,7 @@ async def _partners_body(session, message: str = "", failed: str = "") -> str:
             + table + forms + add + limit)
 
 
-async def _events_body() -> str:
+async def _events_body(role: str, message: str = "", failed: str = "") -> str:
     try:
         from ..db import repo
 
@@ -2362,7 +2474,7 @@ async def _events_body() -> str:
     return (
         _note("ok", message) + _note("bad", failed)
         + _clearance_banner(
-            session.role,
+            role,
             "ЖУРНАЛ СОБЫТИЙ // КВАДЖЕТ",
             "Сводка за неделю по адресам и доставкам: показания Кваджета "
             "в ветке Мультивселенной этого сервера.",
@@ -3051,6 +3163,58 @@ async def create_app() -> Any:
         audit.record(session.user_key, "короткие ссылки очищены", f"штук: {removed}")
         raise web.HTTPFound("/links?ok=" + quote(f"Удалено ссылок: {removed}"))
 
+    async def aistar_activate(request):
+        from .. import ops
+
+        session, data = await _guarded_form(request, "superadmin")
+        result = await ops.aistar_activate(str(data.get("code", "")))
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "подписка AI Star активирована", "aistar")
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_key(request):
+        from .. import ops
+
+        session, data = await _guarded_form(request, "superadmin")
+        token = str(data.get("key", "")).strip() or secrets_module.get("AI_STAR_API_KEY")
+        result = await ops.aistar_key(token)
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "ключ AI Star сохранён", "aistar")
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_check(request):
+        from .. import ops
+
+        session, _data = await _guarded_form(request, "superadmin")
+        result = await ops.aistar_check()
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "соединение с AI Star проверено", "aistar")
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_models(request):
+        from .. import ops
+
+        session, _data = await _guarded_form(request, "superadmin")
+        result = await ops.aistar_models(refresh=True)
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "список агентов AI Star обновлён", result.extra)
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_select(request):
+        from .. import ops
+
+        session, data = await _guarded_form(request, "superadmin")
+        model = str(data.get("model", ""))
+        result = await ops.aistar_select(model)
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "агент AI Star выбран", result.extra)
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
     @owner_only
     async def agents_page(request, session):
         return web.Response(
@@ -3222,7 +3386,7 @@ async def create_app() -> Any:
 
     @admin_only
     async def events_page(_request, session):
-        body = await _events_body()
+        body = await _events_body(session.role)
         return web.Response(
             text=_layout("События", body, "events", roles.title(session.role), session.role),
             content_type="text/html",
@@ -3519,7 +3683,7 @@ async def create_app() -> Any:
     async def maintenance_page(_request, session):
         return web.Response(
             text=_layout("АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ",
-                         _maintenance_body(), "maintenance",
+                         _maintenance_body(session.role), "maintenance",
                          roles.title(session.role), session.role),
             content_type="text/html",
             headers=_security_headers(),
@@ -4181,6 +4345,11 @@ async def create_app() -> Any:
         web.post("/agents/save", agents_save),
         web.post("/agents/model", agents_model),
         web.post("/agents/remove", agents_remove),
+        web.post("/agents/aistar/activate", aistar_activate),
+        web.post("/agents/aistar/key", aistar_key),
+        web.post("/agents/aistar/check", aistar_check),
+        web.post("/agents/aistar/models", aistar_models),
+        web.post("/agents/aistar/select", aistar_select),
         web.get("/files", files_page),
         web.post("/files/remove", files_remove),
         web.get("/links", links_page),

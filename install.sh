@@ -7,7 +7,7 @@
 # --------------------------------------------------------------------------
 
 #
-# Система «Радар» v6.0.7 — автономный установщик.
+# Система «Радар» v6.1.0 — автономный установщик.
 #
 #   Надёжный способ — сначала скачать, потом запустить:
 #     curl -fsSLo radar-install.sh https://raw.githubusercontent.com/Chistovik92/radar/main/install.sh
@@ -47,7 +47,7 @@ radar_installer_main() {
 
 set -Eeuo pipefail
 
-VERSION="6.0.7"
+VERSION="6.1.0"
 APP_DIR="${RADAR_HOME:-$HOME/radar_bot}"
 IMAGE_NAME="${RADAR_IMAGE:-radar_image}"
 CONTAINER_NAME="${RADAR_CONTAINER:-radar_container}"
@@ -3104,7 +3104,7 @@ fi
 chown -R 1000:1000 "$APP_DIR/data" 2>/dev/null || chmod -R u+rwX,g+rwX,o-rwx "$APP_DIR/data"
 
 mkdir -p "licenses" "migrations" "migrations/versions" "multitool" "multitool/linkcheck" "radar" "radar/db" "radar/handlers" "radar/platforms" "radar/web" "radar/web/static/landing" "support" "support/core" "support/db" "support/handlers" "tools"
-FILE_COUNT=213
+FILE_COUNT=214
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "requirements.txt"
 cat > "requirements.txt" <<'RADAR_FILE_00'
 aiogram>=3.13,<4
@@ -3828,7 +3828,7 @@ cat > "radar/__init__.py" <<'RADAR_FILE_08'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-__version__ = "6.0.7"
+__version__ = "6.1.0"
 __author__ = "SecretHero"
 __license__ = "GPL-3.0"
 __url__ = "https://github.com/Chistovik92/radar"
@@ -4817,6 +4817,15 @@ from radar import config
 # «Из прошлых версий» дописывались друг к другу и дублировались, а название
 # базы было вписано жестко — при переходе на SQLite оно стало враньем.
 RELEASES: list[tuple[str, list[str]]] = [
+    ("6.1.0", [
+        "🔧 <b>Исправлены страницы «Обслуживание» и «События» веб-панели.</b> Обе страницы отвечали 500 Internal Server Error: функции формирования тела обращались к <code>session.role</code>, а в «Событиях» ещё к <code>message</code> и <code>failed</code>, которых не было в области видимости. Теперь роль и сообщения передаются из обработчиков аргументами; добавлена статическая проверка отсутствия неопределённых имён в <code>radar/web/panel.py</code>.",
+        "🧪 <b>Надёжность тестовой заглушки и погодного виджета.</b> <code>tools/stubcheck.py</code> стал идемпотентным и предоставляет корректные классы исключений и методов виджета, чтобы полный прогон тестов в любом порядке не ломал откат виджета на картинку/текст.",
+        "🤖 <b>Агенты AI Star в разделе «Агенты».</b> Получение подписки и списка агентов, выбор конкретного агента для разбора новостей и ответов персонального помощника.",
+    ]),
+    ("6.0.8", [
+        "🔧 <b>Исправлены страницы «Обслуживание» и «События» веб-панели.</b> Обе страницы отвечали 500 Internal Server Error: функции формирования тела обращались к <code>session.role</code>, а в «Событиях» ещё к <code>message</code> и <code>failed</code>, которых не было в области видимости. Теперь роль и сообщения передаются из обработчиков аргументами; добавлена статическая проверка отсутствия неопределённых имён в <code>radar/web/panel.py</code>.",
+        "🧪 <b>Надёжность тестовой заглушки и погодного виджета.</b> <code>tools/stubcheck.py</code> стал идемпотентным и предоставляет корректные классы исключений и методов виджета, чтобы полный прогон тестов в любом порядке не ломал откат виджета на картинку/текст.",
+    ]),
     ("6.0.7", [
         "🔐 <b>Продажа VPN через отдельный бот.</b> Встроенный механизм тарифов и заказов заморожен, а по умолчанию в разделе «VPN» показывается ссылка на внешний бот продажи, который выдаёт подписки автоматически. Адрес бота (`VPN_SALES_BOT`) и переключение режима (`VPN_SALES_MODE`: external / builtin) задаёт только суперадминистратор — на странице «VPN» веб-панели или в консоли (`vpn sales-bot`, `vpn sales-mode`). Старые флаг `vpn_sales` и тарифы сами по себе продажу не включают; возврат к встроенному механизму — явным переключением суперадминистратора.",
     ]),
@@ -10661,7 +10670,11 @@ class Setting:
 
 SETTINGS: tuple[Setting, ...] = (
     # --- провайдеры ИИ ---
-    Setting("GEMINI_API_KEY", "Google Gemini", "Основной провайдер: разбор новостей и ассистент.",
+    Setting("AI_STAR_API_KEY", "AI Star: ключ подписки",
+            "Основной провайдер: разбор новостей и ассистент. Выдаётся после "
+            "активации кода доступа в разделе «Агенты».",
+            "ИИ", where="ai.starimg.ru → раздел «Агенты»"),
+    Setting("GEMINI_API_KEY", "Google Gemini", "Резервный провайдер: разбор новостей и ассистент.",
             "ИИ", where="aistudio.google.com/apikey"),
     Setting("GROQ_API_KEY", "Groq", "Быстрые открытые модели, щедрый бесплатный тариф.",
             "ИИ", where="console.groq.com/keys"),
@@ -10882,7 +10895,7 @@ SETTINGS: tuple[Setting, ...] = (
             "механизм тарифов и заказов. Менять может только суперадминистратор.",
             "Внешний бот VPN", secret=False, kind="choice",
             choices=("external", "builtin"), default="external"),
-    Setting("VPN_SALES_BOT", "Продажа VPN: ссылка на внешний бота",
+    Setting("VPN_SALES_BOT", "Продажа VPN: ссылка на внешний бот",
             "Адрес отдельного бота, который продаёт и выдаёт подписки, "
             "например https://t.me/YourVpnBot или @YourVpnBot. "
             "Задаёт только суперадминистратор.",
@@ -12161,6 +12174,7 @@ DASHSCOPE = "dashscope"
 ZAI = "zai"
 OPENAI = "openai"
 CEREBRAS = "cerebras"
+AI_STAR = "aistar"
 CUSTOM = "custom"
 
 # Два способа разговаривать с моделью. У Gemini свой протокол, у всех
@@ -12261,6 +12275,13 @@ PROVIDERS: dict[str, ProviderInfo] = {
         "Открытые модели, около миллиона токенов в сутки бесплатно.",
         paid=False, base_url="https://api.cerebras.ai/v1",
         default_model="llama3.1-8b",
+    ),
+    AI_STAR: ProviderInfo(
+        AI_STAR, "AI Star", "AI_STAR_API_KEY",
+        "Подписка AI Star: код доступа активируется в разделе «Агенты», "
+        "агент (модель) выбирается там же. Основной провайдер при наличии ключа.",
+        paid=True, base_url="https://ai.starimg.ru/v1",
+        default_model="claude-fable-5-2", url_env="AI_STAR_BASE_URL",
     ),
     CUSTOM: ProviderInfo(
         CUSTOM, "Свой агент", CUSTOM_KEY_ENV,
@@ -12418,12 +12439,20 @@ def free_first(names: list[str]) -> list[str]:
 
 
 def current() -> str:
-    """Активный провайдер для разбора новостей."""
+    """Активный провайдер для разбора новостей.
+
+    AI Star — основной по умолчанию, как только подписка активирована:
+    ключ есть, значит разбор и ассистент работают через выбранного
+    агента AI Star. Gemini остаётся резервом и переключаемым вариантом;
+    явный выбор `AI_PROVIDER` имеет приоритет над умолчанием.
+    """
     if _selected and secrets.get(PROVIDERS[_selected].env):
         return _selected
     stored = (secrets.get("AI_PROVIDER") or "").strip().lower()
     if stored in PROVIDERS and secrets.get(PROVIDERS[stored].env):
         return stored
+    if secrets.get(PROVIDERS[AI_STAR].env):
+        return AI_STAR
     return GEMINI
 
 
@@ -12559,6 +12588,11 @@ async def check(name: str) -> Health:
     api_key = secrets.get(info.env)
     if not api_key:
         return Health(provider=key, detail="ключ не задан")
+
+    if key == AI_STAR:
+        from . import aistar
+
+        return await aistar.check()
 
     timeout = aiohttp.ClientTimeout(total=TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -22114,7 +22148,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
     return "".join(parts)
 
 
-def _maintenance_body() -> str:
+def _maintenance_body(role: str) -> str:
     """Обслуживание: то, к чему обращаются редко и по делу.
 
     Копии, партнёры, возможности и журнал действий раньше висели в общем
@@ -22162,7 +22196,7 @@ def _maintenance_body() -> str:
     )
     return (
         _clearance_banner(
-            session.role,
+            role,
             "АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ",
             "Директорат Щ.И.Т.: редкие операции и снимки этой ветки "
             "Радара — копии, возможности и журнал действий.",
@@ -22798,7 +22832,8 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
                  f'<a href="{html.escape(link)}" rel="noopener noreferrer">'
                  f'{html.escape(link)}</a></span>' if link else
                  '<span class="warn">Адрес внешнего бота ещё не задан — '
-                 'введите его ниже.</span>')
+                 'введите его ниже в поле «Продажа VPN: ссылка на внешний бот» '
+                 'и нажмите «Сохранить» (например @YourVpnBot).</span>')
     else:
         state = '<span class="ok">Включён встроенный механизм продажи (заморожен).</span>'
     switch_word = "Включить встроенную продажу" if external else "Вернуть внешний бот"
@@ -22811,7 +22846,8 @@ async def _vpn_body(session, message: str = "", failed: str = "") -> str:
         '<div class="card"><h3>Продажа подписок VPN</h3>'
         "<p>По умолчанию пользователей ведёт в отдельный бот, который выдаёт "
         "подписки автоматически. Весь ранее собранный механизм продажи "
-        "заморожен и включается только суперадминистратором.</p>"
+        "заморожен и включается только суперадминистратором. Адрес внешнего "
+        "бота сохраняется кнопкой «Сохранить» в поле ниже, без перезапуска.</p>"
         f"<p>Сейчас: {state}</p>"
         '<form method="post" action="/vpn/sales-mode">'
         f'<input type="hidden" name="csrf" value="{token}">'
@@ -23215,6 +23251,10 @@ async def _models_section(session) -> str:
     for info in provider.available():
         if info.custom or info.kind != provider.KIND_OPENAI:
             continue
+        # У AI Star свой блок подписки и выбора агента выше: не делаем
+        # второй такой же список и не ходим на /v1/models дважды.
+        if info.key == provider.AI_STAR:
+            continue
         current = provider.model_of(info.key)
         try:
             models = await provider.list_models(info.key)
@@ -23253,6 +23293,111 @@ async def _models_section(session) -> str:
             '<span class="muted">— список подтягивается у самого сервиса, '
             "поэтому опечатка в имени модели больше не доживёт до первой "
             "тревоги.</span></div>" + "".join(cards))
+
+
+async def _aistar_section(session) -> str:
+    """AI Star: подписка, проверка соединения, агенты, выбор агента.
+
+    В mod отдельной сущности «агенты» нет: каталог AI Star — это модели
+    (Claude, GPT, Gemini, Grok, DeepSeek и другие). Здесь каждая модель
+    показывается как агент, а выбранный агент используется и для пакетного
+    разбора новостей, и для персонального ассистента через `provider.current()`.
+    """
+    from .. import aistar, provider
+
+    token = auth.csrf_token(session)
+    key = aistar.api_key()
+    code = aistar.access_code()
+    picked = aistar.selected_model()
+    active = provider.current()
+    try:
+        found = await aistar.catalog()
+    except aistar.AIStarError as exc:
+        found = aistar.Catalog(source="ошибка загрузки", detail=str(exc))
+
+    state = (
+        '<div class="hint ok">подписка подключена; основной провайдер: '
+        f'{html.escape(provider.PROVIDERS[provider.AI_STAR].title)}'
+        + (" ← активен" if active == provider.AI_STAR else "")
+        + "</div>"
+        if key else
+        '<div class="hint warn">подписка не активирована: AI Star ещё не выбран '
+        "основным провайдером, разбор идёт через резервный Gemini</div>"
+    )
+    details = []
+    if code:
+        details.append(f"код доступа: <code>{html.escape(secrets_module.mask(code))}</code>")
+    if key:
+        details.append(f"ключ API: <code>{html.escape(secrets_module.mask(key))}</code>")
+    if found.source:
+        details.append(f"источник списка: {html.escape(found.source)}")
+    if found.detail:
+        details.append(f'<span class="warn">{html.escape(found.detail)}</span>')
+
+    activate_form = (
+        '<form method="post" action="/agents/aistar/activate">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<div class="keyrow"><div><b>Код доступа AI Star</b></div>'
+        '<div class="hint">16–20 заглавных букв и цифр из личного кабинета '
+        'ai.starimg.ru. Активация выдаст API-ключ и сохранит его здесь же.</div>'
+        '<input type="text" name="code" maxlength="20" autocomplete="off" '
+        'placeholder="XXXXXXXXXXXXXXXX"></div>'
+        '<button type="submit">Активировать подписку</button></form>'
+    )
+    key_form = (
+        '<form method="post" action="/agents/aistar/key" style="margin-top:12px">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<div class="keyrow"><div><b>Или готовый ключ API</b></div>'
+        '<div class="hint">Если подписка уже активирована в другом месте, вставьте '
+        'ключ <code>sk-star-…</code>. Пустое поле оставит прежний ключ.</div>'
+        '<input type="password" name="key" autocomplete="off" '
+        'placeholder="sk-star-…"></div>'
+        '<button type="submit">Сохранить ключ</button></form>'
+    )
+    check_form = (
+        '<form class="inline" method="post" action="/agents/aistar/check">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<button class="ghost" type="submit">Проверить соединение</button></form>'
+    )
+    refresh_form = (
+        '<form class="inline" method="post" action="/agents/aistar/models">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<button class="ghost" type="submit">Обновить список агентов</button></form>'
+    )
+
+    picker = ""
+    if found.agents:
+        visible = found.agents[:120]
+        options = "".join(
+            f'<option value="{html.escape(agent.id)}"'
+            f'{" selected" if agent.id == picked else ""}>'
+            f'{html.escape(agent.name)} — {html.escape(agent.id)}</option>'
+            for agent in visible
+        )
+        note = (f"Доступно агентов: {len(found.agents)}"
+                + (f" (показаны первые {len(visible)})" if len(found.agents) > len(visible) else "")
+                + ". Выбор запоминается без перезапуска и применяется "
+                "и к разбору новостей, и к ассистенту.")
+        picker = (
+            f'<div class="hint">{html.escape(note)}</div>'
+            '<form class="inline" method="post" action="/agents/aistar/select">'
+            f'<input type="hidden" name="csrf" value="{token}">'
+            f'<select name="model">{options}</select>'
+            '<button type="submit">Выбрать агента</button></form>'
+        )
+    elif found.detail:
+        picker = f'<div class="hint warn">{html.escape(found.detail)}</div>'
+
+    return (
+        '<div class="card"><h3>AI Star — подписка и агенты</h3>'
+        f"{state}"
+        + (f'<div class="hint">{" · ".join(details)}</div>' if details else "")
+        + activate_form + key_form
+        + '<div class="inline" style="margin-top:12px">' + check_form + refresh_form + "</div>"
+        + (f'<div style="margin-top:14px"><b>Агент (модель) AI Star</b>{picker}</div>'
+           if picker else "")
+        + "</div>"
+    )
 
 
 async def _agents_body(session, message: str = "", failed: str = "") -> str:
@@ -23340,6 +23485,7 @@ async def _agents_body(session, message: str = "", failed: str = "") -> str:
                 "ДОСЬЕ АГЕНТОВ Щ.И.Т.: свои модели, шлюзы и ключи. "
                 "Первые слоты доступны в боте, остальные — только директорату.",
             )
+            + await _aistar_section(session)
             + head
             + "".join(form(item) for item in items) + form(None) + picked)
 
@@ -23628,7 +23774,7 @@ async def _partners_body(session, message: str = "", failed: str = "") -> str:
             + table + forms + add + limit)
 
 
-async def _events_body() -> str:
+async def _events_body(role: str, message: str = "", failed: str = "") -> str:
     try:
         from ..db import repo
 
@@ -23639,7 +23785,7 @@ async def _events_body() -> str:
     return (
         _note("ok", message) + _note("bad", failed)
         + _clearance_banner(
-            session.role,
+            role,
             "ЖУРНАЛ СОБЫТИЙ // КВАДЖЕТ",
             "Сводка за неделю по адресам и доставкам: показания Кваджета "
             "в ветке Мультивселенной этого сервера.",
@@ -24328,6 +24474,58 @@ async def create_app() -> Any:
         audit.record(session.user_key, "короткие ссылки очищены", f"штук: {removed}")
         raise web.HTTPFound("/links?ok=" + quote(f"Удалено ссылок: {removed}"))
 
+    async def aistar_activate(request):
+        from .. import ops
+
+        session, data = await _guarded_form(request, "superadmin")
+        result = await ops.aistar_activate(str(data.get("code", "")))
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "подписка AI Star активирована", "aistar")
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_key(request):
+        from .. import ops
+
+        session, data = await _guarded_form(request, "superadmin")
+        token = str(data.get("key", "")).strip() or secrets_module.get("AI_STAR_API_KEY")
+        result = await ops.aistar_key(token)
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "ключ AI Star сохранён", "aistar")
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_check(request):
+        from .. import ops
+
+        session, _data = await _guarded_form(request, "superadmin")
+        result = await ops.aistar_check()
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "соединение с AI Star проверено", "aistar")
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_models(request):
+        from .. import ops
+
+        session, _data = await _guarded_form(request, "superadmin")
+        result = await ops.aistar_models(refresh=True)
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "список агентов AI Star обновлён", result.extra)
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def aistar_select(request):
+        from .. import ops
+
+        session, data = await _guarded_form(request, "superadmin")
+        model = str(data.get("model", ""))
+        result = await ops.aistar_select(model)
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "агент AI Star выбран", result.extra)
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
     @owner_only
     async def agents_page(request, session):
         return web.Response(
@@ -24499,7 +24697,7 @@ async def create_app() -> Any:
 
     @admin_only
     async def events_page(_request, session):
-        body = await _events_body()
+        body = await _events_body(session.role)
         return web.Response(
             text=_layout("События", body, "events", roles.title(session.role), session.role),
             content_type="text/html",
@@ -24796,7 +24994,7 @@ async def create_app() -> Any:
     async def maintenance_page(_request, session):
         return web.Response(
             text=_layout("АРХИВ МУЛЬТИВСЕЛЕННОЙ / ВЕРСИЙ",
-                         _maintenance_body(), "maintenance",
+                         _maintenance_body(session.role), "maintenance",
                          roles.title(session.role), session.role),
             content_type="text/html",
             headers=_security_headers(),
@@ -25458,6 +25656,11 @@ async def create_app() -> Any:
         web.post("/agents/save", agents_save),
         web.post("/agents/model", agents_model),
         web.post("/agents/remove", agents_remove),
+        web.post("/agents/aistar/activate", aistar_activate),
+        web.post("/agents/aistar/key", aistar_key),
+        web.post("/agents/aistar/check", aistar_check),
+        web.post("/agents/aistar/models", aistar_models),
+        web.post("/agents/aistar/select", aistar_select),
         web.get("/files", files_page),
         web.post("/files/remove", files_remove),
         web.get("/links", links_page),
@@ -41454,7 +41657,7 @@ async def _openai_chat(
     # Строгий JSON поддерживают не все совместимые сервисы, и на тех, кто
     # не поддерживает, поле роняет запрос целиком. Просим его только там,
     # где точно умеют; остальных дисциплинирует системная строка.
-    if json_mode and name in ("deepseek", "openai", "mistral"):
+    if json_mode and name in ("deepseek", "openai", "mistral", provider.AI_STAR):
         payload["response_format"] = {"type": "json_object"}
 
     if not await limiter.try_acquire(priority=False):
@@ -41739,24 +41942,36 @@ async def summarize_topic(title: str, entries: Sequence[str]) -> str:
     именно объединение — сводка вместо списка обрывков.
 
     Работает с любым выбранным провайдером, а не только с Gemini:
-    `generate()` сама маршрутизирует OpenAI-совместимые сервисы.
-    priority=False: подборки не срочные, и при нехватке квоты они обязаны
-    уступить место оповещениям об опасности. Пустая строка означает
-    «пересказа нет» — вызывающий покажет исходный список.
+    OpenAI-совместимые сервисы идут через `_openai_chat`, остальные —
+    через `generate()`. priority=False: подборки не срочные, и при
+    нехватке квоты они обязаны уступить место оповещениям об опасности.
+    Пустая строка означает «пересказа нет» — вызывающий покажет исходный список.
     """
     if not entries:
         return ""
 
     from . import provider as provider_choice
 
-    active = provider_choice.all_infos().get(provider_choice.current())
+    active_name = provider_choice.current()
+    active = provider_choice.all_infos().get(active_name)
     if not ENABLED and (active is None or active.kind != provider_choice.KIND_OPENAI):
         return ""
 
     listing = "\n".join(f"- {text[:400]}" for text in entries[:12])
+    prompt = f"Тема: {title}\n\nНовости:\n{listing}"
     try:
+        if active is not None and active.kind == provider_choice.KIND_OPENAI:
+            return (await _openai_chat(
+                [
+                    {"role": "system", "content": DIGEST_SYSTEM},
+                    {"role": "user", "content": prompt},
+                ],
+                active_name,
+                temperature=0.5,
+                max_tokens=400,
+            )).strip()
         return (await generate(
-            f"Тема: {title}\n\nНовости:\n{listing}",
+            prompt,
             system=DIGEST_SYSTEM,
             max_tokens=400,
             temperature=0.5,
@@ -43621,8 +43836,409 @@ def forget(slot: int) -> bool:
     log.info("Свой агент в слоте %s удалён", slot)
     return True
 RADAR_FILE_98
+printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/aistar.py"
+cat > "radar/aistar.py" <<'RADAR_FILE_99'
+"""AI Star: активация подписки по коду доступа и каталог агентов.
+
+Откуда протокол
+---------------
+Повторён по `winOpenCodeMod` (`src/aistar.ts`, `src/index.ts`):
+
+* `https://ai.starimg.ru` — публичная страница, в HTML которой лежит
+  `window.__STARIMG_BOOTSTRAP__=` с полями `csrf` и `models` (категории
+  с моделями), а после активации — `state.key` с `api_key` и `base_url`;
+* активация — POST `/` form-urlencoded (`csrf_token`, `lang`, `access_code`)
+  с cookie `tokens_user_csrf`; ответ — та же HTML-страница с обновлённым
+  bootstrap. Отдельного `/api/activate` нет;
+* `GET https://ai.starimg.ru/v1/models` с `Authorization: Bearer <api_key>`
+  отдаёт `{"data": [{"id": "...", "display_name": "..."}]}` — список
+  агентов/моделей, доступных подписке;
+* диалог идёт через OpenAI-совместимый `POST {base_url}/chat/completions`.
+
+Никаких встроенных кодов или ключей здесь нет: подписку вводит человек
+в разделе «Агенты» веб-панели. Отказ сервиса всегда возвращается как
+человекочитаемая ошибка, а не подменяется выдуманным успехом.
+"""
+
+# --------------------------------------------------------------------------
+# Система «Радар» — мониторинг городских угроз и аварий ЖКХ
+# Автор: SecretHero · https://github.com/Chistovik92/radar
+# Лицензия: GPL-3.0
+# --------------------------------------------------------------------------
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urlencode
+
+import aiohttp
+
+from . import provider, secrets
+
+log = logging.getLogger("radar.aistar")
+
+BASE_URL = "https://ai.starimg.ru"
+BOOTSTRAP_MARKER = "window.__STARIMG_BOOTSTRAP__="
+BOOTSTRAP_END = ";</script>"
+KEY_ENV = "AI_STAR_API_KEY"
+ACCESS_CODE_ENV = "AI_STAR_ACCESS_CODE"
+BASE_URL_ENV = "AI_STAR_BASE_URL"
+MODEL_ENV = provider.model_env(provider.AI_STAR)
+TIMEOUT = 25
+CACHE_SECONDS = 300
+
+_CODE_RE = re.compile(r"^[A-Z0-9]{16,20}$")
+_KEY_RE = re.compile(r"^sk-star-")
+_CSRF_COOKIE = re.compile(r"(tokens_user_csrf=[^;]+)")
+
+
+class AIStarError(RuntimeError):
+    """Ошибка обращения к AI Star с текстом для человека."""
+
+
+@dataclass(frozen=True)
+class Activation:
+    """Данные активированной подписки, полученные от сайта AI Star."""
+
+    access_code: str
+    api_key: str
+    base_url: str
+    service: str = ""
+    limit: int = 0
+    used: int = 0
+    activated_at: str = ""
+
+
+@dataclass(frozen=True)
+class StarAgent:
+    """Один агент (модель) из каталога AI Star."""
+
+    id: str
+    name: str
+    category: str = ""
+    category_label: str = ""
+    context_window: str = ""
+    multiplier: float = 0.0
+    modalities: str = ""
+
+
+@dataclass
+class Catalog:
+    """Результат загрузки каталога: агенты, источник и диагностика."""
+
+    agents: list[StarAgent] = field(default_factory=list)
+    source: str = ""
+    detail: str = ""
+
+
+# Кэш каталога по ключу подписки: в панели список не должен ходить на
+# сервер на каждый просмотр страницы, но новая подписка сразу получает
+# свой список (ключ входит в ключ кэша).
+_cached: tuple[str, float, Catalog] | None = None
+
+
+def normalize_code(raw: str) -> str:
+    """Код доступа: 16–20 заглавных букв и цифр, как в моде."""
+    return (raw or "").strip().upper()
+
+
+def valid_code(raw: str) -> bool:
+    return bool(_CODE_RE.match(normalize_code(raw)))
+
+
+def is_api_key(raw: str) -> bool:
+    """Ключ AI Star начинается с `sk-star-`."""
+    return bool(_KEY_RE.match((raw or "").strip()))
+
+
+def base_url() -> str:
+    """Адрес API. По умолчанию `https://ai.starimg.ru/v1`."""
+    custom = (secrets.get(BASE_URL_ENV) or "").strip().rstrip("/")
+    root = custom or BASE_URL
+    info = provider.PROVIDERS[provider.AI_STAR]
+    if custom and custom != info.base_url.rstrip("/"):
+        # Адрес подписки из bootstrap сохраняется отдельно: он может
+        # отличаться от публичного корня (например регистрация через регион).
+        return root if root.endswith("/v1") else f"{root}/v1"
+    return info.base_url
+
+
+def api_key() -> str:
+    return (secrets.get(KEY_ENV) or "").strip()
+
+
+def access_code() -> str:
+    return (secrets.get(ACCESS_CODE_ENV) or "").strip()
+
+
+def selected_model() -> str:
+    """Выбранный агент (модель) AI Star."""
+    return provider.model_of(provider.AI_STAR)
+
+
+def _read_bootstrap(html: str) -> dict[str, Any]:
+    start = html.find(BOOTSTRAP_MARKER)
+    if start < 0:
+        raise AIStarError("Страница AI Star не вернула данные подписки (bootstrap не найден).")
+    start += len(BOOTSTRAP_MARKER)
+    end = html.find(BOOTSTRAP_END, start)
+    if end < 0:
+        raise AIStarError("Страница AI Star вернула неполные данные подписки.")
+    try:
+        payload = json.loads(html[start:end])
+    except ValueError as exc:
+        raise AIStarError("Не удалось разобрать данные страницы AI Star.") from exc
+    if not isinstance(payload, dict):
+        raise AIStarError("Данные страницы AI Star имеют неожиданный формат.")
+    return payload
+
+
+def _csrf_cookie(response: aiohttp.ClientResponse) -> dict[str, str]:
+    found = _CSRF_COOKIE.search(response.headers.get("Set-Cookie") or "")
+    return {"Cookie": found.group(1)} if found else {}
+
+
+def invalidate_cache() -> None:
+    global _cached
+    _cached = None
+
+
+async def fetch_bootstrap() -> dict[str, Any]:
+    """Читает публичную страницу и её bootstrap вместе с cookie."""
+    timeout = aiohttp.ClientTimeout(total=TIMEOUT)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(BASE_URL) as response:
+                html = await response.text(errors="replace")
+                if response.status != 200:
+                    raise AIStarError(f"AI Star не ответил: HTTP {response.status}.")
+                return {
+                    "bootstrap": _read_bootstrap(html),
+                    "cookie": _csrf_cookie(response),
+                }
+    except aiohttp.ClientError as exc:
+        raise AIStarError(f"AI Star недоступен: {type(exc).__name__}") from exc
+
+
+async def activate(raw_code: str) -> Activation:
+    """Активирует код доступа и возвращает `api_key`/`base_url` подписки.
+
+    В ответ сервер присылает ту же HTML-страницу с `state.key` и
+    `state.err`. Ошибка сервера пробрасывается без подмены: если ключ
+    не выдан, подписка не считается активированной.
+    """
+    code = normalize_code(raw_code)
+    if not valid_code(code):
+        raise AIStarError("Код доступа AI Star: 16–20 заглавных латинских букв и цифр.")
+
+    timeout = aiohttp.ClientTimeout(total=TIMEOUT)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(BASE_URL) as response:
+                html = await response.text(errors="replace")
+                if response.status != 200:
+                    raise AIStarError(f"AI Star не ответил: HTTP {response.status}.")
+                bootstrap = _read_bootstrap(html)
+                cookie = _csrf_cookie(response)
+            csrf = str(bootstrap.get("csrf") or "").strip()
+            if not csrf:
+                raise AIStarError("Не удалось получить CSRF-токен страницы AI Star.")
+            form = urlencode({"csrf_token": csrf, "lang": "en", "access_code": code})
+            async with session.post(
+                BASE_URL,
+                data=form,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+                    **cookie,
+                },
+            ) as response:
+                status = response.status
+                activated = _read_bootstrap(await response.text(errors="replace"))
+    except aiohttp.ClientError as exc:
+        raise AIStarError(f"AI Star недоступен: {type(exc).__name__}") from exc
+
+    state = activated.get("state") or {}
+    err = str(state.get("err") or "").strip()
+    key = state.get("key") or {}
+    api = str(key.get("api_key") or "").strip()
+    if err or status != 200 or not api:
+        raise AIStarError(err or f"Активация не удалась: HTTP {status}, ключ не выдан.")
+
+    root = str(key.get("base_url") or BASE_URL).strip().rstrip("/")
+    if not root.endswith("/v1"):
+        root = f"{root}/v1"
+    try:
+        limit = int(key.get("limit") or 0)
+        used = int(key.get("used") or 0)
+    except (TypeError, ValueError):
+        limit, used = 0, 0
+    return Activation(
+        access_code=str(key.get("access_code") or code),
+        api_key=api,
+        base_url=root,
+        service=str(key.get("service") or ""),
+        limit=limit,
+        used=used,
+        activated_at=str(key.get("activated_at") or ""),
+    )
+
+
+def _agents_from_models(rows: Any, source: str, detail: str = "") -> Catalog:
+    """Приводит список моделей API к списку агентов."""
+    found: list[StarAgent] = []
+    seen: set[str] = set()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        model_id = str(row.get("id") or "").strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        try:
+            multiplier = float(row.get("multiplier") or 0)
+        except (TypeError, ValueError):
+            multiplier = 0.0
+        found.append(StarAgent(
+            id=model_id,
+            name=str(row.get("display_name") or model_id).strip(),
+            category=str(row.get("category") or ""),
+            category_label=str(row.get("category_label") or ""),
+            context_window=str(row.get("context_window") or ""),
+            multiplier=multiplier,
+            modalities=str(row.get("modalities") or ""),
+        ))
+    return Catalog(agents=found, source=source, detail=detail)
+
+
+async def fetch_models(token: str) -> Catalog:
+    """Загружает список агентов по ключу подписки (`GET /v1/models`)."""
+    token = (token or "").strip()
+    if not token:
+        raise AIStarError("Ключ API AI Star не задан — сначала активируйте подписку.")
+    root = base_url()
+    timeout = aiohttp.ClientTimeout(total=TIMEOUT)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                f"{root}/models",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            ) as response:
+                body = await response.text(errors="replace")
+                if response.status != 200:
+                    payload = {}
+                    try:
+                        payload = json.loads(body)
+                    except ValueError:
+                        pass
+                    reason = ""
+                    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                        reason = str(payload["error"].get("message") or "")
+                    raise AIStarError(
+                        f"AI Star /v1/models: HTTP {response.status}"
+                        + (f" ({reason})" if reason else f": {body[:180]}")
+                    )
+                payload = json.loads(body)
+    except ValueError as exc:
+        raise AIStarError("AI Star вернул некорректный JSON со списком агентов.") from exc
+
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    catalog = _agents_from_models(rows, f"API подписки ({root})")
+    if not catalog.agents:
+        raise AIStarError("AI Star вернул пустой список агентов.")
+    return catalog
+
+
+async def fetch_bootstrap_agents() -> Catalog:
+    """Публичный каталог моделей со страницы AI Star (без подписки).
+
+    Используется как диагностика до активации: показывает, какие агенты
+    вообще существуют у сервиса, но не заменяет `/v1/models` по ключу.
+    """
+    payload = (await fetch_bootstrap())["bootstrap"]
+    rows: list[dict[str, Any]] = []
+    for category in payload.get("models") or []:
+        if not isinstance(category, dict):
+            continue
+        for model in category.get("models") or []:
+            if isinstance(model, dict):
+                rows.append({
+                    **model,
+                    "category": category.get("id") or "",
+                    "category_label": category.get("label") or "",
+                })
+    catalog = _agents_from_models(rows, "публичная страница AI Star",
+                                  "Подписка не активирована: показан публичный каталог.")
+    if not catalog.agents:
+        raise AIStarError("Публичный каталог агентов AI Star пуст или изменился.")
+    return catalog
+
+
+async def catalog(refresh: bool = False) -> Catalog:
+    """Каталог агентов: по ключу подписки, иначе публичный с подсказкой."""
+    global _cached
+    token = api_key()
+    cache_key = token or "-"
+    now = time.monotonic()
+    if not refresh and _cached is not None:
+        saved_key, saved_at, saved = _cached
+        if saved_key == cache_key and now - saved_at < CACHE_SECONDS:
+            return saved
+    try:
+        found = await fetch_models(token) if token else await fetch_bootstrap_agents()
+    except AIStarError as exc:
+        if token:
+            found = Catalog(source="ошибка загрузки", detail=str(exc))
+        else:
+            raise
+    _cached = (cache_key, now, found)
+    return found
+
+
+async def check() -> provider.Health:
+    """Проверка подписки для `/provider health` и меню бота."""
+    health = provider.Health(provider=provider.AI_STAR)
+    token = api_key()
+    if not token:
+        health.detail = "ключ подписки не задан"
+        return health
+    try:
+        found = await fetch_models(token)
+    except AIStarError as exc:
+        health.detail = str(exc)
+        return health
+    health.ok = True
+    health.balance = f"агентов доступно: {len(found.agents)}"
+    health.detail = "подписка подключена"
+    return health
+
+
+def save_activation(result: Activation) -> bool:
+    """Сохраняет ключ/код/адрес подписки в `.env` одним проходом."""
+    invalidate_cache()
+    return secrets.write_many({
+        KEY_ENV: result.api_key,
+        ACCESS_CODE_ENV: result.access_code,
+        BASE_URL_ENV: result.base_url,
+    })
+
+
+def save_api_key(token: str) -> bool:
+    """Сохраняет введённый вручную ключ `sk-star-...` без активации."""
+    invalidate_cache()
+    return secrets.write(KEY_ENV, token.strip())
+
+
+def choose_model(model_id: str) -> bool:
+    """Запоминает выбранного агента AI Star без перезапуска."""
+    return provider.set_model(provider.AI_STAR, model_id)
+RADAR_FILE_99
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/redeem.py"
-cat > "radar/redeem.py" <<'RADAR_FILE_99'
+cat > "radar/redeem.py" <<'RADAR_FILE_100'
 #!/usr/bin/env python3
 """Погашение кодов, выданных на стороне.
 
@@ -43783,9 +44399,9 @@ async def summary() -> str:
         return "Кодов пока нет."
     used = sum(1 for item in items if item.get("used_by"))
     return f"Кодов: {len(items)}, погашено: {used}, свободно: {len(items) - used}"
-RADAR_FILE_99
+RADAR_FILE_100
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/tg.py"
-cat > "radar/tg.py" <<'RADAR_FILE_100'
+cat > "radar/tg.py" <<'RADAR_FILE_101'
 """Экземпляр бота и безопасные обёртки отправки сообщений."""
 
 # --------------------------------------------------------------------------
@@ -43965,9 +44581,9 @@ async def safe_edit(
         await send_html(
             call.message.chat.id, chunk, markup if index == len(chunks) - 1 else None
         )
-RADAR_FILE_100
+RADAR_FILE_101
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/timezones.py"
-cat > "radar/timezones.py" <<'RADAR_FILE_101'
+cat > "radar/timezones.py" <<'RADAR_FILE_102'
 #!/usr/bin/env python3
 """Часовой пояс пользователя.
 
@@ -44110,9 +44726,9 @@ def local_now(user: dict[str, Any] | None, now_utc: datetime) -> datetime:
 def user_label(user: dict[str, Any] | None, lang: str = "ru") -> str:
     """Подпись пояса пользователя для кнопок и сводок."""
     return label(offset_of(user), lang)
-RADAR_FILE_101
+RADAR_FILE_102
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/keyboards.py"
-cat > "radar/keyboards.py" <<'RADAR_FILE_102'
+cat > "radar/keyboards.py" <<'RADAR_FILE_103'
 """Инлайн-клавиатуры. Формат callback_data: «раздел:действие:аргумент»."""
 
 # --------------------------------------------------------------------------
@@ -44775,9 +45391,9 @@ def queue_item(lang: str = "ru") -> InlineKeyboardMarkup:
                                   callback_data="menu:mod")],
         ]
     )
-RADAR_FILE_102
+RADAR_FILE_103
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/states.py"
-cat > "radar/states.py" <<'RADAR_FILE_103'
+cat > "radar/states.py" <<'RADAR_FILE_104'
 """Состояния FSM."""
 
 # --------------------------------------------------------------------------
@@ -44815,9 +45431,9 @@ class Form(StatesGroup):
     quiet_hours = State()          # интервал тихих часов
     chat_message = State()         # объявление в группу (суперадминистратор)
     chat_invite = State()          # ссылка приглашения в группу
-RADAR_FILE_103
+RADAR_FILE_104
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/middlewares.py"
-cat > "radar/middlewares.py" <<'RADAR_FILE_104'
+cat > "radar/middlewares.py" <<'RADAR_FILE_105'
 """Middleware доступа: регистрация по инвайту и отсев посторонних."""
 
 # --------------------------------------------------------------------------
@@ -45012,9 +45628,9 @@ class AccessMiddleware(BaseMiddleware):
             pass
         except Exception:  # noqa: BLE001
             log.debug("Не удалось спросить про язык")
-RADAR_FILE_104
+RADAR_FILE_105
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/monitor.py"
-cat > "radar/monitor.py" <<'RADAR_FILE_105'
+cat > "radar/monitor.py" <<'RADAR_FILE_106'
 """Фоновый цикл: сбор источников, разбор через ИИ, группировка и рассылка."""
 
 # --------------------------------------------------------------------------
@@ -46011,9 +46627,9 @@ async def _run_once() -> None:
                     return
             elapsed = time.monotonic() - started
             await asyncio.sleep(max(15.0, config.POLL_INTERVAL - elapsed))
-RADAR_FILE_105
+RADAR_FILE_106
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/health.py"
-cat > "radar/health.py" <<'RADAR_FILE_106'
+cat > "radar/health.py" <<'RADAR_FILE_107'
 """Проверка жизни бота для HEALTHCHECK контейнера.
 
 Запускается снаружи процесса — `python -m radar.health` — и потому смотрит
@@ -46078,9 +46694,9 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_106
+RADAR_FILE_107
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/netguard.py"
-cat > "radar/netguard.py" <<'RADAR_FILE_107'
+cat > "radar/netguard.py" <<'RADAR_FILE_108'
 """Куда боту можно ходить по ссылке, присланной человеком.
 
 Ссылку в бот присылает кто угодно, а запрос по ней делает бот — изнутри
@@ -46218,9 +46834,9 @@ async def allowed(url: str) -> bool:
     # Достаточно одного внутреннего адреса, чтобы отказать: имя с двумя
     # записями, одна из которых 127.0.0.1, — это и есть обход проверки.
     return all(is_public_ip(item) for item in addresses)
-RADAR_FILE_107
+RADAR_FILE_108
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/dockerapi.py"
-cat > "radar/dockerapi.py" <<'RADAR_FILE_108'
+cat > "radar/dockerapi.py" <<'RADAR_FILE_109'
 """Общий клиент Docker Engine API поверх Unix-сокета.
 
 Вынесено из `radar/updater.py` в 4.9.8.4: `radar/rustdesk.py` управляет
@@ -46400,9 +47016,9 @@ async def list_containers(session_, prefix: str = "radar") -> list[dict]:
         })
     result.sort(key=lambda row: row["name"])
     return result
-RADAR_FILE_108
+RADAR_FILE_109
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/appapi.py"
-cat > "radar/appapi.py" <<'RADAR_FILE_109'
+cat > "radar/appapi.py" <<'RADAR_FILE_110'
 """API для приложений HydraVPN: вход по коду из бота и выдача подписок (5.9.1).
 
 Приложения — HydraVPN для Android и HydraVPN for Routers — не заводят
@@ -46671,9 +47287,9 @@ async def subscriptions(uid: str | int) -> list[dict[str, Any]]:
 
 __all__ = ["enabled", "issue_code", "exchange", "session_of", "devices", "all_devices", "revoke",
            "revoke_token", "profile", "subscriptions", "CODE_TTL", "MAX_DEVICES"]
-RADAR_FILE_109
+RADAR_FILE_110
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/settingsets.py"
-cat > "radar/settingsets.py" <<'RADAR_FILE_110'
+cat > "radar/settingsets.py" <<'RADAR_FILE_111'
 """Настройки, которые раньше правились только в .env (5.9.2.2).
 
 До 5.9.2.2 в панели можно было изменить ключи ИИ и несколько токенов, а всё
@@ -46914,9 +47530,9 @@ def refine(settings: tuple[Any, ...]) -> tuple[Any, ...]:
         changes.update(REFINE.get(item.key, {}))
         result.append(dataclasses.replace(item, **changes) if changes else item)
     return tuple(result)
-RADAR_FILE_110
+RADAR_FILE_111
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/sourceprune.py"
-cat > "radar/sourceprune.py" <<'RADAR_FILE_111'
+cat > "radar/sourceprune.py" <<'RADAR_FILE_112'
 """Удаление молчащих источников (с 5.9.2.1).
 
 `sourcecheck` находит источники, которые умерли или затихли, но убирать их
@@ -47024,9 +47640,9 @@ def apply(candidates: list[Candidate]) -> list[Candidate]:
 
 
 __all__ = ["Candidate", "DEFAULT_DAYS", "silent_days", "select", "suspicious", "apply"]
-RADAR_FILE_111
+RADAR_FILE_112
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnslots.py"
-cat > "radar/vpnslots.py" <<'RADAR_FILE_112'
+cat > "radar/vpnslots.py" <<'RADAR_FILE_113'
 """Добавление, правка и удаление VPN-панелей (слотов) из веб-панели (5.9.2.1).
 
 До 5.9.2.1 панель можно было завести только правкой десяти отдельных
@@ -47219,9 +47835,9 @@ async def check(number: int) -> tuple[bool, str]:
 
 __all__ = ["KindInfo", "FIELDS", "SECRET_FIELDS", "kinds", "numbers", "read", "configured",
            "free_number", "validate", "save", "issued_on", "remove", "check"]
-RADAR_FILE_112
+RADAR_FILE_113
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/updater.py"
-cat > "radar/updater.py" <<'RADAR_FILE_113'
+cat > "radar/updater.py" <<'RADAR_FILE_114'
 """Обновление системы из веб-панели.
 
 Панель живёт внутри контейнера, а `install.sh` — хостовый скрипт: он
@@ -47637,9 +48253,9 @@ def progress(lines: int = 40) -> tuple[str, str]:
         return "", ""
     latest = items[0]
     return latest.name, logs_module.tail(latest, lines)
-RADAR_FILE_113
+RADAR_FILE_114
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/uploads.py"
-cat > "radar/uploads.py" <<'RADAR_FILE_114'
+cat > "radar/uploads.py" <<'RADAR_FILE_115'
 """Приём присланных файлов: один вход для всех разделов бота.
 
 До 5.9.0.1 у каждого раздела был свой обработчик `F.document`, и работал
@@ -47739,9 +48355,9 @@ def reset() -> None:
 
 __all__ = ["COOKIES", "SOURCES", "EXPECT_TTL", "register", "handler_for",
            "expect", "expected", "done", "classify", "looks_like_cookies", "reset"]
-RADAR_FILE_114
+RADAR_FILE_115
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/wipe.py"
-cat > "radar/wipe.py" <<'RADAR_FILE_115'
+cat > "radar/wipe.py" <<'RADAR_FILE_116'
 """Полное удаление системы с сервера, запускаемое из панели.
 
 Зачем отдельный модуль, а не кнопка в updater: обновление и удаление
@@ -47915,9 +48531,9 @@ async def start(actor: str) -> tuple[bool, str]:
 
     log.warning("ЗАПУЩЕНО ПОЛНОЕ УДАЛЕНИЕ СИСТЕМЫ из панели (%s)", actor)
     return True, ""
-RADAR_FILE_115
+RADAR_FILE_116
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/moderation.py"
-cat > "radar/moderation.py" <<'RADAR_FILE_116'
+cat > "radar/moderation.py" <<'RADAR_FILE_117'
 """Правила модерации групп: решение отдельно от Telegram.
 
 Здесь нет ни aiogram, ни сети — только «текст плюс состояние автора
@@ -48109,9 +48725,9 @@ def describe(decision: Decision, settings: Settings) -> str:
     if decision.delete_message:
         return f"🧹 Удалено: {decision.reason}"
     return ""
-RADAR_FILE_116
+RADAR_FILE_117
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/chatlink.py"
-cat > "radar/chatlink.py" <<'RADAR_FILE_117'
+cat > "radar/chatlink.py" <<'RADAR_FILE_118'
 """Ссылка на группу, где бот работает модератором.
 
 Зачем отдельный модуль: ссылка нужна и боту, и веб-панели, а правило
@@ -48283,9 +48899,9 @@ async def link_for(chat_id: int, bot=None) -> tuple[bool, str]:
         return False, "Telegram не вернул ссылку."
     _cache[chat_id] = link
     return True, link
-RADAR_FILE_117
+RADAR_FILE_118
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cloudstore.py"
-cat > "radar/cloudstore.py" <<'RADAR_FILE_118'
+cat > "radar/cloudstore.py" <<'RADAR_FILE_119'
 """Облачное хранилище музыки по WebDAV (с 4.9.9).
 
 Продолжение внешнего носителя из 4.9.5.4: там каталог музыки выносился
@@ -48548,9 +49164,9 @@ async def check() -> tuple[bool, str]:
     from .music import format_size
 
     return True, f"доступно, свободно {format_size(available)}"
-RADAR_FILE_118
+RADAR_FILE_119
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/rclonerc.py"
-cat > "radar/rclonerc.py" <<'RADAR_FILE_119'
+cat > "radar/rclonerc.py" <<'RADAR_FILE_120'
 """Управляющее API rclone: подключение облаков без терминала (с 4.9.9.1).
 
 В 4.9.9 облако подключалось руками на сервере: `rclone config`, потом
@@ -48854,9 +49470,9 @@ async def check() -> tuple[bool, str]:
     if not ok:
         return False, str(body)
     return True, "управляющее API отвечает"
-RADAR_FILE_119
+RADAR_FILE_120
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/metrics.py"
-cat > "radar/metrics.py" <<'RADAR_FILE_120'
+cat > "radar/metrics.py" <<'RADAR_FILE_121'
 """Метрики и здоровье системы в одном месте (с 4.9.9.3).
 
 Закрывает два пункта раздела 4.9 дорожной карты:
@@ -49157,9 +49773,9 @@ def render(data: dict[str, Any]) -> str:
             lines.append(f"{icon} {esc(row['name'])} — {esc(state)}{esc(tail)}")
 
     return "\n".join(lines)
-RADAR_FILE_120
+RADAR_FILE_121
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/adfilter.py"
-cat > "radar/adfilter.py" <<'RADAR_FILE_121'
+cat > "radar/adfilter.py" <<'RADAR_FILE_122'
 """Реклама VPN-сервисов в пересылаемых текстах (с 4.9.9.3).
 
 Городские каналы и СМИ всё чаще вставляют в посты рекламу VPN:
@@ -49305,9 +49921,9 @@ def split_entries(entries: Iterable[Item]) -> tuple[list[Item], int]:
         if text.strip():
             clean.append(replace(entry, summary=text.strip()))
     return clean, removed
-RADAR_FILE_121
+RADAR_FILE_122
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/musicmeta.py"
-cat > "radar/musicmeta.py" <<'RADAR_FILE_122'
+cat > "radar/musicmeta.py" <<'RADAR_FILE_123'
 """Метаданные треков из открытых баз (с 4.9.9.3).
 
 Пункт 3 раздела 4.9.5 дорожной карты: «источники для подбора». Подбор
@@ -49522,9 +50138,9 @@ def apply(track: dict, meta: dict[str, Any]) -> bool:
         track["related"] = related
         changed = True
     return changed
-RADAR_FILE_122
+RADAR_FILE_123
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/chatpost.py"
-cat > "radar/chatpost.py" <<'RADAR_FILE_123'
+cat > "radar/chatpost.py" <<'RADAR_FILE_124'
 """Объявления в группы от имени бота: правила отдельно от отправки.
 
 Суперадминистратор пишет в администрируемую группу прямо из раздела
@@ -49697,9 +50313,9 @@ def preview(draft: Draft) -> str:
         "———\n\n"
         "<i>Отправляется от имени бота и не отзывается. Проверьте текст.</i>"
     )
-RADAR_FILE_123
+RADAR_FILE_124
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/group.py"
-cat > "radar/handlers/group.py" <<'RADAR_FILE_124'
+cat > "radar/handlers/group.py" <<'RADAR_FILE_125'
 """Модерация групп: исполнение решений и команды администраторов.
 
 Разделение намеренное: что делать — решает `radar/moderation.py`, чистый
@@ -50281,9 +50897,9 @@ async def moderate(message: Message) -> None:
     log.info("Модерация %s: %s (%s)", message.chat.id, decision.action,
              decision.reason)
     await _apply(message, decision, settings)
-RADAR_FILE_124
+RADAR_FILE_125
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/chats.py"
-cat > "radar/handlers/chats.py" <<'RADAR_FILE_125'
+cat > "radar/handlers/chats.py" <<'RADAR_FILE_126'
 """Раздел «Чаты» в самой переписке с ботом.
 
 Отсюда видно, где бот модерирует, и отсюда же можно перейти в группу:
@@ -50767,9 +51383,9 @@ async def list_groups(call: CallbackQuery, user: dict) -> None:
             )
         )
     await safe_edit(call, text, InlineKeyboardMarkup(inline_keyboard=rows))
-RADAR_FILE_125
+RADAR_FILE_126
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/adminsock.py"
-cat > "radar/adminsock.py" <<'RADAR_FILE_126'
+cat > "radar/adminsock.py" <<'RADAR_FILE_127'
 """Канал управления в работающий процесс бота (с 5.9.3).
 
 **Поломка, ради которой он нужен.** Командная строка запускается через
@@ -50977,9 +51593,9 @@ def call(argv: list[str]) -> tuple[int, str, str] | None:
         return 1, "", "Связь с ботом прервалась; результат неизвестен — проверьте командой list.\n"
     finally:
         client.close()
-RADAR_FILE_126
+RADAR_FILE_127
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/accounts.py"
-cat > "radar/accounts.py" <<'RADAR_FILE_127'
+cat > "radar/accounts.py" <<'RADAR_FILE_128'
 """Живые и мёртвые аккаунты в Telegram (с 5.9.4).
 
 Три разные задачи, и важно не путать, на что способен Bot API:
@@ -51193,9 +51809,9 @@ async def remove_deleted(bot: Any, chat_id: int, ids: list[int],
     if removed:
         log.info("Чат %s: исключено удалённых аккаунтов — %d", chat_id, removed)
     return removed
-RADAR_FILE_127
+RADAR_FILE_128
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli.py"
-cat > "radar/cli.py" <<'RADAR_FILE_128'
+cat > "radar/cli.py" <<'RADAR_FILE_129'
 """Командная строка: то же, что умеет веб-панель, только из консоли.
 
 Зачем. Панель требует браузера, входа через Telegram и живого домена.
@@ -52052,9 +52668,9 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_128
+RADAR_FILE_129
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_ops.py"
-cat > "radar/cli_ops.py" <<'RADAR_FILE_129'
+cat > "radar/cli_ops.py" <<'RADAR_FILE_130'
 """Консоль: подписки, VPN-панели и доступы, партнёры, перезапуск (с 5.9.8).
 
 Продолжение `radar.cli`, как и `cli_admin`: подкоманды зовут те же функции,
@@ -52539,9 +53155,9 @@ def register(subparsers, common) -> None:
                                     parents=[common])
     restart_cmd.add_argument("--yes", action="store_true")
     restart_cmd.set_defaults(func=cmd_restart)
-RADAR_FILE_129
+RADAR_FILE_130
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/ops.py"
-cat > "radar/ops.py" <<'RADAR_FILE_130'
+cat > "radar/ops.py" <<'RADAR_FILE_131'
 """Действия администрации, общие для панели и консоли (с 5.9.8).
 
 Раньше правка партнёрских проектов и перезапуск бота жили внутри
@@ -52697,6 +53313,85 @@ async def agent_model(name: str, model: str) -> Result:
     return Result(True, f"Модель {name} сохранена", name)
 
 
+# --------------------------------------------------------------------------
+#  AI Star: подписка и выбор агента (с 6.1.0)
+# --------------------------------------------------------------------------
+
+async def aistar_activate(code: str) -> Result:
+    """Активирует код доступа AI Star и делает его основным провайдером."""
+    from . import aistar, provider
+
+    try:
+        activated = await aistar.activate(code)
+    except aistar.AIStarError as exc:
+        return Result(False, str(exc))
+    if not aistar.save_activation(activated):
+        return Result(False, "Не удалось записать подписку — проверьте права на .env")
+    provider.select(provider.AI_STAR)
+    return Result(
+        True,
+        f"Подписка AI Star активирована. Ключ сохранён, агент выбран в списке ниже."
+        + (f" Лимит: {activated.limit}, использовано: {activated.used}."
+           if activated.limit or activated.used else ""),
+        "activate",
+    )
+
+
+async def aistar_key(token: str) -> Result:
+    """Сохраняет уже выданный ключ `sk-star-...` без активации кодом."""
+    from . import aistar, provider
+
+    token = (token or "").strip()
+    if not token:
+        return Result(False, "Введите ключ API AI Star (начинается с sk-star-)")
+    if not aistar.is_api_key(token):
+        return Result(False, "Ключ AI Star должен начинаться с sk-star-")
+    if not aistar.save_api_key(token):
+        return Result(False, "Не удалось записать ключ — проверьте права на .env")
+    provider.select(provider.AI_STAR)
+    return Result(True, "Ключ AI Star сохранён. Загрузите список агентов ниже.", "key")
+
+
+async def aistar_check() -> Result:
+    """Проверяет соединение и подписку, не подменяя отказ успехом."""
+    from . import aistar
+
+    health = await aistar.check()
+    if not health.ok:
+        return Result(False, f"AI Star недоступен: {health.detail or 'нет ответа'}")
+    return Result(True, f"Соединение с AI Star проверено: {health.balance}", "check")
+
+
+async def aistar_models(refresh: bool = True) -> Result:
+    """Загружает каталог агентов AI Star и сообщает о результате."""
+    from . import aistar
+
+    try:
+        found = await aistar.catalog(refresh=refresh)
+    except aistar.AIStarError as exc:
+        return Result(False, f"Не удалось загрузить агентов AI Star: {exc}")
+    if found.detail:
+        return Result(False, found.detail)
+    return Result(True, f"Загружено агентов AI Star: {len(found.agents)} ({found.source})",
+                  str(len(found.agents)))
+
+
+async def aistar_select(model: str) -> Result:
+    """Выбирает конкретного агента AI Star для разбора и ассистента."""
+    from . import aistar, provider
+
+    model = (model or "").strip()
+    if not model:
+        return Result(False, "Выберите агента из списка")
+    if not aistar.api_key():
+        return Result(False, "Сначала активируйте подписку или задайте ключ AI Star")
+    if not provider.select(provider.AI_STAR):
+        return Result(False, "Не удалось выбрать провайдера AI Star")
+    if not aistar.choose_model(model):
+        return Result(False, "Не удалось сохранить выбранного агента — проверьте права на .env")
+    return Result(True, f"Агент AI Star выбран: {model} (разбор новостей и ассистент)", model)
+
+
 async def pin_model(name: str, target: str = "assistant") -> Result:
     """Закрепить модель Gemini из доступных ключу (как /setmodel)."""
     from . import ai
@@ -52710,9 +53405,9 @@ async def pin_model(name: str, target: str = "assistant") -> Result:
         return Result(False, "Не удалось закрепить модель")
     return Result(True, f"Модель {'разбора новостей' if role == ai.ANALYSIS else 'ассистента'}: "
                         f"{name}", role)
-RADAR_FILE_130
+RADAR_FILE_131
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/discordmusic.py"
-cat > "radar/discordmusic.py" <<'RADAR_FILE_131'
+cat > "radar/discordmusic.py" <<'RADAR_FILE_132'
 """Музыка в голосовом канале Discord по ссылке (с 5.9.7).
 
 ⚠️ С ЖИВЫМ DISCORD НЕ ПРОВЕРЕНО.
@@ -53303,9 +53998,9 @@ class DiscordPyHost(VoiceHost):
     def channel_of(self, handle: Any) -> str:
         channel = getattr(handle, "channel", None)
         return str(getattr(channel, "id", "") or "")
-RADAR_FILE_131
+RADAR_FILE_132
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/discordverify.py"
-cat > "radar/discordverify.py" <<'RADAR_FILE_132'
+cat > "radar/discordverify.py" <<'RADAR_FILE_133'
 """Проверка участников Discord-сервера (с 5.9.5): логика без сети.
 
 Честно о том, что тут возможно. У Discord нет капчи для ботов, и надёжно
@@ -53491,9 +54186,9 @@ def evaluate(user_id: int | str, username: str = "", global_name: str = "",
     if suspicious_name(username, global_name):
         return Verdict("kick", "в имени реклама или приглашение")
     return Verdict("allow")
-RADAR_FILE_132
+RADAR_FILE_133
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_admin.py"
-cat > "radar/cli_admin.py" <<'RADAR_FILE_133'
+cat > "radar/cli_admin.py" <<'RADAR_FILE_134'
 """Команды консоли для пользователей, ключей, журналов и статистики (с 5.9.3.1).
 
 Продолжение `radar.cli`: тот же принцип — подкоманды зовут те же функции,
@@ -53956,9 +54651,9 @@ def register(subparsers, common) -> None:
     audit_cmd.add_argument("--limit", type=int, default=50)
     audit_cmd.add_argument("--yes", action="store_true")
     audit_cmd.set_defaults(func=cmd_audit)
-RADAR_FILE_133
+RADAR_FILE_134
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_extra.py"
-cat > "radar/cli_extra.py" <<'RADAR_FILE_134'
+cat > "radar/cli_extra.py" <<'RADAR_FILE_135'
 """Консоль: проверка ссылок, cookies, история, события, облако, музыка,
 чаты (ссылка, объявление, предупреждения) и короткие ссылки (с 5.9.10).
 
@@ -54321,9 +55016,9 @@ def register(subparsers, common) -> None:
     cloud_cmd.add_argument("--set", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕНИЕ")
     cloud_cmd.add_argument("--yes", action="store_true")
     cloud_cmd.set_defaults(func=cmd_cloud)
-RADAR_FILE_134
+RADAR_FILE_135
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_ai.py"
-cat > "radar/cli_ai.py" <<'RADAR_FILE_135'
+cat > "radar/cli_ai.py" <<'RADAR_FILE_136'
 """Консоль: ИИ, метрики, замеры, сеть (с 5.9.9).
 
 Продолжение `radar.cli`. Часть данных живёт только в памяти работающего
@@ -54616,9 +55311,9 @@ def register(subparsers, common) -> None:
                                                   "egress and proxy: status"),
                                     parents=[common])
     net_cmd.set_defaults(func=cmd_net)
-RADAR_FILE_135
+RADAR_FILE_136
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/clitext.py"
-cat > "radar/clitext.py" <<'RADAR_FILE_136'
+cat > "radar/clitext.py" <<'RADAR_FILE_137'
 """Язык командной строки: русский и английский (с 5.9.3.1).
 
 Строки консоли не идут через `radar/i18n.py`: тот словарь — для бота и
@@ -54683,9 +55378,9 @@ def current() -> str:
 def L(ru: str, en: str) -> str:  # noqa: N802 — короткое имя нужно ради читаемости вызовов
     """Строка на языке консоли."""
     return ru if _current == RU else en
-RADAR_FILE_136
+RADAR_FILE_137
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/__main__.py"
-cat > "radar/__main__.py" <<'RADAR_FILE_137'
+cat > "radar/__main__.py" <<'RADAR_FILE_138'
 """Точка входа пакета: `python -m radar` — то же, что `python -m radar.cli`.
 
 Короткая форма существует ради обёртки `tools/radarctl.sh` и ради того,
@@ -54707,9 +55402,9 @@ from .cli import main
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_137
+RADAR_FILE_138
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/uninstall.sh"
-cat > "tools/uninstall.sh" <<'RADAR_FILE_138'
+cat > "tools/uninstall.sh" <<'RADAR_FILE_139'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -54851,9 +55546,9 @@ if [ -n "$final_backup" ]; then
     printf "  Когда она станет не нужна: rm %s\n" "$final_backup"
 fi
 printf "\n"
-RADAR_FILE_138
+RADAR_FILE_139
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/restore.sh"
-cat > "tools/restore.sh" <<'RADAR_FILE_139'
+cat > "tools/restore.sh" <<'RADAR_FILE_140'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -55104,9 +55799,9 @@ else
 fi
 
 printf "\n  Проверьте данные в боте: /stats — пользователи, локации, источники\n\n"
-RADAR_FILE_139
+RADAR_FILE_140
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/radarctl.sh"
-cat > "tools/radarctl.sh" <<'RADAR_FILE_140'
+cat > "tools/radarctl.sh" <<'RADAR_FILE_141'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -55212,9 +55907,9 @@ case "$1" in
         exec docker exec -i "$CONTAINER" python -m radar.cli "$@"
         ;;
 esac
-RADAR_FILE_140
+RADAR_FILE_141
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/rustdesk.py"
-cat > "radar/rustdesk.py" <<'RADAR_FILE_141'
+cat > "radar/rustdesk.py" <<'RADAR_FILE_142'
 """Управление RustDesk-сервером (hbbs/hbbr) из бота.
 
 Открытая версия `rustdesk-server` не публикует API: число подключений
@@ -55407,9 +56102,9 @@ async def control(action: str) -> tuple[bool, str]:
     if problems:
         return False, "; ".join(problems)
     return True, ""
-RADAR_FILE_141
+RADAR_FILE_142
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnpanels.py"
-cat > "radar/vpnpanels.py" <<'RADAR_FILE_142'
+cat > "radar/vpnpanels.py" <<'RADAR_FILE_143'
 """Единый слой поверх VPN-панелей (с 5.0, десять видов — с 5.0.1).
 
 Раздел выдачи не знает, какая панель стоит за слотом: он зовёт шесть
@@ -57163,9 +57858,9 @@ def build(kind: str, **options: Any) -> Panel | None:
     """Клиент нужной панели или None, если название незнакомое."""
     cls = KINDS.get(normalize_kind(kind))
     return cls(**options) if cls else None
-RADAR_FILE_142
+RADAR_FILE_143
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpn.py"
-cat > "radar/vpn.py" <<'RADAR_FILE_143'
+cat > "radar/vpn.py" <<'RADAR_FILE_144'
 """Выдача VPN-доступа: несколько панелей, решение — только суперадминистратора.
 
 С 5.0 — выдача уже авторизованным без платежей. С 5.0.1:
@@ -57985,9 +58680,9 @@ def describe(account: Account, lang: str = "ru") -> str:
     if not account.enabled:
         lines.append(i18n.t("vpn.disabled", lang, "⛔ Доступ отключён"))
     return "\n".join(lines)
-RADAR_FILE_143
+RADAR_FILE_144
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/payments.py"
-cat > "radar/payments.py" <<'RADAR_FILE_144'
+cat > "radar/payments.py" <<'RADAR_FILE_145'
 """Платёжный слой со сменным провайдером (с 5.0.2).
 
 Пункт 5 блока 5.0: продажи не должны знать, кто принимает деньги.
@@ -58360,9 +59055,9 @@ def provider() -> Provider:
                                return_url=_setting("PAY_PLATEGA_RETURN_URL"),
                                failed_url=_setting("PAY_PLATEGA_FAILED_URL"))
     return ManualProvider()
-RADAR_FILE_144
+RADAR_FILE_145
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnsales.py"
-cat > "radar/vpnsales.py" <<'RADAR_FILE_145'
+cat > "radar/vpnsales.py" <<'RADAR_FILE_146'
 """Продажа VPN-доступа по тарифам (с 5.0.2).
 
 Пункт 4 блока 5.0. Тариф — срок, предел трафика и число устройств;
@@ -58753,9 +59448,9 @@ STATUS_TITLES = {
     NEW: "ждёт оплаты", PAID: "оплачен, выдаётся", DONE: "выдан",
     FAILED: "оплачен, выдать не удалось", EXPIRED: "истёк", CANCELLED: "отменён",
 }
-RADAR_FILE_145
+RADAR_FILE_146
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnbot.py"
-cat > "radar/vpnbot.py" <<'RADAR_FILE_146'
+cat > "radar/vpnbot.py" <<'RADAR_FILE_147'
 """Переключение продажи VPN: встроенные тарифы или внешний бот (с 6.0.7).
 
 Продажа подписок вынесена в отдельного бота: он выдаёт доступ автоматически.
@@ -58914,9 +59609,9 @@ def available() -> bool:
     from . import vpnsales
 
     return vpnsales.ready()[0]
-RADAR_FILE_146
+RADAR_FILE_147
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/__init__.py"
-cat > "radar/handlers/__init__.py" <<'RADAR_FILE_147'
+cat > "radar/handlers/__init__.py" <<'RADAR_FILE_148'
 """Роутеры обработчиков. Порядок подключения важен: ассистент — последним."""
 
 # --------------------------------------------------------------------------
@@ -59060,9 +59755,9 @@ def setup(dp: Dispatcher) -> None:
 
 
 __all__ = ["setup"]
-RADAR_FILE_147
+RADAR_FILE_148
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/common.py"
-cat > "radar/handlers/common.py" <<'RADAR_FILE_148'
+cat > "radar/handlers/common.py" <<'RADAR_FILE_149'
 """Команды /start, /menu, /help, /id, /cancel и главное меню."""
 
 # --------------------------------------------------------------------------
@@ -59560,9 +60255,9 @@ async def stats_button(call: CallbackQuery, role: str, user: dict) -> None:
         return
     await call.answer()
     await safe_edit(call, _stats_text(), back_kb("menu:manage", "◀️ Назад"))
-RADAR_FILE_148
+RADAR_FILE_149
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/locations.py"
-cat > "radar/handlers/locations.py" <<'RADAR_FILE_149'
+cat > "radar/handlers/locations.py" <<'RADAR_FILE_150'
 """Локации пользователя: добавление, список, удаление, погода по группам."""
 
 # --------------------------------------------------------------------------
@@ -59729,9 +60424,9 @@ async def show_weather(call: CallbackQuery, user: dict[str, Any]) -> None:
                 user,
                 cluster=index,
             )
-RADAR_FILE_149
+RADAR_FILE_150
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/settings.py"
-cat > "radar/handlers/settings.py" <<'RADAR_FILE_150'
+cat > "radar/handlers/settings.py" <<'RADAR_FILE_151'
 """Настройки: категории оповещений и режим отправки погоды."""
 
 # --------------------------------------------------------------------------
@@ -60250,9 +60945,9 @@ async def save_quiet(message: Message, state: FSMContext, user: dict[str, Any]) 
         ),
         reply_markup=keyboards.settings_menu(user),
     )
-RADAR_FILE_150
+RADAR_FILE_151
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/sources.py"
-cat > "radar/handlers/sources.py" <<'RADAR_FILE_151'
+cat > "radar/handlers/sources.py" <<'RADAR_FILE_152'
 """Источники: предложение пользователем, очередь модерации, ручное добавление."""
 
 # --------------------------------------------------------------------------
@@ -60758,9 +61453,9 @@ async def cmd_check_sources(message: Message, role: str, user: dict) -> None:
     except Exception:  # noqa: BLE001
         pass
     await send_html(message.chat.id, sourcecheck.render(report), back_kb("menu:mod", _t(user, "menu.back", "◀️ Назад")))
-RADAR_FILE_151
+RADAR_FILE_152
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/users.py"
-cat > "radar/handlers/users.py" <<'RADAR_FILE_152'
+cat > "radar/handlers/users.py" <<'RADAR_FILE_153'
 """Пользователи: список, карточка, смена роли, удаление, правка локаций и настроек.
 
 Переведено на английский в 4.9.9.3 (ROADMAP, п.20: «модераторские экраны —
@@ -61204,9 +61899,9 @@ async def pick_location(call: CallbackQuery, state: FSMContext, role: str,
                             i18n.language_of(user)),
     )
     await _notify_owner(target, location)
-RADAR_FILE_152
+RADAR_FILE_153
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/features.py"
-cat > "radar/handlers/features.py" <<'RADAR_FILE_153'
+cat > "radar/handlers/features.py" <<'RADAR_FILE_154'
 """Управление возможностями системы. Доступно только суперадминистратору.
 
 Флаги переключаются на живой системе: изменение сразу попадает в память
@@ -61353,9 +62048,9 @@ async def toggle(call: CallbackQuery, role: str) -> None:
     else:
         await call.answer(f"{flag.title}: {'включено' if value else 'выключено'}")
     await safe_edit(call, _group_text(group), _menu(group))
-RADAR_FILE_153
+RADAR_FILE_154
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/logs.py"
-cat > "radar/handlers/logs.py" <<'RADAR_FILE_154'
+cat > "radar/handlers/logs.py" <<'RADAR_FILE_155'
 """Журналы в интерфейсе бота. Доступно только суперадминистратору.
 
 Журналы содержат идентификаторы пользователей, адреса и внутренние ошибки,
@@ -61643,9 +62338,9 @@ async def clear_kind(call: CallbackQuery, role: str) -> None:
     removed, freed = logs.purge({kind})
     await call.answer(f"Удалено файлов: {removed}")
     await safe_edit(call, _overview(), _menu())
-RADAR_FILE_154
+RADAR_FILE_155
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/perf.py"
-cat > "radar/handlers/perf.py" <<'RADAR_FILE_155'
+cat > "radar/handlers/perf.py" <<'RADAR_FILE_156'
 """Отчёт о том, куда уходит время цикла. Только суперадминистратору.
 
 Нужен, чтобы оптимизировать по замерам, а не по догадке. На слабом
@@ -61892,9 +62587,9 @@ async def metrics_show(call: CallbackQuery, role: str) -> None:
     await call.answer()
     await safe_edit(call, metrics.render(await metrics.snapshot()),
                     _metrics_menu())
-RADAR_FILE_155
+RADAR_FILE_156
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/shortlink.py"
-cat > "radar/handlers/shortlink.py" <<'RADAR_FILE_156'
+cat > "radar/handlers/shortlink.py" <<'RADAR_FILE_157'
 """Сокращение ссылок — администрации.
 
 Публичным сервис намеренно не сделан: короткая ссылка, которую может
@@ -62265,9 +62960,9 @@ async def section_clear_ask(call: CallbackQuery, role: str) -> None:
             [InlineKeyboardButton(text="◀️ Отмена", callback_data="short:menu")],
         ]),
     )
-RADAR_FILE_156
+RADAR_FILE_157
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/partners.py"
-cat > "radar/handlers/partners.py" <<'RADAR_FILE_157'
+cat > "radar/handlers/partners.py" <<'RADAR_FILE_158'
 """Раздел «Партнёрские проекты».
 
 Список проектов автора вместо одной кнопки. Просмотр — всем, правка —
@@ -62843,9 +63538,9 @@ async def promo_export(call: CallbackQuery, role: str) -> None:
             "в файле нет и по коду они не восстанавливаются.</i>"
         ),
     )
-RADAR_FILE_157
+RADAR_FILE_158
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/history.py"
-cat > "radar/handlers/history.py" <<'RADAR_FILE_158'
+cat > "radar/handlers/history.py" <<'RADAR_FILE_159'
 """Журнал событий пользователя.
 
 Функция `repo.history()` была написана давно и не вызывалась ниоткуда:
@@ -62946,9 +63641,9 @@ async def menu_history(call: CallbackQuery, user: dict) -> None:
         return
     await call.answer()
     await safe_edit(call, await _render(call.from_user.id, i18n.language_of(user)), back_kb())
-RADAR_FILE_158
+RADAR_FILE_159
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/language.py"
-cat > "radar/handlers/language.py" <<'RADAR_FILE_159'
+cat > "radar/handlers/language.py" <<'RADAR_FILE_160'
 """Выбор языка интерфейса.
 
 Спрашиваем один раз: при первом запуске у новых, при первом обращении
@@ -63036,9 +63731,9 @@ async def choose(call: CallbackQuery, user: dict, role: str) -> None:
         await call.message.answer(
             greeting, reply_markup=keyboards.main_menu(role, user)
         )
-RADAR_FILE_159
+RADAR_FILE_160
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/sos.py"
-cat > "radar/handlers/sos.py" <<'RADAR_FILE_160'
+cat > "radar/handlers/sos.py" <<'RADAR_FILE_161'
 """Кнопка SOS в интерфейсе бота."""
 
 # --------------------------------------------------------------------------
@@ -63459,9 +64154,9 @@ async def cancel_alert(call: CallbackQuery, user: dict) -> None:
         "✅ <b>Отбой</b>\n\nПовторные сигналы прекращены, контакты уведомлены.",
         back_kb(),
     )
-RADAR_FILE_160
+RADAR_FILE_161
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media.py"
-cat > "radar/handlers/media.py" <<'RADAR_FILE_161'
+cat > "radar/handlers/media.py" <<'RADAR_FILE_162'
 """Загрузка видео по ссылке в интерфейсе бота.
 
 Роутер подключается перед ассистентом, но после всех остальных: ссылку
@@ -64545,9 +65240,9 @@ async def apply_media_payment(message, user: dict, payload: str,
         return
     subscription.remember_payment(user, charge_id)
     await message.answer(_payment_done_text(), reply_markup=back_kb())
-RADAR_FILE_161
+RADAR_FILE_162
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/settings_admin.py"
-cat > "radar/handlers/settings_admin.py" <<'RADAR_FILE_162'
+cat > "radar/handlers/settings_admin.py" <<'RADAR_FILE_163'
 """Настройки системы для суперадминистратора: ключи доступа и проверка ИИ.
 
 Здесь же запускается сравнение провайдеров: раньше это был отдельный скрипт
@@ -65301,9 +65996,9 @@ async def ai_models(call: CallbackQuery, role: str) -> None:
     await send_html(
         call.message.chat.id, "<i>Готово.</i>", keyboards.ai_menu()
     )
-RADAR_FILE_162
+RADAR_FILE_163
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/network.py"
-cat > "radar/handlers/network.py" <<'RADAR_FILE_163'
+cat > "radar/handlers/network.py" <<'RADAR_FILE_164'
 """Выход бота в интернет и выбор провайдера ИИ. Только суперадминистратор."""
 
 # --------------------------------------------------------------------------
@@ -65827,9 +66522,9 @@ async def provider_pick(call: CallbackQuery, role: str) -> None:
     lines.append("\n<i>Действует со следующего разбора новостей.</i>")
 
     await safe_edit(call, "\n".join(lines), _provider_menu())
-RADAR_FILE_163
+RADAR_FILE_164
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/rustdesk.py"
-cat > "radar/handlers/rustdesk.py" <<'RADAR_FILE_164'
+cat > "radar/handlers/rustdesk.py" <<'RADAR_FILE_165'
 """Раздел «RustDesk»: адрес и ключ сервера, число подключений, управление.
 
 Три уровня доступа в одном разделе:
@@ -66037,9 +66732,9 @@ async def do_action(call: CallbackQuery, role: str) -> None:
     await safe_edit(call, text, InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="◀️ Назад", callback_data="rd:menu")],
     ]))
-RADAR_FILE_164
+RADAR_FILE_165
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/vpn.py"
-cat > "radar/handlers/vpn.py" <<'RADAR_FILE_165'
+cat > "radar/handlers/vpn.py" <<'RADAR_FILE_166'
 """Раздел «VPN»: заявка, выдача на выбранные панели, ссылки (с 5.0).
 
 Кто что видит (с 5.0.1):
@@ -66212,6 +66907,13 @@ async def _menu_view(uid: str, user: dict[str, Any], role: str
         if url:
             rows.insert(0, [InlineKeyboardButton(
                 text=vpnbot.button_text(lang), url=url)])
+        else:
+            # Адрес внешнего бота ещё не задан, но встроенная продажа
+            # заморожена: ведём в главный бот за подпиской, а не в пустоту.
+            rows.insert(0, [InlineKeyboardButton(
+                text=i18n.t("vpn.external_buy_button", lang,
+                            "💳 Купить подписку VPN"),
+                url="https://t.me/SecretHeroBot")])
     elif ok and vpnsales.ready()[0]:
         rows.insert(0, [_button(i18n.t("vpn.buy_button", lang, "💳 Купить доступ"),
                                 "vpn:buy")])
@@ -67043,9 +67745,9 @@ async def list_orders(call: CallbackQuery, role: str) -> None:
     state = "продажи включены" if ok else f"продажи не работают: {esc(reason)}"
     await safe_edit(call, f"🧾 <b>Заказы VPN</b> — {state}\n\n{body}",
                     InlineKeyboardMarkup(inline_keyboard=rows))
-RADAR_FILE_165
+RADAR_FILE_166
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/digest.py"
-cat > "radar/handlers/digest.py" <<'RADAR_FILE_166'
+cat > "radar/handlers/digest.py" <<'RADAR_FILE_167'
 """Новостные подборки в интерфейсе бота и оплата через Telegram Stars."""
 
 # --------------------------------------------------------------------------
@@ -67470,9 +68172,9 @@ async def _apply_plans(message: Message, state: FSMContext, value: str) -> None:
         f"✅ Тарифы обновлены: {esc(plans)}",
         reply_markup=back_kb("sub:admin", "◀️ Назад"),
     )
-RADAR_FILE_166
+RADAR_FILE_167
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/documents.py"
-cat > "radar/handlers/documents.py" <<'RADAR_FILE_167'
+cat > "radar/handlers/documents.py" <<'RADAR_FILE_168'
 """Единая точка приёма документов (с 5.9.0.1).
 
 Раньше `F.document` слушали два раздела сразу — источники и cookies, —
@@ -67513,9 +68215,9 @@ async def route_document(message: Message, role: str, user: dict) -> None:
 
 
 __all__ = ["router"]
-RADAR_FILE_167
+RADAR_FILE_168
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/subscription.py"
-cat > "radar/handlers/subscription.py" <<'RADAR_FILE_168'
+cat > "radar/handlers/subscription.py" <<'RADAR_FILE_169'
 """Подписка одной кнопкой: состояние, пробный период, оплата.
 
 До 4.9 подписка продавалась из двух мест — из раздела подборок и из раздела
@@ -67777,9 +68479,9 @@ async def admin(call: CallbackQuery, role: str) -> None:
         "версию крупного видео ссылкой. Загрузка видео без предела — всем.",
         InlineKeyboardMarkup(inline_keyboard=rows),
     )
-RADAR_FILE_168
+RADAR_FILE_169
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/assistant.py"
-cat > "radar/handlers/assistant.py" <<'RADAR_FILE_169'
+cat > "radar/handlers/assistant.py" <<'RADAR_FILE_170'
 """ИИ-ассистент в диалоге. Доступен начиная с роли «модератор».
 
 Роутер подключается последним: перехватывает любой необработанный текст.
@@ -67929,9 +68631,9 @@ async def free_chat(message: Message, state: FSMContext, role: str, user: dict) 
         return
 
     await run(message, text)
-RADAR_FILE_169
+RADAR_FILE_170
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/linkcheck.py"
-cat > "radar/handlers/linkcheck.py" <<'RADAR_FILE_170'
+cat > "radar/handlers/linkcheck.py" <<'RADAR_FILE_171'
 """Проверка ссылок на признаки мошенничества — команда /check.
 
 Функция приехала из отдельного бота linkcheck (с 4.9.4 — часть «Радара»
@@ -68399,9 +69101,9 @@ async def choice_skip(call: CallbackQuery) -> None:
     _pending.pop(call.data.split(":")[2], None)
     await call.answer()
     await _drop_choice(call)
-RADAR_FILE_170
+RADAR_FILE_171
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cookies.py"
-cat > "radar/cookies.py" <<'RADAR_FILE_171'
+cat > "radar/cookies.py" <<'RADAR_FILE_172'
 """Файл cookies для закрытых площадок — приём и подключение.
 
 Некоторые записи («закрыта настройками приватности», возрастные
@@ -68535,9 +69237,9 @@ def describe() -> str:
     except OSError:
         return "Cookies подключены."
     return f"Cookies подключены, обновлены {stamp}."
-RADAR_FILE_171
+RADAR_FILE_172
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/music.py"
-cat > "radar/music.py" <<'RADAR_FILE_172'
+cat > "radar/music.py" <<'RADAR_FILE_173'
 """Музыка и плейлисты (с 4.9.5.2, каркас).
 
 Замысел из дорожной карты (раздел 4.9.5): треки присылаются файлом
@@ -69403,9 +70105,9 @@ def disk_report(paths: list[str]) -> str:
     if worst_percent >= DISK_WARN_PERCENT:
         head += f"\n⚠️ Один из дисков заполнен более чем на {DISK_WARN_PERCENT}% — место кончается."
     return head + "\n" + "\n".join(lines)
-RADAR_FILE_172
+RADAR_FILE_173
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/musicsearch.py"
-cat > "radar/musicsearch.py" <<'RADAR_FILE_173'
+cat > "radar/musicsearch.py" <<'RADAR_FILE_174'
 """Поиск и получение музыки из бесплатного каталога SoundCloud/YouTube.
 
 Движок адаптирован из ``core/app_logic.py`` проекта not_a_music
@@ -70687,9 +71389,9 @@ class MusicSearchClient:
         except _DOWNLOAD_FALLBACK_ERRORS as exc:
             log.info("Прямое скачивание %s не удалось (%s), пробую yt-dlp", track_id, exc)
             return await self._download_with_ytdlp(info, progress_cb)
-RADAR_FILE_173
+RADAR_FILE_174
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/music_social.py"
-cat > "radar/music_social.py" <<'RADAR_FILE_174'
+cat > "radar/music_social.py" <<'RADAR_FILE_175'
 """Социальная механика внешнего музыкального каталога (6.0.0).
 
 Здесь нет Telegram и сети: только записи пользователя и JSON в ``meta``.
@@ -71353,9 +72055,9 @@ async def stats(user: dict, uid: str | int | None = None) -> dict[str, int]:
         "saved": len(music.saved_tracks(user)),
         "playlists": own_playlists,
     }
-RADAR_FILE_174
+RADAR_FILE_175
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music.py"
-cat > "radar/handlers/music.py" <<'RADAR_FILE_175'
+cat > "radar/handlers/music.py" <<'RADAR_FILE_176'
 """Музыка: приём треков, плейлисты, воспроизведение (с 4.9.5.2).
 
 Каркас из дорожной карты 4.9.5: трек присылается файлом, играет
@@ -72146,9 +72848,9 @@ async def smart_build(call) -> None:
                     .format(name=esc(result),
                             describe=music.describe(user, _role_of(call))),
                     _menu(user, _role_of(call)))
-RADAR_FILE_175
+RADAR_FILE_176
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_search.py"
-cat > "radar/handlers/music_search.py" <<'RADAR_FILE_176'
+cat > "radar/handlers/music_search.py" <<'RADAR_FILE_177'
 """Поиск и прослушивание внешнего музыкального каталога (6.0.0).
 
 Постоянно сохраняются только метаданные и Telegram ``file_id``. Байты аудио
@@ -73268,9 +73970,9 @@ async def inline_search(query: InlineQuery) -> None:
     await musicsearch.catalog_merge(tracks)
     results = [await _inline_track_result(track, lang) for track in tracks[:20]]
     await query.answer(results, cache_time=30, is_personal=True)
-RADAR_FILE_176
+RADAR_FILE_177
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_social.py"
-cat > "radar/handlers/music_social.py" <<'RADAR_FILE_177'
+cat > "radar/handlers/music_social.py" <<'RADAR_FILE_178'
 """Кнопки соцмеханики внешнего музыкального каталога."""
 
 # --------------------------------------------------------------------------
@@ -73777,9 +74479,9 @@ async def take_about(message: Message, user: dict, state) -> None:
     await state.clear()
     await message.answer(_tr(lang, "mss.about_updated", "✅ Профиль обновлён."),
                          reply_markup=search.menu_kb(lang))
-RADAR_FILE_177
+RADAR_FILE_178
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/__init__.py"
-cat > "support/__init__.py" <<'RADAR_FILE_178'
+cat > "support/__init__.py" <<'RADAR_FILE_179'
 """Отдельный бот тикет-поддержки «Радара»."""
 
 # --------------------------------------------------------------------------
@@ -73788,9 +74490,9 @@ cat > "support/__init__.py" <<'RADAR_FILE_178'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_178
+RADAR_FILE_179
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/__main__.py"
-cat > "support/__main__.py" <<'RADAR_FILE_179'
+cat > "support/__main__.py" <<'RADAR_FILE_180'
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
 # Автор: SecretHero · https://github.com/Chistovik92/radar
@@ -73800,9 +74502,9 @@ cat > "support/__main__.py" <<'RADAR_FILE_179'
 from .main import main
 
 main()
-RADAR_FILE_179
+RADAR_FILE_180
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/main.py"
-cat > "support/main.py" <<'RADAR_FILE_180'
+cat > "support/main.py" <<'RADAR_FILE_181'
 """Точка входа отдельного aiogram-бота поддержки."""
 
 # --------------------------------------------------------------------------
@@ -73936,9 +74638,9 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-RADAR_FILE_180
+RADAR_FILE_181
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/i18n.py"
-cat > "support/i18n.py" <<'RADAR_FILE_181'
+cat > "support/i18n.py" <<'RADAR_FILE_182'
 """Небольшой ru/en словарь; русский — язык по умолчанию."""
 
 # --------------------------------------------------------------------------
@@ -74053,23 +74755,23 @@ def t(key: str, lang: str = "ru", **values: object) -> str:
     item = TEXTS.get(key, {})
     text = item.get(lang) or item.get("ru") or key
     return text.format(**values) if values else text
-RADAR_FILE_181
+RADAR_FILE_182
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/requirements.txt"
-cat > "support/requirements.txt" <<'RADAR_FILE_182'
+cat > "support/requirements.txt" <<'RADAR_FILE_183'
 aiogram>=3.13,<4
 aiohttp>=3.9,<4
 SQLAlchemy[asyncio]>=2.0,<3
 aiosqlite>=0.20
 asyncpg>=0.29
 python-dotenv>=1.0
-RADAR_FILE_182
+RADAR_FILE_183
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/requirements-ai.txt"
-cat > "support/requirements-ai.txt" <<'RADAR_FILE_183'
+cat > "support/requirements-ai.txt" <<'RADAR_FILE_184'
 # Опциональный Gemini: устанавливать вместе с requirements.txt только при SUPPORT_AI=1.
 google-genai>=1.0
-RADAR_FILE_183
+RADAR_FILE_184
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/README.md"
-cat > "support/README.md" <<'RADAR_FILE_184'
+cat > "support/README.md" <<'RADAR_FILE_185'
 # Отдельный бот поддержки
 
 Базовая установка не включает Gemini и не выполняет AI-запросы:
@@ -74095,9 +74797,9 @@ docker build --build-arg SUPPORT_AI=1 -f support/Dockerfile .
 ```
 
 Это build arg только для установки пакета; в runtime всё равно нужны `SUPPORT_AI=1` и `GEMINI_API_KEY`. Модель по умолчанию — `gemini-3.6-flash`; переопределяется через `SUPPORT_GEMINI_MODEL` (`gemini-2.5-flash` закрыт для новых ключей). При `SUPPORT_AI=1` старт проверяет наличие ключа и пакета `google-genai` и падает с понятной ошибкой, а не молча отключает ИИ.
-RADAR_FILE_184
+RADAR_FILE_185
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/.env.example"
-cat > "support/.env.example" <<'RADAR_FILE_185'
+cat > "support/.env.example" <<'RADAR_FILE_186'
 SUPPORT_BOT_TOKEN=123456:support_token
 SUPPORT_ADMIN_ID=123456789
 # Внутри контейнера том ./data/support смонтирован в /app/data
@@ -74111,9 +74813,9 @@ SUPPORT_EXPORT_DIR=data/exports
 SUPPORT_AI=0
 GEMINI_API_KEY=
 SUPPORT_GEMINI_MODEL=gemini-3.6-flash
-RADAR_FILE_185
+RADAR_FILE_186
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/Dockerfile"
-cat > "support/Dockerfile" <<'RADAR_FILE_186'
+cat > "support/Dockerfile" <<'RADAR_FILE_187'
 FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
@@ -74124,9 +74826,9 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
 COPY support /app/support
 RUN mkdir -p /app/data/exports
 CMD ["python", "-m", "support"]
-RADAR_FILE_186
+RADAR_FILE_187
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/__init__.py"
-cat > "support/core/__init__.py" <<'RADAR_FILE_187'
+cat > "support/core/__init__.py" <<'RADAR_FILE_188'
 """Прикладная логика бота поддержки, независимая от Telegram."""
 
 # --------------------------------------------------------------------------
@@ -74135,9 +74837,9 @@ cat > "support/core/__init__.py" <<'RADAR_FILE_187'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_187
+RADAR_FILE_188
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/config.py"
-cat > "support/core/config.py" <<'RADAR_FILE_188'
+cat > "support/core/config.py" <<'RADAR_FILE_189'
 """Конфигурация только из SUPPORT_* переменных окружения."""
 
 # --------------------------------------------------------------------------
@@ -74261,9 +74963,9 @@ class Settings:
 def postgres_url(user: str, password: str, host: str, port: int, database: str) -> str:
     """Вспомогательный конструктор для установщика и тестов конфигурации."""
     return f"postgresql+asyncpg://{user}:{quote_plus(password)}@{host}:{port}/{database}"
-RADAR_FILE_188
+RADAR_FILE_189
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/roles.py"
-cat > "support/core/roles.py" <<'RADAR_FILE_189'
+cat > "support/core/roles.py" <<'RADAR_FILE_190'
 """Иерархия ролей: user < moderator < admin < superadmin."""
 
 # --------------------------------------------------------------------------
@@ -74310,9 +75012,9 @@ def can_assign(actor_role: str | None, target_role: str | None, new_role: str) -
     if new_role not in assignable_roles(actor_role) or target_role == SUPERADMIN:
         return False
     return actor_role == SUPERADMIN or level(target_role) < level(actor_role)
-RADAR_FILE_189
+RADAR_FILE_190
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/classify.py"
-cat > "support/core/classify.py" <<'RADAR_FILE_190'
+cat > "support/core/classify.py" <<'RADAR_FILE_191'
 """Детерминированные FAQ/категории и необязательный Gemini."""
 
 # --------------------------------------------------------------------------
@@ -74437,9 +75139,9 @@ class KnowledgeBase:
         if deterministic is not None or self.ai is None:
             return deterministic
         return await self.ai.ask(text)
-RADAR_FILE_190
+RADAR_FILE_191
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/attachments.py"
-cat > "support/core/attachments.py" <<'RADAR_FILE_191'
+cat > "support/core/attachments.py" <<'RADAR_FILE_192'
 """Преобразование вложений Telegram в данные, пригодные для хранения."""
 
 # --------------------------------------------------------------------------
@@ -74489,9 +75191,9 @@ def from_message(message: Any) -> Attachment | None:
 def describe(attachment: Attachment) -> str:
     label = attachment.name or attachment.kind
     return f"[{attachment.kind}: {label}]" + (f" {attachment.caption}" if attachment.caption else "")
-RADAR_FILE_191
+RADAR_FILE_192
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/export.py"
-cat > "support/core/export.py" <<'RADAR_FILE_192'
+cat > "support/core/export.py" <<'RADAR_FILE_193'
 """Человекочитаемый TXT-экспорт и файловый архив."""
 
 # --------------------------------------------------------------------------
@@ -74579,9 +75281,9 @@ def save_dialogue(data: dict[str, Any], directory: str) -> str:
         if os.path.exists(temporary):
             os.unlink(temporary)
     return path
-RADAR_FILE_192
+RADAR_FILE_193
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/sla.py"
-cat > "support/core/sla.py" <<'RADAR_FILE_193'
+cat > "support/core/sla.py" <<'RADAR_FILE_194'
 """Расчёт SLA первого ответа."""
 
 # --------------------------------------------------------------------------
@@ -74613,9 +75315,9 @@ def is_overdue(sla_due_at: datetime, status: str, first_response_at: datetime | 
 def response_within_sla(created_at: datetime, first_response_at: datetime | None,
                         minutes: int) -> bool:
     return first_response_at is not None and first_response_at <= deadline(created_at, minutes)
-RADAR_FILE_193
+RADAR_FILE_194
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/__init__.py"
-cat > "support/db/__init__.py" <<'RADAR_FILE_194'
+cat > "support/db/__init__.py" <<'RADAR_FILE_195'
 """Автономное хранилище обращений на SQLAlchemy."""
 
 # --------------------------------------------------------------------------
@@ -74624,9 +75326,9 @@ cat > "support/db/__init__.py" <<'RADAR_FILE_194'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_194
+RADAR_FILE_195
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/models.py"
-cat > "support/db/models.py" <<'RADAR_FILE_195'
+cat > "support/db/models.py" <<'RADAR_FILE_196'
 """Схема SQLite/PostgreSQL для автономного бота поддержки."""
 
 # --------------------------------------------------------------------------
@@ -74726,9 +75428,9 @@ class Meta(Base):
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-RADAR_FILE_195
+RADAR_FILE_196
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/engine.py"
-cat > "support/db/engine.py" <<'RADAR_FILE_196'
+cat > "support/db/engine.py" <<'RADAR_FILE_197'
 """Изолированный async engine; никакого общего состояния с основным ботом."""
 
 # --------------------------------------------------------------------------
@@ -74817,9 +75519,9 @@ class Database:
 
     async def close(self) -> None:
         await self.engine.dispose()
-RADAR_FILE_196
+RADAR_FILE_197
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/repo.py"
-cat > "support/db/repo.py" <<'RADAR_FILE_197'
+cat > "support/db/repo.py" <<'RADAR_FILE_198'
 """Операции с тикетами; проверка доступа выполняется в каждом публичном методе."""
 
 # --------------------------------------------------------------------------
@@ -75495,9 +76197,9 @@ class SupportRepository:
             await active.execute(delete(TicketMessage).where(TicketMessage.ticket_id == ticket.id))
             await active.delete(ticket)
             return True
-RADAR_FILE_197
+RADAR_FILE_198
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/__init__.py"
-cat > "support/handlers/__init__.py" <<'RADAR_FILE_198'
+cat > "support/handlers/__init__.py" <<'RADAR_FILE_199'
 """Обработчики aiogram для клиентов, операторов и группы."""
 
 # --------------------------------------------------------------------------
@@ -75506,9 +76208,9 @@ cat > "support/handlers/__init__.py" <<'RADAR_FILE_198'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_198
+RADAR_FILE_199
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/common.py"
-cat > "support/handlers/common.py" <<'RADAR_FILE_199'
+cat > "support/handlers/common.py" <<'RADAR_FILE_200'
 """Общие Telegram-операции с устойчивостью к сетевым ошибкам."""
 
 # --------------------------------------------------------------------------
@@ -75669,9 +76371,9 @@ async def deliver_export(bot: Bot, repo: SupportRepository, ticket: Ticket,
         chat_id, document, caption=caption, **kwargs
     ), where="TXT-экспорт")
     return path
-RADAR_FILE_199
+RADAR_FILE_200
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/client.py"
-cat > "support/handlers/client.py" <<'RADAR_FILE_200'
+cat > "support/handlers/client.py" <<'RADAR_FILE_201'
 """Личный чат: создание, переписка, вложения, закрытие и оценка."""
 
 # --------------------------------------------------------------------------
@@ -75876,9 +76578,9 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
         return
     ticket, stored = result
     await notify_message(message.bot, repo, ticket, user, stored, config.group_id)
-RADAR_FILE_200
+RADAR_FILE_201
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/operator.py"
-cat > "support/handlers/operator.py" <<'RADAR_FILE_201'
+cat > "support/handlers/operator.py" <<'RADAR_FILE_202'
 """Команды операторов: очередь, ответы, SLA, экспорт, статистика и FAQ."""
 
 # --------------------------------------------------------------------------
@@ -76158,9 +76860,9 @@ async def delete_ticket(message: Message, repo: SupportRepository, config: Setti
     parsed = parse_number(reference)
     changed = await repo.delete_ticket(parsed[1] if parsed else reference, user.external_id)
     await message.answer("Тикет удалён; номер не будет переиспользован." if changed else "Нужна роль admin и существующий номер.")
-RADAR_FILE_201
+RADAR_FILE_202
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/group.py"
-cat > "support/handlers/group.py" <<'RADAR_FILE_202'
+cat > "support/handlers/group.py" <<'RADAR_FILE_203'
 """Форум-группа: одна тема строго соответствует одному тикету."""
 
 # --------------------------------------------------------------------------
@@ -76299,9 +77001,9 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         await notify_message(
             message.bot, repo, ticket, user, stored, config.group_id, mirror_group=False,
         )
-RADAR_FILE_202
+RADAR_FILE_203
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/__init__.py"
-cat > "multitool/__init__.py" <<'RADAR_FILE_203'
+cat > "multitool/__init__.py" <<'RADAR_FILE_204'
 """Мультитул — отдельные утилиты рядом с «Радаром».
 
 Здесь живут инструменты, не относящиеся к мониторингу городских угроз:
@@ -76327,9 +77029,9 @@ cat > "multitool/__init__.py" <<'RADAR_FILE_203'
 from __future__ import annotations
 
 __all__ = ["linkcheck"]
-RADAR_FILE_203
+RADAR_FILE_204
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/__init__.py"
-cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_204'
+cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_205'
 """Проверка ссылок на признаки мошенничества.
 
 Пакет отвечает на вопрос «что в этой ссылке настораживает», а не
@@ -76362,9 +77064,9 @@ cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_204'
 from __future__ import annotations
 
 __all__ = ["analyze", "netcheck", "report"]
-RADAR_FILE_204
+RADAR_FILE_205
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/analyze.py"
-cat > "multitool/linkcheck/analyze.py" <<'RADAR_FILE_205'
+cat > "multitool/linkcheck/analyze.py" <<'RADAR_FILE_206'
 """Разбор ссылки на признаки мошенничества без обращения к сети.
 
 Результат — список признаков с весом и кратким пояснением.
@@ -76771,9 +77473,9 @@ def levenshtein(a: str, b: str, limit: int = 2) -> int:
         if min(prev) > limit:
             return limit + 1
     return prev[-1]
-RADAR_FILE_205
+RADAR_FILE_206
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/netcheck.py"
-cat > "multitool/linkcheck/netcheck.py" <<'RADAR_FILE_206'
+cat > "multitool/linkcheck/netcheck.py" <<'RADAR_FILE_207'
 """Сетевые проверки: раскрытие редиректов, возраст домена, Safe Browsing.
 
 Все функции асинхронны, каждая возвращает деградированный результат
@@ -77257,9 +77959,9 @@ async def full_check(url: str, api_key: str | None = None) -> "NetResult":
         mixed_content=sec.mixed_content,
         login_form_http=sec.login_form_http,
     )
-RADAR_FILE_206
+RADAR_FILE_207
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/report.py"
-cat > "multitool/linkcheck/report.py" <<'RADAR_FILE_207'
+cat > "multitool/linkcheck/report.py" <<'RADAR_FILE_208'
 """Формирование отчёта для Telegram в виде HTML-сообщения.
 
 Отчёт содержит перечень найденных признаков и сетевые проверки,
@@ -77499,9 +78201,9 @@ def build_report_plain(v: Verdict) -> str:
         "Всегда проверяйте источник через официальные каналы."
     )
     return "\n".join(lines)
-RADAR_FILE_207
+RADAR_FILE_208
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/supervisor.py"
-cat > "radar/supervisor.py" <<'RADAR_FILE_208'
+cat > "radar/supervisor.py" <<'RADAR_FILE_209'
 """Надзор за фоновыми задачами, сторож мониторинга и остановка процесса.
 
 Вынесено из main.py: расширение composition root перестало помещаться
@@ -77716,9 +78418,9 @@ def run() -> None:
             "и логи radar_db: docker logs --tail 40 radar_db"
         )
         raise SystemExit(1)
-RADAR_FILE_208
+RADAR_FILE_209
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/startup.py"
-cat > "radar/startup.py" <<'RADAR_FILE_209'
+cat > "radar/startup.py" <<'RADAR_FILE_210'
 """Подготовка запуска и сборка приложения «Радар».
 
 Вынесено из main.py: подготовка базы, сборка dispatcher/роутеров,
@@ -77981,9 +78683,9 @@ async def main() -> None:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         await shutdown(panel_started)
-RADAR_FILE_209
+RADAR_FILE_210
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media_helpers.py"
-cat > "radar/handlers/media_helpers.py" <<'RADAR_FILE_210'
+cat > "radar/handlers/media_helpers.py" <<'RADAR_FILE_211'
 """Вспомогательные функции обработчиков загрузки медиа: клавиатуры и текст.
 
 Модуль вынесен из `radar/handlers/media.py`, чтобы форматирование, кнопки
@@ -78175,9 +78877,9 @@ def _payment_done_text() -> str:
         "Подписка на бота открывает новостные подборки и ссылку на "
         "полную версию крупного видео: /subscription."
     )
-RADAR_FILE_210
+RADAR_FILE_211
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media_format.py"
-cat > "radar/handlers/media_format.py" <<'RADAR_FILE_211'
+cat > "radar/handlers/media_format.py" <<'RADAR_FILE_212'
 """Форматирование текста и клавиатур обработчиков загрузки медиа.
 
 Чистые функции без сети и без Telegram: подписи к файлам, тексты
@@ -78312,9 +79014,9 @@ def _transcode_progress_text(height: int, share: float, spent: str) -> str:
         f"🗜 <b>Сжимаю до {height}p</b> — {share * 100:.0f}%\n"
         f"<i>Всего {spent}. Оповещения при этом идут как обычно.</i>"
     )
-RADAR_FILE_211
+RADAR_FILE_212
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/panel_assets.py"
-cat > "radar/web/panel_assets.py" <<'RADAR_FILE_212'
+cat > "radar/web/panel_assets.py" <<'RADAR_FILE_213'
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
 # Автор: SecretHero · https://github.com/Chistovik92/radar
@@ -79004,7 +79706,7 @@ def panel_headers(*, https: bool = False, csp: bool = True) -> dict[str, str]:
             f"max-age={HSTS_MAX_AGE}; includeSubDomains"
         )
     return headers
-RADAR_FILE_212
+RADAR_FILE_213
 ok "Развёрнуто файлов: $(printf '%s' "$FILE_COUNT")"
 
 # Сборщик журналов на стороне хоста. Журналы контейнеров Docker боту

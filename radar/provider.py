@@ -60,6 +60,7 @@ DASHSCOPE = "dashscope"
 ZAI = "zai"
 OPENAI = "openai"
 CEREBRAS = "cerebras"
+AI_STAR = "aistar"
 CUSTOM = "custom"
 
 # Два способа разговаривать с моделью. У Gemini свой протокол, у всех
@@ -160,6 +161,13 @@ PROVIDERS: dict[str, ProviderInfo] = {
         "Открытые модели, около миллиона токенов в сутки бесплатно.",
         paid=False, base_url="https://api.cerebras.ai/v1",
         default_model="llama3.1-8b",
+    ),
+    AI_STAR: ProviderInfo(
+        AI_STAR, "AI Star", "AI_STAR_API_KEY",
+        "Подписка AI Star: код доступа активируется в разделе «Агенты», "
+        "агент (модель) выбирается там же. Основной провайдер при наличии ключа.",
+        paid=True, base_url="https://ai.starimg.ru/v1",
+        default_model="claude-fable-5-2", url_env="AI_STAR_BASE_URL",
     ),
     CUSTOM: ProviderInfo(
         CUSTOM, "Свой агент", CUSTOM_KEY_ENV,
@@ -317,12 +325,20 @@ def free_first(names: list[str]) -> list[str]:
 
 
 def current() -> str:
-    """Активный провайдер для разбора новостей."""
+    """Активный провайдер для разбора новостей.
+
+    AI Star — основной по умолчанию, как только подписка активирована:
+    ключ есть, значит разбор и ассистент работают через выбранного
+    агента AI Star. Gemini остаётся резервом и переключаемым вариантом;
+    явный выбор `AI_PROVIDER` имеет приоритет над умолчанием.
+    """
     if _selected and secrets.get(PROVIDERS[_selected].env):
         return _selected
     stored = (secrets.get("AI_PROVIDER") or "").strip().lower()
     if stored in PROVIDERS and secrets.get(PROVIDERS[stored].env):
         return stored
+    if secrets.get(PROVIDERS[AI_STAR].env):
+        return AI_STAR
     return GEMINI
 
 
@@ -458,6 +474,11 @@ async def check(name: str) -> Health:
     api_key = secrets.get(info.env)
     if not api_key:
         return Health(provider=key, detail="ключ не задан")
+
+    if key == AI_STAR:
+        from . import aistar
+
+        return await aistar.check()
 
     timeout = aiohttp.ClientTimeout(total=TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout) as session:
