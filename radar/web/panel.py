@@ -2119,18 +2119,22 @@ async def _aistar_section(session) -> str:
         f'<input type="hidden" name="csrf" value="{token}">'
         '<div class="keyrow"><div><b>Код доступа AI Star</b></div>'
         '<div class="hint">16–20 заглавных букв и цифр из личного кабинета '
-        'ai.starimg.ru. Активация выдаст API-ключ и сохранит его здесь же.</div>'
-        '<input type="text" name="code" maxlength="20" autocomplete="off" '
-        'placeholder="XXXXXXXXXXXXXXXX"></div>'
-        '<button type="submit">Активировать подписку</button></form>'
+        'ai.starimg.ru. Активация выдаст API-ключ и сохранит его здесь же. '
+        'Пустое поле сохранит прежний код; уже введённый код показан ниже, '
+        'его можно заменить или скопировать.</div>'
+        f'<input type="text" name="code" maxlength="20" autocomplete="off" '
+        f'value="{html.escape(code)}" placeholder="XXXXXXXXXXXXXXXX"></div>'
+        '<button type="submit">Сохранить / заменить код</button>'
+        '<button class="ghost" type="submit" formaction="/agents/config">'
+        'Только сохранить код</button></form>'
     )
     key_form = (
-        '<form method="post" action="/agents/aistar/key" style="margin-top:12px">'
+        '<form method="post" action="/agents/config" style="margin-top:12px">'
         f'<input type="hidden" name="csrf" value="{token}">'
         '<div class="keyrow"><div><b>Или готовый ключ API</b></div>'
         '<div class="hint">Если подписка уже активирована в другом месте, вставьте '
         'ключ <code>sk-star-…</code>. Пустое поле оставит прежний ключ.</div>'
-        '<input type="password" name="key" autocomplete="off" '
+        '<input type="password" name="AI_STAR_API_KEY" autocomplete="off" '
         'placeholder="sk-star-…"></div>'
         '<button type="submit">Сохранить ключ</button></form>'
     )
@@ -3303,7 +3307,8 @@ async def create_app() -> Any:
         from .. import ops
 
         session, data = await _guarded_form(request, "superadmin")
-        result = await ops.aistar_activate(str(data.get("code", "")))
+        code = str(data.get("code", "")).strip() or secrets_module.get("AI_STAR_ACCESS_CODE")
+        result = await ops.aistar_activate(code)
         if not result.ok:
             raise web.HTTPFound("/agents?err=" + quote(result.message))
         audit.record(session.user_key, "подписка AI Star активирована", "aistar")

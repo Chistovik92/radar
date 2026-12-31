@@ -277,6 +277,9 @@ async def agent_config(values: dict) -> Result:
     token = clean.get("AI_STAR_API_KEY", "")
     if token and not aistar.is_api_key(token):
         return Result(False, "Ключ AI Star должен начинаться с sk-star-")
+    code = clean.get("AI_STAR_ACCESS_CODE", "")
+    if code and not aistar.valid_code(code):
+        return Result(False, "Код доступа AI Star: 16–20 заглавных латинских букв и цифр.")
     if not secrets.write_many(clean):
         return Result(False, "Не удалось записать настройки — проверьте права на .env")
     aistar.invalidate_cache()

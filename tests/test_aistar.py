@@ -271,10 +271,11 @@ class TestPanelSection(unittest.TestCase):
                 mock.patch.object(aistar, "catalog", mock.AsyncMock(return_value=catalog)), \
                 mock.patch.object(panel.auth, "csrf_token", return_value="tok"):
             body = run(panel._aistar_section(session))
-        for needle in ("/agents/aistar/activate", "/agents/aistar/key",
+        for needle in ("/agents/aistar/activate", "/agents/config",
                        "/agents/aistar/check", "/agents/aistar/models",
                        "/agents/aistar/select", "Claude Fable 5.2",
-                       "Проверить соединение", "Активировать подписку"):
+                       "Проверить соединение", "Код доступа AI Star",
+                       "AI_STAR_API_KEY", "ABCD1234EFGH5678"):
             self.assertIn(needle, body)
 
     def test_agents_page_reports_catalog_failure_honestly(self):
