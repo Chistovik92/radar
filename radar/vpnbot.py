@@ -54,8 +54,13 @@ _HTML_RE = re.compile(r"[<>]")
 
 
 def bot_url() -> str:
-    """Адрес внешнего бота из `.env` или пустая строка."""
-    return str(secrets.get(BOT_KEY) or "").strip()
+    """Адрес внешнего бота из `.env` или пустая строка.
+
+    Нормализация при чтении защищает от старых записей вида `@username`:
+    Telegram принимает в inline-кнопке только полный HTTP(S) URL, иначе
+    отвечает `Wrong HTTP URL` и кнопка покупки молча не показывается.
+    """
+    return normalize_url(str(secrets.get(BOT_KEY) or "").strip())
 
 
 def mode() -> str:

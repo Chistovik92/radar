@@ -14,7 +14,7 @@
     --m-safe-left: env(safe-area-inset-left, 0px);
     --m-safe-right: env(safe-area-inset-right, 0px);
     /* Высота шапки вместе с вторым рядом бейджа допуска и вырезом экрана. */
-    --m-header-total: calc(88px + var(--m-safe-top));
+    --m-header-total: calc(132px + var(--m-safe-top));
   }
 
   /* --- Глобальная защита от горизонтального скролла и 100vh-бага --- */
@@ -818,7 +818,7 @@
   }
 
   /* --- Модальные окна / диалоги (включая будущие и ГИДРА-панели) --- */
-  [role="dialog"],
+  [role="dialog"]:not(.mobile-zola-sheet),
   [role="alertdialog"],
   .modal,
   .modal-overlay,
@@ -857,7 +857,7 @@
 @media (max-width: 480px) {
   :root {
     --m-gutter: 14px;
-    --m-header-total: calc(96px + var(--m-safe-top));
+    --m-header-total: calc(132px + var(--m-safe-top));
   }
 
   .hero-actions {
@@ -1032,9 +1032,10 @@
   }
 }
 
-/* ????????? ????? ????? ? ???????? ???? (???????? ?.?.?.?.?. ???????? ?? ????????) */
+/* Мобильный терминал Золы: модальный слой в document.body,
+   вне hero-section (isolation:isolate / overflow:clip) и его потомков. */
 .mobile-zola-toggle,
-.mobile-zola-sheet {
+.mobile-zola-layer {
   display: none;
 }
 @media (max-width: 768px) {
@@ -1047,13 +1048,24 @@
     width: 100%;
     font-size: 14px;
   }
-  .mobile-zola-sheet {
+  .mobile-zola-layer {
     display: block;
     position: fixed;
+    inset: 0;
+    z-index: 100;
+  }
+  .mobile-zola-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(5, 7, 10, 0.72);
+  }
+  .mobile-zola-sheet {
+    display: block;
+    position: absolute;
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 60;
+    max-width: 100%;
     max-height: 72dvh;
     overflow-y: auto;
     padding: 16px 16px calc(16px + var(--m-safe-bottom, env(safe-area-inset-bottom, 0px)));

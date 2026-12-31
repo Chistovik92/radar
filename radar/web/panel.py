@@ -97,8 +97,9 @@ def _nav_groups(role: str) -> list[tuple[str, str, str, list[tuple[str, str, str
         media.append(("/cloud", "Облако", "cloud"))
 
     agent_items: list[tuple[str, str, str]] = []
-    if owner:
+    if moderator:
         agent_items.append(("/agents", "Агенты", "agents"))
+    if owner:
         agent_items.append(("/keys", "Ключи", "keys"))
 
     groups: list[tuple[str, str, str, list[tuple[str, str, str]]]] = []
@@ -1992,13 +1993,16 @@ async def _aistar_section(session) -> str:
     показывается как агент, а выбранный агент используется и для пакетного
     разбора новостей, и для персонального ассистента через `provider.current()`.
     """
-    from .. import aistar, provider
+    from .. import aistar, provider, roles
 
     token = auth.csrf_token(session)
     key = aistar.api_key()
     code = aistar.access_code()
     picked = aistar.selected_model()
     active = provider.current()
+    # Активация подписки и ввод ключа — прерогатива суперадминистратора.
+    # Остальные роли видят блок, но не получают формы для секретов.
+    manageable = roles.is_superadmin(session.role)
     try:
         found = await aistar.catalog()
     except aistar.AIStarError as exc:
@@ -2081,7 +2085,11 @@ async def _aistar_section(session) -> str:
         '<div class="card"><h3>AI Star — подписка и агенты</h3>'
         f"{state}"
         + (f'<div class="hint">{" · ".join(details)}</div>' if details else "")
-        + activate_form + key_form
+        + (activate_form + key_form
+           if manageable else
+           '<div class="hint">Активация подписки и ввод ключа доступны '
+           'только суперадминистратору; проверка, обновление списка и '
+           'выбор агента — модератору и выше.</div>')
         + '<div class="inline" style="margin-top:12px">' + check_form + refresh_form + "</div>"
         + (f'<div style="margin-top:14px"><b>Агент (модель) AI Star</b>{picker}</div>'
            if picker else "")
@@ -2096,12 +2104,15 @@ async def _agents_body(session, message: str = "", failed: str = "") -> str:
     Здесь предела нет: панель для того и нужна, чтобы держать то, что
     в переписку не помещается.
     """
-    from .. import agents
+    from .. import agents, roles as radar_roles
 
     token = auth.csrf_token(session)
+    manageable = radar_roles.is_superadmin(session.role)
     items = agents.load()
 
     def form(agent) -> str:
+        if not manageable:
+            return ""
         new = agent is None
         slot = agents.free_slot() if new else agent.slot
         if new and not slot:
@@ -2161,11 +2172,25 @@ async def _agents_body(session, message: str = "", failed: str = "") -> str:
 
     head = (
         '<div class="card"><b>Свои агенты</b> '
-        '<span class="muted">— любой сервис с совместимым с OpenAI '
-        "интерфейсом: локальная модель, корпоративный шлюз, свой прокси. "
-        f"Первые {agents.BOT_SLOTS} слотов правятся и в боте, остальные — "
-        "только здесь. Ключ показывается маской и не отдаётся наружу, "
-        "как и остальные ключи.</span></div>"
+        + ("<span class=\"muted\">— любой сервис с совместимым с OpenAI "
+           "интерфейсом: локальная модель, корпоративный шлюз, свой прокси. "
+           f"Первые {agents.BOT_SLOTS} слотов правятся и в боте, остальные — "
+           "только здесь. Ключ показывается маской и не отдаётся наружу, "
+           "как и остальные ключи.</span></div>"
+           if manageable else
+           '<span class="muted">— просмотр и выбор агента доступны модератору '
+           "и выше; добавление, удаление и правка ключей — только "
+           "суперадминистратору.</span></div>")
+    )
+    readonly = (
+        '<div class="card"><b>Досье агентов</b>'
+        + "".join(
+            f'<div class="hint">{html.escape(item.shown)} — '
+            f'{html.escape(item.model)} · {html.escape(item.url)}</div>'
+            for item in items
+        )
+        + "</div>"
+        if not manageable and items else ""
     )
     return (_note("ok", message) + _note("bad", failed)
             + _clearance_banner(
@@ -2175,8 +2200,10 @@ async def _agents_body(session, message: str = "", failed: str = "") -> str:
                 "Первые слоты доступны в боте, остальные — только директорату.",
             )
             + await _aistar_section(session)
-            + head
-            + "".join(form(item) for item in items) + form(None) + picked)
+            + head + readonly
+            + ("" if not manageable else
+               "".join(form(item) for item in items) + form(None))
+            + picked)
 
 
 def _settings_sections():
@@ -3187,35 +3214,33 @@ async def create_app() -> Any:
     async def aistar_check(request):
         from .. import ops
 
-        session, _data = await _guarded_form(request, "superadmin")
+        _session, _data = await _guarded_form(request, "moderator")
         result = await ops.aistar_check()
         if not result.ok:
             raise web.HTTPFound("/agents?err=" + quote(result.message))
-        audit.record(session.user_key, "соединение с AI Star проверено", "aistar")
         raise web.HTTPFound("/agents?ok=" + quote(result.message))
 
     async def aistar_models(request):
         from .. import ops
 
-        session, _data = await _guarded_form(request, "superadmin")
+        _session, _data = await _guarded_form(request, "moderator")
         result = await ops.aistar_models(refresh=True)
         if not result.ok:
             raise web.HTTPFound("/agents?err=" + quote(result.message))
-        audit.record(session.user_key, "список агентов AI Star обновлён", result.extra)
         raise web.HTTPFound("/agents?ok=" + quote(result.message))
 
     async def aistar_select(request):
         from .. import ops
 
-        session, data = await _guarded_form(request, "superadmin")
+        _session, data = await _guarded_form(request, "moderator")
         model = str(data.get("model", ""))
         result = await ops.aistar_select(model)
         if not result.ok:
             raise web.HTTPFound("/agents?err=" + quote(result.message))
-        audit.record(session.user_key, "агент AI Star выбран", result.extra)
+        audit.record(_session.user_key, "агент AI Star выбран", result.extra)
         raise web.HTTPFound("/agents?ok=" + quote(result.message))
 
-    @owner_only
+    @guard
     async def agents_page(request, session):
         return web.Response(
             text=_layout(

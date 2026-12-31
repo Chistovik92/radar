@@ -121,6 +121,11 @@ async def start_workers() -> bool:
         spawn(run_panel(), "web-panel")
         panel_started = True
     spawn(announce(), "announce")
+    # Уведомления модераторам (и выше) основного бота о новых обращениях
+    # в поддержку: бот поддержки отдельный, свои сообщения им не доставляет.
+    from radar import support_notifier
+
+    spawn(support_notifier.run(), "support-notifier")
 
     # Канал управления для командной строки (5.9.3): без него radarctl
     # менял бы только базу, а бот держит всё в памяти и затирал бы правки.

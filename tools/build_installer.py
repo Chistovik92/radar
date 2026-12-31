@@ -240,6 +240,7 @@ MANIFEST = [
     "multitool/linkcheck/report.py",
     "radar/supervisor.py",
     "radar/startup.py",
+    "radar/support_notifier.py",
     "radar/handlers/media_helpers.py",
     "radar/handlers/media_format.py",
     "radar/web/panel_assets.py",

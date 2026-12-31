@@ -131,6 +131,10 @@ async def reply(session, reference: str, text: str) -> tuple[bool, str]:
     """Ответ оператора. Возвращает (успех, сообщение)."""
     from support.db.repo import TicketClosed
 
+    # Роль в support.db может отставать от radar-базы (например, модератор
+    # назначен после того, как открыл страницу, или запись была пересоздана).
+    # Синхронизация перед записью убирает ложный «недостаточно прав».
+    await sync_role(session)
     repo = await _repo()
     body = " ".join((text or "").split())
     if not body:
@@ -145,6 +149,7 @@ async def reply(session, reference: str, text: str) -> tuple[bool, str]:
 
 
 async def close_ticket(session, reference: str) -> tuple[bool, str]:
+    await sync_role(session)
     repo = await _repo()
     ticket = await repo.close_ticket(reference, _external_id(session))
     if ticket is None:
@@ -153,6 +158,7 @@ async def close_ticket(session, reference: str) -> tuple[bool, str]:
 
 
 async def set_priority(session, reference: str, priority: str) -> tuple[bool, str]:
+    await sync_role(session)
     repo = await _repo()
     ticket = await repo.set_priority(reference, _external_id(session), priority)
     if ticket is None:

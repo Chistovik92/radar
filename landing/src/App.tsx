@@ -1,4 +1,5 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -95,6 +96,23 @@ export default function App() {
     document.documentElement.dataset.hydra = hydra ? 'active' : 'inactive';
   }, [hydra]);
 
+  // Мобильный терминал — настоящий модальный слой: Escape, блокировка прокрутки
+  // фона и портал в body, чтобы position:fixed не попадал в stacking context
+  // hero-section (isolation:isolate / overflow:clip) и не перекрывался секциями.
+  useEffect(() => {
+    if (!mobileTerminal) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileTerminal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileTerminal]);
+
   useEffect(() => {
     if (reducedMotion) return;
     const timer = window.setTimeout(startAssimilation, 45000 + Math.random() * 15000);
@@ -179,13 +197,7 @@ export default function App() {
               </div>
             </motion.div>
           </div>
-          <div className="hero-terminal"><ZolaTerminal hydra={hydra} onHydra={activateHydra} /></div>
-          {mobileTerminal && (
-            <div className="mobile-zola-sheet" role="dialog" aria-label="Терминал Золы">
-              <ZolaTerminal hydra={hydra} onHydra={activateHydra} />
-              <button type="button" className="mobile-zola-close" onClick={() => setMobileTerminal(false)}>Закрыть канал</button>
-            </div>
-          )}
+          {!mobileTerminal && <div className="hero-terminal"><ZolaTerminal hydra={hydra} onHydra={activateHydra} /></div>}
           <a className="scroll-cue" href="#capabilities" aria-label="Перейти к возможностям"><span />{content.scroll_cue}</a>
         </section>
 
@@ -266,6 +278,16 @@ export default function App() {
         <div className="footer-bottom"><span>© 2026 SecretHero · GPL-3.0</span><span>v{config.version} · CITY INTELLIGENCE · OPEN SOURCE</span></div>
       </footer>
       <span className="mekbuda" aria-hidden="true">mekbuda</span>
+      {mobileTerminal && createPortal(
+        <div className="mobile-zola-layer" role="presentation">
+          <div className="mobile-zola-backdrop" onClick={() => setMobileTerminal(false)} />
+          <div className="mobile-zola-sheet" role="dialog" aria-modal="true" aria-label="Терминал Золы">
+            <ZolaTerminal hydra={hydra} onHydra={activateHydra} />
+            <button type="button" className="mobile-zola-close" onClick={() => setMobileTerminal(false)}>Закрыть канал</button>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

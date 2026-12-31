@@ -51,7 +51,7 @@ def render_landing_page(bot_username: str = "", public_url: str = "",
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#05070a" />
   <meta name="description" content="Радар — мониторинг городских угроз, аварий ЖКХ и важных событий по вашим адресам." />
   <title>Радар — город под наблюдением</title>

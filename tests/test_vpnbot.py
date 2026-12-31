@@ -115,6 +115,11 @@ class VpnBotSwitchTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertTrue(vpnbot.check_url(bad), bad)
 
+    def test_legacy_at_username_is_normalized_when_read(self) -> None:
+        """Старая запись `@username` в .env не должна ломать inline-кнопку."""
+        with mock.patch.object(vpnbot.secrets, "get", return_value="@speedservart_bot"):
+            self.assertEqual(vpnbot.bot_url(), "https://t.me/speedservart_bot")
+
     def test_only_superadmin_can_switch_or_set_url(self) -> None:
         for role in ("user", "moderator", "admin", "", None):
             with self.subTest(role=role):
