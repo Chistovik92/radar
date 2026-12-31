@@ -166,7 +166,7 @@ export default function BlackHole({ hydra, reducedMotion }: BlackHoleProps) {
       <Html position={[0, -2.35, 0]} center distanceFactor={20} zIndexRange={[4, 0]}>
         <div className={`singularity-tag ${hydra ? 'singularity-tag-hydra' : ''}`}>
           {hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'TVA / АРХИВ ВЕТОК'}
-          <small>{hydra ? 'ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17' : 'ВАРИАНТ РАДАРА #6.1.6'}</small>
+          <small>{hydra ? 'ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17' : 'ВАРИАНТ РАДАРА #6.1.7'}</small>
         </div>
       </Html>
     </group>

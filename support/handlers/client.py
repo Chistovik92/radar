@@ -16,6 +16,8 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 
+from ..core import roles
+from ..core import stt
 from ..core.attachments import describe, from_message
 from ..core import roles
 from ..core.classify import KnowledgeBase, classify
@@ -160,6 +162,18 @@ async def rate(query: CallbackQuery, repo: SupportRepository) -> None:
         await safe(query.message.edit_reply_markup(reply_markup=None))
 
 
+async def _incoming_text(message: Message, bot: Any, config: Settings) -> str:
+    """Текст входящего сообщения: обычный текст, подпись или расшифровка голоса."""
+    if getattr(message, "voice", None) and config.stt_api_url and config.stt_api_key:
+        transcript = await stt.transcribe(
+            bot, message.voice.file_id, config.stt_api_url,
+            config.stt_api_key, config.stt_model,
+        )
+        if transcript:
+            return transcript
+    return (message.text or message.caption or "").strip()
+
+
 @router.message(F.chat.type == "private")
 async def dialogue(message: Message, repo: SupportRepository, config: Settings,
                    knowledge: KnowledgeBase) -> None:
@@ -168,8 +182,9 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
         await message.answer(t("blocked", _lang(user)))
         return
     ticket = await repo.active_ticket(user.external_id)
+    raw_text = await _incoming_text(message, getattr(message, "bot", None), config)
     if ticket is None or ticket.status == "closed":
-        text = message.text or message.caption or ""
+        text = raw_text or ""
         answer = await knowledge.answer(text, await repo.faq_entries())
         if answer:
             await message.answer(
@@ -180,13 +195,19 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
             await message.answer(t("create_hint", _lang(user)))
         return
     attachment = from_message(message)
-    text = describe(attachment) if attachment else (message.text or "").strip()
+    raw_text = await _incoming_text(message, getattr(message, "bot", None), config)
+    text = describe(attachment) if attachment else raw_text
+    # Голосовое сохраняем текстом расшифровки, а не служебным "[voice: voice.ogg]":
+    # оператор в панели и уведомлениях должен видеть сказанное.
+    if attachment and attachment.kind == "voice" and raw_text:
+        text = raw_text
     if not text:
         return
     try:
         result = await repo.add_message(
             ticket.id, user.external_id, text,
-            "attachment" if attachment else "text", attachment,
+            "attachment" if attachment and not (attachment.kind == "voice" and raw_text) else "text",
+            attachment,
         )
     except UserBlocked:
         await message.answer(t("blocked", _lang(user)))

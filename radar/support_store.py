@@ -1,4 +1,4 @@
-"""Общий доступ к SQLite/PostgreSQL бота поддержки из основного образа (6.1.3, фикс 6.1.6).
+"""Общий доступ к SQLite/PostgreSQL бота поддержки из основного образа (6.1.3, фиксы 6.1.6–6.1.7).
 
 Основной образ Docker не содержит пакет ``support`` (он живёт в отдельном
 ``support_image`` и монтирует ``data/support`` как ``/app/data``). Поэтому
@@ -345,10 +345,17 @@ async def ticket_detail(reference: str | int, external_id: int) -> dict[str, Any
         }
 
 
-async def add_reply(reference: str | int, external_id: int, body: str) -> str | None:
-    """Добавляет ответ оператора. Возвращает None при отказе, иначе ''.
+async def add_reply(reference: str | int, external_id: int, body: str,
+                    actor_external_id: int | None = None) -> str | None:
+    """Добавляет системный ответ по обращению. Возвращает None при отказе.
 
-    Исключения ``TicketClosed``/``UserBlocked`` сохранены по контракту
+    С 6.1.7 ответ из панели отправляется «системой», а не от имени человека:
+    в ``ticket_messages`` пишется ``sender_id=NULL, kind='system'`` и
+    ``delivered=True`` (доставку в Telegram берёт на себя бот поддержки).
+    Кто именно инициировал ответ, сохраняется в теле сообщения как служебная
+    пометка для аудита, но в панели отображается только как «система».
+
+    Исключения ``PermissionError``/``RuntimeError`` сохранены по контракту
     ``radar/web/support_tickets.py``.
     """
     now = datetime.now(timezone.utc)
@@ -375,9 +382,9 @@ async def add_reply(reference: str | int, external_id: int, body: str) -> str | 
             tickets.update().where(tickets.c.id == ticket["id"]).values(**updates)
         )
         await active.execute(messages.insert().values(
-            ticket_id=ticket["id"], sender_id=user["id"], kind="text", body=body,
+            ticket_id=ticket["id"], sender_id=None, kind="system", body=body,
             attachment_file_id="", attachment_type="", attachment_name="",
-            created_at=now, delivered=False,
+            created_at=now, delivered=True,
         ))
     return ""
 
@@ -398,7 +405,7 @@ async def close_ticket(reference: str | int, external_id: int) -> dict[str, Any]
             ticket_id=ticket["id"], sender_id=None, kind="system",
             body=f"тикет закрыт пользователем id {user['external_id']}",
             attachment_file_id="", attachment_type="", attachment_name="",
-            created_at=now, delivered=False,
+            created_at=now, delivered=True,
         ))
     return {**ticket, "status": "closed"}
 

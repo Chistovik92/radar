@@ -157,6 +157,23 @@ async def agent_model(name: str, model: str) -> Result:
 #  AI Star: подписка и выбор агента (с 6.1.0)
 # --------------------------------------------------------------------------
 
+async def _sync_support_stt() -> None:
+    """Пробрасывает ключ AI Star в .env для транскрибации голосовых в поддержке."""
+    from . import secrets
+
+    key = secrets.get("AI_STAR_API_KEY")
+    base = secrets.get("AI_STAR_BASE_URL") or "https://ai.starimg.ru/v1"
+    if not key:
+        return
+    values = {}
+    if secrets.get("SUPPORT_STT_API_KEY") != key:
+        values["SUPPORT_STT_API_KEY"] = key
+    if secrets.get("SUPPORT_STT_API_URL") != base:
+        values["SUPPORT_STT_API_URL"] = base
+    if values:
+        secrets.write_many(values)
+
+
 async def aistar_activate(code: str) -> Result:
     """Активирует код доступа AI Star и делает его основным провайдером."""
     from . import aistar, provider
@@ -168,6 +185,7 @@ async def aistar_activate(code: str) -> Result:
     if not aistar.save_activation(activated):
         return Result(False, "Не удалось записать подписку — проверьте права на .env")
     provider.select(provider.AI_STAR)
+    await _sync_support_stt()
     return Result(
         True,
         f"Подписка AI Star активирована. Ключ сохранён, агент выбран в списке ниже."
@@ -189,6 +207,7 @@ async def aistar_key(token: str) -> Result:
     if not aistar.save_api_key(token):
         return Result(False, "Не удалось записать ключ — проверьте права на .env")
     provider.select(provider.AI_STAR)
+    await _sync_support_stt()
     return Result(True, "Ключ AI Star сохранён. Загрузите список агентов ниже.", "key")
 
 

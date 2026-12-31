@@ -4,7 +4,7 @@
 Проверяет 4 обязательные зоны (лендинг, CMS, личный кабинет, админ-роли),
 наличие устойчивых маркеров канона и отсутствие запрещённого: чужих логотипов
 и внешних изображений Marvel, `dangerouslySetInnerHTML` в прикладном коде
-лендинга, сбитой версии 6.1.6.
+лендинга, сбитой версии 6.1.7.
 
     python3 tools/lint_lore.py
 """
@@ -22,7 +22,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSION = "6.1.6"
+VERSION = "6.1.7"
 APP_MARKER = "const D_={botUsername:"
 
 SHIELD = ("Щ.И.Т", "S.H.I.E.L.D", "SHIELD")

@@ -14,6 +14,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import Message
 
+from ..core import stt
 from ..core.attachments import describe, from_message
 from ..core.classify import KnowledgeBase
 from ..core.config import Settings
@@ -63,13 +64,27 @@ async def close_topic(message: Message, repo: SupportRepository, config: Setting
         )
 
 
+async def _incoming_text(message: Message, bot: Any, config: Settings) -> str:
+    """Текст входящего сообщения: обычный текст, подпись или расшифровка голоса."""
+    if getattr(message, "voice", None) and config.stt_api_url and config.stt_api_key:
+        transcript = await stt.transcribe(
+            bot, message.voice.file_id, config.stt_api_url,
+            config.stt_api_key, config.stt_model,
+        )
+        if transcript:
+            return transcript
+    return (message.text or message.caption or "").strip()
+
+
 @router.message(F.chat.type.in_({"group", "supergroup"}))
 async def topic_dialogue(message: Message, repo: SupportRepository, config: Settings,
                          knowledge: KnowledgeBase) -> None:
     if not config.group_id or message.chat.id != config.group_id or not message.from_user:
         return
     attachment = from_message(message)
-    text = describe(attachment) if attachment else (message.text or message.caption or "").strip()
+    text = await _incoming_text(message, getattr(message, "bot", None), config)
+    if not text and attachment:
+        text = describe(attachment)
     if not text or text.startswith("/"):
         return
     thread_id = message.message_thread_id
@@ -121,7 +136,8 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
     try:
         result = await repo.add_message(
             ticket.id, user.external_id, text,
-            "attachment" if attachment else "text", attachment,
+            "attachment" if attachment and not (attachment.kind == "voice" and text != "[voice: voice.ogg]") else "text",
+            attachment,
         )
     except (UserBlocked, SpamLimitReached):
         await safe(message.answer(t("topic_rejected", _lang(user)), message_thread_id=thread_id),

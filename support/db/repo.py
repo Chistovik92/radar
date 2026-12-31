@@ -496,21 +496,25 @@ class SupportRepository:
         Используется delivery_worker в support/main.py: ответы, записанные
         веб-панелью напрямую в базу (минуя бота), не доходят до автора, пока
         фоновый цикл их не отправит.
+
+        В 6.1.7 снято ограничение ``sender.id != ticket.author_id``: заявка
+        может быть создана самим оператором (например, тестовое обращение
+        суперадминистратора), и ответ из панели всё равно должен быть
+        доставлен в его чат с ботом поддержки.
         """
         async with self.db.session() as active:
             messages = list((await active.scalars(
                 select(TicketMessage).where(
                     TicketMessage.delivered.is_(False),
                     TicketMessage.sender_id.isnot(None),
+                    TicketMessage.kind != "system",
                 ).order_by(TicketMessage.id).limit(max(1, min(limit, 200)))
             )).all())
             result: list[tuple[Ticket, User, TicketMessage]] = []
             for message in messages:
                 sender = await active.get(User, message.sender_id)
                 ticket = await active.get(Ticket, message.ticket_id)
-                if (sender is not None and ticket is not None
-                        and roles.is_moderator(sender.role)
-                        and sender.id != ticket.author_id):
+                if sender is not None and ticket is not None and roles.is_moderator(sender.role):
                     result.append((ticket, sender, message))
             return result
 

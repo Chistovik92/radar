@@ -41,7 +41,7 @@ async def delivery_worker(repo: SupportRepository, bot: Bot, config: Settings) -
                 try:
                     await notify_message(
                         bot, repo, ticket, sender, message,
-                        group_id=config.group_id, mirror_group=False,
+                        group_id=config.group_id, mirror_group=True,
                     )
                     await repo.mark_delivered(message.id)
                 except Exception as exc:  # noqa: BLE001 — следующая попытка в новом цикле

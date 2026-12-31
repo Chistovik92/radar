@@ -57,6 +57,9 @@ class Settings:
     sla_minutes: int = 60
     sla_check_seconds: int = 60
     delivery_check_seconds: int = 5
+    stt_api_url: str = ""
+    stt_api_key: str = ""
+    stt_model: str = "gpt-4o-transcribe"
     export_dir: str = "data/exports"
     db_echo: bool = False
 
@@ -75,6 +78,9 @@ class Settings:
             sla_minutes=_int("SUPPORT_SLA_MINUTES", 60, 1),
             sla_check_seconds=_int("SUPPORT_SLA_CHECK_SECONDS", 60, 5),
             delivery_check_seconds=_int("SUPPORT_DELIVERY_CHECK_SECONDS", 5, 1),
+            stt_api_url=(os.getenv("SUPPORT_STT_API_URL") or "").strip(),
+            stt_api_key=(os.getenv("SUPPORT_STT_API_KEY") or "").strip(),
+            stt_model=(os.getenv("SUPPORT_STT_MODEL") or "gpt-4o-transcribe").strip(),
             export_dir=(os.getenv("SUPPORT_EXPORT_DIR") or "data/exports").strip(),
             db_echo=_bool("SUPPORT_DB_ECHO"),
         )

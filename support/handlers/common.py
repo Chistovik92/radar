@@ -102,6 +102,10 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
         if author_external and author_external != sender.external_id:
             targets.append(author_external)
     else:
+        # Ответ панели может прийти в тикет, открытый тем же оператором:
+        # доставляем его в личный чат с ботом поддержки, иначе ответ
+        # останется только в базе и в панели.
+        targets.append(sender.external_id)
         data = await repo.export_data(ticket.id, sender.external_id)
         assignee = (data or {}).get("assignee") or {}
         if assignee.get("external_id"):
@@ -113,7 +117,7 @@ async def notify_message(bot: Bot, repo: SupportRepository, ticket: Ticket,
                 if moderator.external_id and moderator.external_id != sender.external_id:
                     targets.append(moderator.external_id)
     text = html.escape(message.body or "")
-    for target in targets:
+    for target in dict.fromkeys(targets):
         if message.kind == "attachment":
             await send_attachment(bot, target, message, caption=text)
         elif text:

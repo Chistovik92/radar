@@ -3545,6 +3545,20 @@ if [ -n "$(get_env_value SUPPORT_BOT_TOKEN)" ]; then
         set_env_value SUPPORT_EXPORT_DIR "data/exports"
     fi
     mkdir -p "$APP_DIR/data/support/exports"
+    # Транскрибация голосовых обращений: AI Star (/audio/transcriptions,
+    # gpt-4o-transcribe). Подхватываем уже введённый в панели ключ и адрес,
+    # если отдельные SUPPORT_STT_* не заданы; секреты в install.sh не пишем.
+    if [ -z "$(get_env_value SUPPORT_STT_API_URL)" ]; then
+        aistar_base="$(get_env_value AI_STAR_BASE_URL)"
+        : "${aistar_base:=https://ai.starimg.ru/v1}"
+        set_env_value SUPPORT_STT_API_URL "$aistar_base"
+    fi
+    if [ -z "$(get_env_value SUPPORT_STT_API_KEY)" ]; then
+        aistar_key="$(get_env_value AI_STAR_API_KEY)"
+        if [ -n "$aistar_key" ]; then
+            set_env_value SUPPORT_STT_API_KEY "$aistar_key"
+        fi
+    fi
     info "Бот поддержки: отдельный контейнер support_container, данные data/support"
 fi
 

@@ -79,7 +79,7 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
         <div className="hud-line hud-line-carrier">
           ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: {hydra ? 'ПЕРЕХВАТ' : 'В ВОЗДУХЕ'}
         </div>
-        <div className="hud-line hud-line-branch">ВАРИАНТ РАДАРА #6.1.6 · MULTIVERSE BRANCH</div>
+        <div className="hud-line hud-line-branch">ВАРИАНТ РАДАРА #6.1.7 · MULTIVERSE BRANCH</div>
         <span>DRAG TO ORBIT · SCROLL TO EXPLORE</span>
       </div>
 
