@@ -78826,23 +78826,18 @@ async def _unnotified(repo, after_id: int) -> list[tuple[object, object]]:
     тикет, поэтому уведомление привязано к сообщению, а не к create_ticket.
     Пропускаем системные записи и ответы операторов (sender != author).
     """
-    from sqlalchemy.orm import selectinload
-    from support.db.models import TicketMessage
+    from support.db.models import Ticket, TicketMessage
 
     async with repo.db.session() as active:
         rows = (await active.scalars(
-            select(TicketMessage)
+            select(TicketMessage, Ticket)
+            .join(Ticket, TicketMessage.ticket_id == Ticket.id)
             .where(TicketMessage.id > after_id, TicketMessage.kind != "system")
-            .options(selectinload(TicketMessage.ticket))
             .order_by(TicketMessage.id)
             .limit(50)
         )).all()
-        result = []
-        for row in rows:
-            ticket = row.ticket
-            if ticket is not None and row.sender_id == ticket.author_id:
-                result.append((row, ticket))
-        return result
+        return [(message, ticket) for message, ticket in rows
+                if message.sender_id == ticket.author_id]
 
 
 async def poll_once(repo, send=None) -> int:
