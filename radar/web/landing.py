@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 from pathlib import Path
@@ -19,6 +20,8 @@ from pathlib import Path
 from aiohttp import web
 
 from .. import __version__ as VERSION
+from .. import github_releases, secrets as secrets_module, stars_rate, vpnbot
+from ..handlers import digest
 from .landing_content import default_content, load_content
 
 STATIC_DIR = Path(__file__).resolve().parent / "static" / "landing"
@@ -29,19 +32,30 @@ LANDING_ASSETS = {
 
 
 def render_landing_page(bot_username: str = "", public_url: str = "",
-                        content: dict | None = None) -> str:
+                        content: dict | None = None,
+                        versions: dict | None = None) -> str:
     """Возвращает HTML-оболочку React, настройки и тексты из meta + схемы."""
-    from .. import secrets as secrets_module
-    from ..handlers import digest
-
     description = str(secrets_module.get("LANDING_DESCRIPTION") or "").strip()
+    sales_url = vpnbot.bot_url()
+    if versions is None:
+        try:
+            versions = asyncio.run(github_releases.load_versions())
+        except RuntimeError:
+            # Вызов из работающего event loop: вызывающий передаёт versions
+            # явно через await github_releases.load_versions().
+            versions = dict(github_releases.FALLBACK)
     payload = {
         "botUsername": bot_username,
         "publicUrl": public_url,
         "description": description,
         "version": VERSION,
         "plans": digest._plans(),
-        "content": default_content() if content is None else content,
+        "starRate": stars_rate.rub_per_star(),
+        "starRateNote": stars_rate.rate_note(),
+        "vpnSalesBot": sales_url,
+        "content": github_releases.merge_content(
+            default_content() if content is None else content, versions,
+        ),
     }
     # JSON в script должен экранировать '<': иначе текст администратора может
     # закрыть элемент script. Unicode escape сохраняет исходную строку в JS.
@@ -69,8 +83,11 @@ def render_landing_page(bot_username: str = "", public_url: str = "",
 
 
 async def _landing_page(bot_username: str = "", public_url: str = "") -> str:
-    """Совместимость со старым внутренним именем: отдаёт актуальный контент CMS."""
-    return render_landing_page(bot_username, public_url, await load_content())
+    """Отдаёт актуальный контент CMS с динамическими версиями GitHub."""
+    content, versions = await asyncio.gather(
+        load_content(), github_releases.load_versions(),
+    )
+    return render_landing_page(bot_username, public_url, content, versions)
 
 
 async def landing_asset(request: web.Request) -> web.StreamResponse:

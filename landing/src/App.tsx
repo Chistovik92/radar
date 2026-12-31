@@ -13,6 +13,7 @@ import LiveWidgets from './components/LiveWidgets';
 import TelegramLogin from './components/TelegramLogin';
 import { INITIAL_NODES } from './data';
 import { pageContent, readConfig } from './content';
+import { dualPrice } from './money';
 import type { Assimilation, ServerNode } from './types';
 
 function Reveal({ children, className = '' }: { children: React.ReactNode; className?: string }) {
@@ -242,7 +243,7 @@ export default function App() {
           <div className="pricing-layout">
             <Reveal className="trial-card"><span>{content.trial_label}</span><strong>{content.trial_days}</strong><p>{content.trial_text}</p><a href={botUrl} target="_blank" rel="noreferrer noopener">{content.trial_button}<ArrowUpRight size={16} /></a></Reveal>
             <div className="plan-list">
-              {config.plans.map(([days, stars]) => <div className="plan-row" key={days}><span>{days} дней</span><strong>{stars} ⭐</strong><small>Telegram Stars</small></div>)}
+              {config.plans.map(([days, stars]) => <div className="plan-row" key={days}><span>{days} дней</span><strong>{dualPrice(stars, 'stars', config)}</strong><small>входит в подписку на VPN · отдельно</small></div>)}
             </div>
           </div>
           <Link className="text-link" to="/pricing">{content.pricing_link}<ArrowUpRight size={15} /></Link>

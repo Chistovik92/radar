@@ -25,6 +25,9 @@ export type RadarConfig = {
   description: string;
   version: string;
   plans: Array<[number, number]>;
+  starRate?: number;
+  starRateNote?: string;
+  vpnSalesBot?: string;
   content?: Record<string, Record<string, unknown>>;
 };
 

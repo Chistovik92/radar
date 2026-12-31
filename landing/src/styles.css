@@ -1311,6 +1311,35 @@ button { color: inherit; }
   color: var(--muted);
 }
 
+.vpn-plan-price--dual {
+  font-size: 18px;
+  line-height: 1.25;
+}
+
+.vpn-plan-link {
+  margin-top: auto;
+  padding-top: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.vpn-plan-link:hover {
+  text-decoration: underline;
+}
+
+.edition-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.edition-links a {
+  text-decoration: none;
+}
+
 .doc-subtitle {
   font-size: 17px;
   font-weight: 600;

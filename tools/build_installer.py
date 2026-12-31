@@ -41,6 +41,8 @@ MANIFEST = [
     "radar/roles.py",
     "radar/ratelimit.py",
     "radar/releases.py",
+    "radar/stars_rate.py",
+    "radar/github_releases.py",
     "radar/matching.py",
     "radar/identity.py",
     "radar/features.py",

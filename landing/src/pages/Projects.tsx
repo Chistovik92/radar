@@ -36,7 +36,7 @@ const PROJECTS = [
     name: 'HydraVPN for Routers',
     tagline: 'VPN и обход DPI для роутеров',
     description:
-      'Комплексное решение на базе sing-box, zapret и ByeDPI для OpenWRT, KeeneticOS и MikroTik RouterOS. Единый интерфейс и JSON API на всех платформах. Скачайте в разделе «Загрузки».',
+      'Комплексное решение для OpenWRT, KeeneticOS и MikroTik RouterOS. Единый интерфейс и JSON API на всех платформах. Скачайте в разделе «Загрузки».',
     links: [
       { label: 'Загрузки', href: '/downloads' },
       { label: 'GitHub', href: 'https://github.com/Chistovik92/HydraVPNforRouters' },

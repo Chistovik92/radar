@@ -7,7 +7,7 @@ const EXTRA_COMMANDS: Record<string, string[]> = {
     '[SHIELD] CLEARANCE LEVEL 3 :: АНАЛИТИК :: КВАДЖЕТ-КАНАЛ ЗАЩИЩЁН',
     '[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ОРБИТА ПОДТВЕРЖДЕНА',
     '[INSIGHT] ПРОЕКТ: ИНСАЙТ :: НАБЛЮДЕНИЕ БЕЗ АКТИВАЦИИ',
-    '[TVA] ВАРИАНТ РАДАРА #6.1.9 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН',
+    '[TVA] ВАРИАНТ РАДАРА #6.1.10 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН',
   ],
   '/hydra': [
     '[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: ЗАПРОС КАНАЛА ОТКЛОНЁН',
@@ -18,7 +18,7 @@ const EXTRA_COMMANDS: Record<string, string[]> = {
     '[SHIELD] ДОПУСК К АРХИВУ ВЕТОК TVA: ОГРАНИЧЕН',
   ],
   '/branch': [
-    '[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.1.9 :: MULTIVERSE BRANCH',
+    '[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.1.10 :: MULTIVERSE BRANCH',
     '[TVA] АЛЬТЕРНАТИВНЫЕ ВЕТКИ: TRISKELION-ALPHA / INSIGHT-OMEGA',
   ],
 };
@@ -28,7 +28,7 @@ const HYDRA_STATUS_LINES = [
   '[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН',
   '[SHIELD] SHIELD CLEARANCE LEVEL 7 :: КОНТРОЛЬ ПОТЕРЯН',
   '[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ПЕРЕХВАТ Г.И.Д.Р.А.',
-  '[TVA] ВАРИАНТ РАДАРА #6.1.9 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА',
+  '[TVA] ВАРИАНТ РАДАРА #6.1.10 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА',
   '[QUIDJET] КВАДЖЕТ-КАНАЛ :: СКРЫТЫЙ КАНАЛ АКТИВЕН',
 ];
 
@@ -37,7 +37,7 @@ export default function ZolaTerminal({ hydra, onHydra }: { hydra: boolean; onHyd
     '[BOOT] RADAR CORE :: public interface ready',
     '[MONITOR] awaiting source cycle',
     '[SHIELD] SHIELD CLEARANCE LEVEL 3 :: АНАЛИТИК',
-    '[TVA] ВАРИАНТ РАДАРА #6.1.9 :: MULTIVERSE BRANCH',
+    '[TVA] ВАРИАНТ РАДАРА #6.1.10 :: MULTIVERSE BRANCH',
   ]);
   const [command, setCommand] = useState('');
   const output = useRef<HTMLDivElement>(null);

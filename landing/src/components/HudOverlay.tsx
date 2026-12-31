@@ -10,6 +10,8 @@ type Props = {
   onWhisper: () => void;
 };
 
+import { pageContent } from '../content';
+
 // Уровни допуска Щ.И.Т.: от курьера до Совета директоров.
 const CLEARANCE_LABELS = [
   'КУРЬЕР',
@@ -25,6 +27,9 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
   const [notice, setNotice] = useState(true);
   const [telemetry, setTelemetry] = useState<number[]>([]);
   const clearance = hydra ? 7 : 3;
+  const downloads = pageContent('downloads', { client_version: '', client_release_url: '' });
+  const downloadUrl = downloads.client_release_url || 'https://github.com/Chistovik92/HydraVPN/releases';
+  const downloadLabel = downloads.client_version ? `Скачать ${downloads.client_version}` : 'Скачать';
 
   return (
     <>
@@ -56,13 +61,13 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
         <div className="entry-actions">
           <a
             className="entry-link entry-link-download"
-            href="https://github.com/Chistovik92/HydraVPN/releases"
+            href={downloadUrl}
             target="_blank"
             rel="noreferrer noopener"
-            aria-label="Скачать HydraVPN"
-            title="Скачать HydraVPN"
+            aria-label={`Скачать HydraVPN ${downloads.client_version}`}
+            title="Скачать HydraVPN из официального релиза GitHub"
           >
-            <Download size={15} />Скачать
+            <Download size={15} />{downloadLabel}
           </a>
           <a className="entry-link" href="/login"><UserRound size={15} />Личный кабинет</a>
           <a className="entry-link entry-link-accent" href="/login"><LogIn size={15} />Панель управления</a>
@@ -79,7 +84,7 @@ export default function HudOverlay({ hydra, eventActive, nodeCount, onLogoClick,
         <div className="hud-line hud-line-carrier">
           ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: {hydra ? 'ПЕРЕХВАТ' : 'В ВОЗДУХЕ'}
         </div>
-        <div className="hud-line hud-line-branch">ВАРИАНТ РАДАРА #6.1.9 · MULTIVERSE BRANCH</div>
+        <div className="hud-line hud-line-branch">ВАРИАНТ РАДАРА #6.1.10 · MULTIVERSE BRANCH</div>
         <span>DRAG TO ORBIT · SCROLL TO EXPLORE</span>
       </div>
 
