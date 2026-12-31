@@ -330,6 +330,15 @@ def settings_menu(user: dict[str, Any], target: str = "") -> InlineKeyboardMarku
                 text=f"{label('settings.wformat.label', '🖼 Вид погоды')}: {mode}",
                 callback_data="set:wformat",
             )])
+        if features.enabled("weather_widget"):
+            from . import weather_widget
+
+            widget_on = (user or {}).get("weather_widget", "on") != "off"
+            rows.append([InlineKeyboardButton(
+                text=f"{label('settings.wwidget.label', '📱 Виджет погоды')}: "
+                     f"{label('settings.wwidget.on' if widget_on else 'settings.wwidget.off', 'вкл' if widget_on else 'выкл')}",
+                callback_data="set:wwidget",
+            )])
         if features.enabled("quiet_hours"):
             from .quiet import quiet_summary
 

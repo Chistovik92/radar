@@ -50,10 +50,17 @@ class MenuRouting(unittest.TestCase):
         features.apply(self._original)
 
     def test_callbacks_are_private_only(self):
+        """CallbackQuery.chat не существует: фильтр обязан смотреть в message.chat.
+
+        В 6.0.4–6.0.5 стояло F.chat.type == "private" и отсекало все кнопки
+        меню без единой ошибки в логах.
+        """
         source = read("radar", "handlers", "__init__.py")
-        self.assertIn('module.router.callback_query.filter(F.chat.type == "private")',
+        self.assertIn('module.router.callback_query.filter(lambda event: _chat_type(event) == "private")',
                       source)
+        self.assertNotIn('callback_query.filter(F.chat.type', source)
         self.assertIn('group.router.callback_query.filter(', source)
+        self.assertIn("def _chat_type(event: Any)", source)
 
     def test_vpn_command_is_not_claimed_by_partners(self):
         self.assertIn('Command("partner", "partners")',

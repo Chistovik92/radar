@@ -607,6 +607,13 @@ STRINGS: dict[str, str] = {
     "settings.wformat.off": "Погоду зображенням вимкнено.",
     "settings.wformat.label": "🖼 Формат погоди",
 
+    # --- налаштування: віджет погоди ---
+    "settings.wwidget.label": "📱 Віджет погоди",
+    "settings.wwidget.on": "увімк",
+    "settings.wwidget.off": "вимк",
+    "settings.wwidget.enabled": "📱 Віджет погоди увімкнено",
+    "settings.wwidget.disabled": "📄 Віджет вимкнено — прогноз надходить повідомленням",
+
     # --- налаштування: тихі години ---
     "settings.quiet.title": "🌙 <b>Тихі години</b>",
     "settings.quiet.label": "🌙 Тихі години",

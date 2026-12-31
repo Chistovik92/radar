@@ -373,6 +373,27 @@ async def set_weather_format(call: CallbackQuery, user: dict[str, Any]) -> None:
     )
 
 
+@router.callback_query(F.data == "set:wwidget")
+async def toggle_weather_widget(call: CallbackQuery, user: dict[str, Any]) -> None:
+    from .. import weather_widget
+
+    lang = i18n.language_of(user)
+    now = "off" if weather_widget.enabled(user) else "on"
+    user["weather_widget"] = now
+    await storage.save(call.from_user.id)
+    await storage.meta_set(f"weather_widget:pref:{call.from_user.id}", now)
+    await call.answer(
+        i18n.t("settings.wwidget.enabled", lang, "📱 Виджет погоды включён")
+        if now == "on" else
+        i18n.t("settings.wwidget.disabled", lang, "📄 Виджет выключен, погода придёт сообщением")
+    )
+    await safe_edit(
+        call,
+        f"<b>{i18n.t('settings.title', lang, '⚙️ Оповещения')}</b>",
+        keyboards.settings_menu(user),
+    )
+
+
 @router.callback_query(F.data == "set:tz")
 @router.callback_query(F.data == "set:tz:extra")
 async def ask_timezone(call: CallbackQuery, user: dict[str, Any]) -> None:

@@ -639,6 +639,13 @@ EN_STRINGS: dict[str, str] = {
     "settings.wformat.off": "Weather as an image is turned off.",
     "settings.wformat.label": "🖼 Weather format",
 
+    # --- настройки: виджет погоды ---
+    "settings.wwidget.label": "📱 Weather widget",
+    "settings.wwidget.on": "on",
+    "settings.wwidget.off": "off",
+    "settings.wwidget.enabled": "📱 Weather widget enabled",
+    "settings.wwidget.disabled": "📄 Weather widget disabled — forecasts arrive as messages",
+
     # --- настройки: тихие часы ---
     "settings.quiet.title": "🌙 <b>Quiet hours</b>",
     "settings.quiet.label": "🌙 Quiet hours",

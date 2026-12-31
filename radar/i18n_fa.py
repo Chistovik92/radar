@@ -603,6 +603,13 @@ STRINGS: dict[str, str] = {
     "settings.wformat.off": "آب‌وهوا به‌صورت تصویر خاموش است.",
     "settings.wformat.label": "🖼 قالب آب‌وهوا",
 
+    # --- تنظیمات: ویجت آب‌وهوا ---
+    "settings.wwidget.label": "📱 ویجت آب‌وهوا",
+    "settings.wwidget.on": "روشن",
+    "settings.wwidget.off": "خاموش",
+    "settings.wwidget.enabled": "📱 ویجت آب‌وهوا روشن شد",
+    "settings.wwidget.disabled": "📄 ویجت خاموش شد — پیش‌بینی به‌صورت پیام می‌رسد",
+
     # --- تنظیمات: ساعت‌های آرام ---
     "settings.quiet.title": "🌙 <b>ساعت‌های آرام</b>",
     "settings.quiet.label": "🌙 ساعت‌های آرام",

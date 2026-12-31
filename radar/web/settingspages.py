@@ -68,8 +68,8 @@ SECTIONS: tuple[Section, ...] = (
     Section("alerts", "/settings/alerts", "Оповещения и источники",
             "Как бот собирает новости, что отправляет и кому.", (
         Card("Оповещения", flags=("alerts", "weather", "all_clear", "whitelist_notice",
-                                  "weather_image", "weather_image_all", "vpn_ad_filter",
-                                  "quiet_hours", "antispam"),
+                                  "weather_image", "weather_image_all", "weather_widget",
+                                  "vpn_ad_filter", "quiet_hours", "antispam"),
              note="Оповещения об угрозах бесплатны всегда."),
         Card("Источники", flags=("source_telegram", "source_rss", "source_vk",
                                  "source_export", "source_autocheck"),

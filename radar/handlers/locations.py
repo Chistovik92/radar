@@ -162,4 +162,5 @@ async def show_weather(call: CallbackQuery, user: dict[str, Any]) -> None:
                 cluster_title(cluster),
                 markup,
                 user,
+                cluster=index,
             )

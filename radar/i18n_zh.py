@@ -594,6 +594,13 @@ STRINGS: dict[str, str] = {
     "settings.wformat.off": "图片形式的天气已关闭。",
     "settings.wformat.label": "🖼 天气格式",
 
+    # --- 设置：天气小组件 ---
+    "settings.wwidget.label": "📱 天气小组件",
+    "settings.wwidget.on": "开启",
+    "settings.wwidget.off": "关闭",
+    "settings.wwidget.enabled": "📱 天气小组件已开启",
+    "settings.wwidget.disabled": "📄 天气小组件已关闭，将以消息形式推送",
+
     # --- 设置：免打扰时段 ---
     "settings.quiet.title": "🌙 <b>免打扰时段</b>",
     "settings.quiet.label": "🌙 免打扰时段",

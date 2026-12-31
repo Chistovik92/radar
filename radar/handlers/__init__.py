@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from aiogram import Dispatcher, F
 from aiogram.types import CallbackQuery, ErrorEvent, Message
@@ -101,13 +102,29 @@ async def on_error(event: ErrorEvent) -> bool:
     return True
 
 
+def _chat_type(event: Any) -> str:
+    """Тип чата для Message и CallbackQuery (у CallbackQuery поля chat нет).
+
+    Для inline-кнопок без вложенного message считаем чат приватным:
+    AccessMiddleware всё равно проверит пользователя и подставит user/role.
+    """
+    chat = getattr(event, "chat", None) or getattr(
+        getattr(event, "message", None), "chat", None
+    )
+    return getattr(chat, "type", "private")
+
+
 def setup(dp: Dispatcher) -> None:
     dp.errors.register(on_error)
 
     # Модерация — первой и только для групп: её сообщения не должны
     # доходить до разделов, рассчитанных на личную переписку.
+    # У CallbackQuery нет поля chat — только вложенное message или
+    # inline_message_id. Фильтр по F.chat.type здесь всегда давал None
+    # и молча отсекал все кнопки (6.0.4–6.0.5).
     group.router.message.filter(F.chat.type.in_({"group", "supergroup"}))
-    group.router.callback_query.filter(F.chat.type.in_({"group", "supergroup"}))
+    group.router.callback_query.filter(
+        lambda event: _chat_type(event) in {"group", "supergroup"})
     dp.include_router(group.router)
 
     # Всё остальное — только личный чат. Фильтр вешается здесь, одним
@@ -119,7 +136,7 @@ def setup(dp: Dispatcher) -> None:
     # туда user/role, и обработчик упадёт на inject-зависимостях.
     for module in PRIVATE_ROUTERS:
         module.router.message.filter(F.chat.type == "private")
-        module.router.callback_query.filter(F.chat.type == "private")
+        module.router.callback_query.filter(lambda event: _chat_type(event) == "private")
         dp.include_router(module.router)
 
 

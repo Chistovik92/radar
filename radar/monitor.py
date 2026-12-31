@@ -340,7 +340,7 @@ async def dispatch_user(
     sent_before = sent
     if features.enabled("weather") and weather_due(user, now_ts, moment):
         clusters = cluster_locations(locations, config.CLUSTER_RADIUS_M)
-        for cluster in clusters:
+        for index, cluster in enumerate(clusters):
             lat, lon = cluster_center(cluster)
             try:
                 data = await weather.fetch(session, lat, lon, lang=i18n.language_of(user))
@@ -349,7 +349,8 @@ async def dispatch_user(
                         "Погода для %s не получена: %s", uid, data.error or "нет данных"
                     )
                     continue
-                await weather.deliver(uid, data, cluster_title(cluster), None, user)
+                await weather.deliver(uid, data, cluster_title(cluster), None, user,
+                                      cluster=index)
                 sent += 1
             except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as exc:
                 log.warning("Погода для %s не доставлена: %s", uid, exc)

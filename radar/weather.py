@@ -404,12 +404,20 @@ async def forecast(session: aiohttp.ClientSession, lat: float, lon: float,
     return render(await fetch(session, lat, lon, lang=lang), lang=lang)
 
 
+def _is_private_telegram(chat_id: int | str) -> bool:
+    """Виджеты в production работают только в личке с ботом."""
+    from .identity import is_telegram
+
+    return is_telegram(chat_id) and str(chat_id).lstrip("-").isdigit()
+
+
 async def deliver(
     chat_id: int | str,
     data: Weather,
     title: str,
     markup: Any = None,
     user: dict[str, Any] | None = None,
+    cluster: int = 0,
 ) -> None:
     """Отправить сводку в том виде, который выбрал пользователь.
 
@@ -426,6 +434,26 @@ async def deliver(
     from .tg import send_html, bot
 
     lang = i18n.language_of(user)
+
+    # Виджет пробуем только в приватном чате Telegram, при успешных данных
+    # и если администрация не выключила флаг. Любой отказ (старый клиент,
+    # INPUT_MEDIA_WIDGET_NOT_ALLOWED, group, сеть) честно переходит
+    # на привычную картинку или текст — человек не остаётся без сводки.
+    if (
+        data.ok
+        and features.enabled("weather_widget")
+        and _is_private_telegram(chat_id)
+    ):
+        from . import weather_widget
+
+        if await weather_widget.user_enabled(chat_id, user):
+            try:
+                if await weather_widget.upsert(
+                    chat_id, data, title, lang, user, cluster, markup
+                ):
+                    return
+            except Exception:  # noqa: BLE001
+                log.exception("Виджет погоды не сработал, отправляю обычную сводку")
 
     picture = None
     if features.enabled("weather_image"):
