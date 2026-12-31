@@ -9,7 +9,7 @@ import PlanetaryServers from './PlanetaryServers';
 import Helicarrier from './Helicarrier';
 import type { SceneProps } from '../types';
 
-function Scene({ hydra, reducedMotion, assimilation, nodes }: SceneProps) {
+function Scene({ hydra, reducedMotion, assimilation, nodes, compact }: SceneProps) {
   const aberration = useMemo(() => new THREE.Vector2(0.0018, 0.0026), []);
   return (
     <>
@@ -18,12 +18,12 @@ function Scene({ hydra, reducedMotion, assimilation, nodes }: SceneProps) {
       <ambientLight intensity={0.24} />
       <directionalLight position={[4, 8, 6]} intensity={1.25} color="#e2e8f0" />
       <Suspense fallback={null}>
-        <Stars radius={45} depth={24} count={reducedMotion ? 900 : 1800} factor={2.6} saturation={0.15} fade speed={reducedMotion ? 0 : 0.35} />
+        <Stars radius={45} depth={24} count={compact ? 500 : reducedMotion ? 900 : 1800} factor={2.6} saturation={0.15} fade speed={reducedMotion ? 0 : 0.35} />
         <BlackHole hydra={hydra} reducedMotion={reducedMotion} />
-        <PlanetaryServers nodes={nodes} hydra={hydra} reducedMotion={reducedMotion} assimilation={assimilation} />
+        <PlanetaryServers nodes={nodes} hydra={hydra} reducedMotion={reducedMotion} assimilation={assimilation} compact={compact} />
         <HydraTentacles hydra={hydra} reducedMotion={reducedMotion} assimilation={assimilation} />
         {!reducedMotion && <Helicarrier hydra={hydra} />}
-        {!reducedMotion && (
+        {!reducedMotion && !compact && (
           <EffectComposer multisampling={0}>
             <Bloom mipmapBlur intensity={hydra ? 1.35 : 0.9} luminanceThreshold={0.24} luminanceSmoothing={0.55} />
             {assimilation ? <ChromaticAberration offset={aberration} radialModulation modulationOffset={0.25} /> : <></>}
@@ -47,19 +47,21 @@ function Scene({ hydra, reducedMotion, assimilation, nodes }: SceneProps) {
 }
 
 export default function RadarScene(props: SceneProps) {
+  const compact = Boolean(props.compact);
+  const sceneProps = { ...props, reducedMotion: props.reducedMotion || compact };
   return (
     <>
       <Canvas
         className="radar-canvas"
         camera={{ position: [0, 3.4, 14.5], fov: 46, near: 0.1, far: 100 }}
-        dpr={[1, 1.55]}
-        frameloop={props.reducedMotion ? 'demand' : 'always'}
-        gl={{ antialias: false, alpha: false, powerPreference: 'high-performance' }}
+        dpr={compact ? [1, 1.1] : [1, 1.55]}
+        frameloop={sceneProps.reducedMotion ? 'demand' : 'always'}
+        gl={{ antialias: false, alpha: false, powerPreference: compact ? 'low-power' : 'high-performance' }}
       >
-        <Scene {...props} />
+        <Scene {...sceneProps} compact={compact} />
       </Canvas>
       <div className="scene-branch-stamp" aria-hidden="true">
-        ВАРИАНТ РАДАРА #6.0.5 · MULTIVERSE BRANCH · {props.hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'Щ.И.Т. // КВАДЖЕТ-КАНАЛ'}
+        ВАРИАНТ РАДАРА #6.1.3 · MULTIVERSE BRANCH · {props.hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'Щ.И.Т. // КВАДЖЕТ-КАНАЛ'}
       </div>
     </>
   );

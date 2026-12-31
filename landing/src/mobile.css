@@ -189,10 +189,10 @@
     contain: layout paint;
   }
   .hero-vignette {
-    background: linear-gradient(0deg, rgba(5, 7, 10, 0.98) 0%, rgba(5, 7, 10, 0.86) 44%, rgba(5, 7, 10, 0.26) 82%);
+    background: linear-gradient(0deg, rgba(5, 7, 10, 0.96) 0%, rgba(5, 7, 10, 0.74) 42%, rgba(5, 7, 10, 0.14) 82%);
   }
   .hydra-mode .hero-vignette {
-    background: linear-gradient(0deg, rgba(10, 2, 4, 0.98) 0%, rgba(10, 2, 4, 0.86) 46%, rgba(20, 0, 0, 0.28) 84%);
+    background: linear-gradient(0deg, rgba(10, 2, 4, 0.96) 0%, rgba(10, 2, 4, 0.74) 44%, rgba(20, 0, 0, 0.16) 84%);
   }
   .hero-terminal {
     display: none !important;

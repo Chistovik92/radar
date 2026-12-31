@@ -56,15 +56,7 @@ export default function App() {
     footer_description: 'Система городского мониторинга\nс открытым исходным кодом.',
   })).current;
   const reducedMotion = Boolean(useReducedMotion());
-  const [smallScreen, setSmallScreen] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches
-  );
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 768px)');
-    const onChange = () => setSmallScreen(mq.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
-  }, []);
+  const smallScreen = typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches;
   const [hydra, setHydra] = useState(false);
   const [mobileTerminal, setMobileTerminal] = useState(false);
   const [nodes, setNodes] = useState<ServerNode[]>(INITIAL_NODES);
@@ -162,18 +154,17 @@ export default function App() {
 
       <main>
         <section className="hero-section">
-          <div className="scene-layer" aria-label="Интерактивная орбитальная модель Радара">
-            {!smallScreen && (
-              <Suspense fallback={<div className="scene-loader">Инициализация ядра…</div>}>
-                <RadarScene
-                  hydra={hydra}
-                  reducedMotion={reducedMotion}
-                  assimilation={assimilation}
-                  nodes={nodes}
-                  onAssimilationComplete={() => undefined}
-                />
-              </Suspense>
-            )}
+          <div className="scene-layer" aria-label="Орбитальная модель Радара">
+            <Suspense fallback={<div className="scene-loader">Инициализация ядра…</div>}>
+              <RadarScene
+                hydra={hydra}
+                reducedMotion={reducedMotion}
+                compact={smallScreen}
+                assimilation={assimilation}
+                nodes={nodes}
+                onAssimilationComplete={() => undefined}
+              />
+            </Suspense>
           </div>
           <div className="hero-vignette" />
           <div className="hero-copy">

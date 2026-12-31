@@ -257,9 +257,10 @@ type Props = {
   hydra: boolean;
   reducedMotion: boolean;
   assimilation: Assimilation | null;
+  compact?: boolean;
 };
 
-export default function PlanetaryServers({ nodes, hydra, reducedMotion, assimilation }: Props) {
+export default function PlanetaryServers({ nodes, hydra, reducedMotion, assimilation, compact }: Props) {
   return (
     <group>
       {nodes.map((node) => (
@@ -272,7 +273,7 @@ export default function PlanetaryServers({ nodes, hydra, reducedMotion, assimila
           lineWidth={0.45}
         />
       ))}
-      <DataAsteroids assimilation={assimilation} reducedMotion={reducedMotion} />
+      {!compact && <DataAsteroids assimilation={assimilation} reducedMotion={reducedMotion} />}
       {nodes.map((node) => (
         <ServerBody key={node.id} node={node} hydra={hydra} reducedMotion={reducedMotion} assimilation={assimilation} />
       ))}

@@ -31,6 +31,7 @@ export type RadarConfig = {
 export type SceneProps = {
   hydra: boolean;
   reducedMotion: boolean;
+  compact?: boolean;
   assimilation: Assimilation | null;
   nodes: ServerNode[];
   onAssimilationComplete: (targetId: string) => void;

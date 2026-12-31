@@ -232,6 +232,61 @@ async def aistar_select(model: str) -> Result:
     return Result(True, f"Агент AI Star выбран: {model} (разбор новостей и ассистент)", model)
 
 
+async def agent_config(values: dict) -> Result:
+    """Правка уже введённых ИИ-настроек (провайдер, роутеры, Gemini, AI Star)."""
+    from . import aistar, provider, secrets
+
+    allowed = {
+        "AI_PROVIDER", "AI_STAR_BASE_URL", "AI_STAR_ACCESS_CODE",
+        "AI_STAR_API_KEY", "GEMINI_API_KEY",
+        "GEMINI_MODEL", "GEMINI_MODEL_ANALYSIS", "AI_MODEL_GEMINI",
+        "AI_MODEL_AISTAR", "OPENROUTER_BASE_URL", "DEEPSEEK_BASE_URL",
+        "CUSTOM_AI_URL", "CUSTOM_AI_KEY",
+    }
+    for key in provider.PROVIDERS:
+        allowed.add(provider.model_env(key))
+        if key != provider.AI_STAR:
+            allowed.add(f"{key.upper()}_BASE_URL")
+    for slot in range(1, agents.MAX_SLOT + 1):
+        allowed.add(f"CUSTOM_AI_{slot}_TITLE")
+        allowed.add(f"CUSTOM_AI_{slot}_URL")
+        allowed.add(f"CUSTOM_AI_{slot}_KEY")
+        allowed.add(provider.model_env(f"custom{slot}"))
+        allowed.add(provider.model_env(f"custom_{slot}"))
+
+    clean: dict[str, str] = {}
+    for key, value in values.items():
+        if key not in allowed:
+            return Result(False, f"Настройка не доступна для правки: {key}")
+        clean[key] = str(value or "").strip()
+    if "AI_STAR_BASE_URL" in clean:
+        url = clean["AI_STAR_BASE_URL"]
+        if url and not (url.startswith("https://") or url.startswith("http://")):
+            return Result(False, "Адрес AI Star должен начинаться с https:// или http://")
+        if url:
+            clean["AI_STAR_BASE_URL"] = url.rstrip("/")
+            if not clean["AI_STAR_BASE_URL"].endswith("/v1"):
+                clean["AI_STAR_BASE_URL"] += "/v1"
+    for key, value in clean.items():
+        if key.endswith("_BASE_URL") and value and not (
+            value.startswith("https://") or value.startswith("http://")
+        ):
+            return Result(False, f"Адрес {key} должен начинаться с https:// или http://")
+        if key == "AI_PROVIDER" and value and value not in provider.PROVIDERS:
+            return Result(False, f"Неизвестный провайдер: {value}")
+    token = clean.get("AI_STAR_API_KEY", "")
+    if token and not aistar.is_api_key(token):
+        return Result(False, "Ключ AI Star должен начинаться с sk-star-")
+    if not secrets.write_many(clean):
+        return Result(False, "Не удалось записать настройки — проверьте права на .env")
+    aistar.invalidate_cache()
+    if "AI_PROVIDER" in clean and clean["AI_PROVIDER"]:
+        provider.select(clean["AI_PROVIDER"])
+    elif token:
+        provider.select(provider.AI_STAR)
+    return Result(True, "Настройки агентов обновлены", ", ".join(sorted(clean)))
+
+
 async def pin_model(name: str, target: str = "assistant") -> Result:
     """Закрепить модель Gemini из доступных ключу (как /setmodel)."""
     from . import ai

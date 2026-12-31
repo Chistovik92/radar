@@ -102,6 +102,7 @@ PANEL: dict[str, str] = {
     "/d/{token}": "na:публичная раздача файла", "/d/{token}/{name}": "na:публичная раздача файла",
     "/agents": "cli:ai", "/agents/save": "cli:ai",
     "/agents/model": "cli:ai", "/agents/remove": "cli:ai",
+    "/agents/config": "na:правка уже введённых настроек агентов в разделе «Агенты»",
     "/agents/aistar/activate": "na:активация подписки AI Star в разделе «Агенты»",
     "/agents/aistar/key": "na:сохранение ключа AI Star в разделе «Агенты»",
     "/agents/aistar/check": "na:проверка соединения с AI Star в разделе «Агенты»",

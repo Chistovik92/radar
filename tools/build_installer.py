@@ -73,6 +73,8 @@ MANIFEST = [
     "radar/dbcare.py",
     "radar/weather_image.py",
     "radar/weather_widget.py",
+    "radar/support_store.py",
+    "radar/support_notifier.py",
     "radar/web/__init__.py",
     "radar/web/auth.py",
     "radar/web/audit.py",

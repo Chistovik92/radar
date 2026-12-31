@@ -1,10 +1,10 @@
-"""Оповещения основного бота о новых обращениях в поддержку (6.1.2).
+"""Оповещения основного бота о новых обращениях в поддержку (6.1.2, фикс 6.1.3).
 
 Бот поддержки живёт в отдельном контейнере с собственной базой ``support.db``
 и своим токеном. Модераторы и выше в основной базе ``radar`` не получают
 известий от него (у них нет чата с этим ботом). Дополнительный наблюдатель
-читает ``support.db`` в WAL-режиме и рассылает уведомления через основной
-бот (``radar.tg.send_html``) всем модераторам и выше.
+читает ``support.db`` в WAL-режиме через ``radar.support_store`` и рассылает
+уведомления через основной бот (``radar.tg.send_html``) всем модераторам и выше.
 
 Последний увиденный ``ticket_messages.id`` хранится в ``meta`` support-базы:
 это переживает перезапуск и не требует отдельной таблицы в radar-базе.
@@ -22,13 +22,11 @@ import asyncio
 import html
 import logging
 
-from sqlalchemy import select
-
-from radar import roles, storage
+from radar import roles, storage, support_store
 
 log = logging.getLogger("radar.support_notifier")
 
-META_KEY = "radar_support_notified_message"
+META_KEY = support_store.META_KEY
 POLL_INTERVAL = 5.0
 MAX_BODY = 400
 
@@ -64,49 +62,26 @@ def recipient_ids() -> list[str]:
 
 
 async def _last_id(repo) -> int:
-    from support.db.models import Meta
-
-    async with repo.db.session() as active:
-        row = await active.get(Meta, META_KEY)
-        return int((row.value or {}).get("last_id", 0)) if row else 0
+    return await repo.last_notified_id()
 
 
 async def _save_last_id(repo, value: int) -> None:
-    from support.db.models import Meta
-
-    async with repo.db.session() as active:
-        row = await active.get(Meta, META_KEY)
-        if row is None:
-            active.add(Meta(key=META_KEY, value={"last_id": value}))
-        else:
-            row.value = {"last_id": value}
+    await repo.save_notified_id(value)
 
 
 async def _unnotified(repo, after_id: int) -> list[tuple[object, object]]:
-    """Сообщения от заявителей, пришедшие после ``after_id``.
+    """Сообщения от заявителей, пришедшие после ``after_id``."""
+    from types import SimpleNamespace
 
-    Первое сообщение новых тикетов часто пишется в тот же момент, что и сам
-    тикет, поэтому уведомление привязано к сообщению, а не к create_ticket.
-    Пропускаем системные записи и ответы операторов (sender != author).
-    """
-    from support.db.models import Ticket, TicketMessage
-
-    async with repo.db.session() as active:
-        rows = (await active.scalars(
-            select(TicketMessage, Ticket)
-            .join(Ticket, TicketMessage.ticket_id == Ticket.id)
-            .where(TicketMessage.id > after_id, TicketMessage.kind != "system")
-            .order_by(TicketMessage.id)
-            .limit(50)
-        )).all()
-        return [(message, ticket) for message, ticket in rows
-                if message.sender_id == ticket.author_id]
+    rows = await repo.unnotified_messages(after_id)
+    return [
+        (SimpleNamespace(**item["message"]), SimpleNamespace(**item["ticket"]))
+        for item in rows
+    ]
 
 
 async def poll_once(repo, send=None) -> int:
     """Один проход: разослать новые обращения модераторам. Возвращает число."""
-    from support.db.repo import ticket_number
-
     if send is None:
         from radar.tg import send_html as send
 
@@ -121,7 +96,8 @@ async def poll_once(repo, send=None) -> int:
         body = text_of(row)
         if not body or not recipients:
             continue
-        message = notification_text(ticket_number(ticket), ticket.subject or "", body)
+        message = notification_text(support_store.ticket_number(ticket),
+                                    ticket.subject or "", body)
         for uid in recipients:
             try:
                 if await send(uid, message):
@@ -136,12 +112,11 @@ async def poll_once(repo, send=None) -> int:
 
 async def run() -> None:
     """Фоновый цикл; молчит, если слой поддержки не сконфигурирован."""
-    from radar.web import support_tickets
-
-    if not support_tickets.available():
+    if not support_store.available():
         return
     try:
-        repo = await support_tickets._repo()
+        await support_store.ensure_schema()
+        repo = support_store
     except Exception:  # noqa: BLE001
         log.warning("Наблюдатель поддержки не запущен: база недоступна", exc_info=True)
         return

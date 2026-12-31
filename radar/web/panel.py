@@ -192,7 +192,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.3 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -200,7 +200,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.0.5 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.1.3 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -779,7 +779,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.3 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -1001,7 +1001,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.0.5 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.1.3 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -1174,6 +1174,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
     """
     from .. import subscription
     from ..handlers.digest import _plans
+    from . import support_tickets
 
     token = auth.csrf_token(session)
     role = session.role
@@ -1293,7 +1294,13 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.0.5.</p></div>'
+        'ваш вариант Мультивселенной #6.1.3.</p>'
+        + (
+            '<p><a class="btn" href="/support-tickets">💬 Ответы на тикеты · чат поддержки</a></p>'
+            if support_tickets.available() and roles.is_moderator(user.get("role"))
+            else ''
+        )
+        + '</div>'
     )
 
 
@@ -1934,9 +1941,10 @@ async def _models_section(session) -> str:
     тревоги. Список спрашивается у самого провайдера; если он не ответил,
     остаётся поле для ручного ввода — отказать было бы хуже.
     """
-    from .. import provider
+    from .. import provider, roles
 
     token = auth.csrf_token(session)
+    manageable = roles.is_superadmin(session.role)
     cards = []
     for info in provider.available():
         if info.custom or info.kind != provider.KIND_OPENAI:
@@ -1967,6 +1975,18 @@ async def _models_section(session) -> str:
                      f'value="{html.escape(current)}">')
             note = ("Список моделей получить не вышло — впишите имя руками.")
 
+        base_key = f"{info.key.upper()}_BASE_URL"
+        base_value = secrets_module.get(base_key)
+        base_field = ""
+        if manageable and info.key != provider.AI_STAR and base_key in secrets_module.BY_KEY:
+            base_field = (
+                '<form class="inline" method="post" action="/agents/config" style="margin-top:8px">'
+                f'<input type="hidden" name="csrf" value="{token}">'
+                f'<input type="text" name="{base_key}" maxlength="300" '
+                f'value="{html.escape(base_value)}" placeholder="https://…">'
+                '<button class="ghost" type="submit">Изменить адрес шлюза</button></form>'
+            )
+
         cards.append(
             f'<div class="card"><h3>{html.escape(info.title)}</h3>'
             f'<div class="hint">{html.escape(note)}</div>'
@@ -1974,15 +1994,80 @@ async def _models_section(session) -> str:
             f'<input type="hidden" name="csrf" value="{token}">'
             f'<input type="hidden" name="provider" value="{html.escape(info.key)}">'
             + field
-            + '<button type="submit">Сохранить</button></form></div>'
+            + '<button type="submit">Сохранить</button></form>'
+            + base_field
+            + "</div>"
         )
 
-    if not cards:
+    # Gemini — отдельный провайдер (KIND_GEMINI), его модели и ключ уже
+    # введены и должны редактироваться прямо здесь, а не только в /keys.
+    gemini = provider.PROVIDERS[provider.GEMINI]
+    gemini_key = secrets_module.get(gemini.env)
+    if gemini_key or manageable:
+        gemini_model = secrets_module.get("GEMINI_MODEL") or ""
+        gemini_analysis = secrets_module.get("GEMINI_MODEL_ANALYSIS") or ""
+        gemini_pinned = provider.model_of(provider.GEMINI)
+        gemini_fields = (
+            '<form method="post" action="/agents/config" style="margin-top:8px">'
+            f'<input type="hidden" name="csrf" value="{token}">'
+            '<div class="keyrow"><div><b>Модель Gemini (разбор и ассистент)</b></div>'
+            '<div class="hint">Уже заданная модель: '
+            f'<code>{html.escape(gemini_pinned or "—")}</code>. '
+            f"GEMINI_MODEL: <code>{html.escape(gemini_model or '—')}</code>.</div>"
+            '<input type="text" name="AI_MODEL_GEMINI" maxlength="160" '
+            f'value="{html.escape(gemini_pinned)}" placeholder="gemini-…"></div>'
+            '<div class="keyrow"><div><b>Модель разбора Gemini</b></div>'
+            '<div class="hint">Отдельная модель для фонового разбора.</div>'
+            '<input type="text" name="GEMINI_MODEL_ANALYSIS" maxlength="160" '
+            f'value="{html.escape(gemini_analysis)}" placeholder="gemini-…"></div>'
+            '<div class="keyrow"><div><b>Ключ Google Gemini</b></div>'
+            '<div class="hint">Сейчас: '
+            f'{html.escape(secrets_module.mask(gemini_key))}. '
+            'Пустое поле оставит прежний ключ.</div>'
+            '<input type="password" name="GEMINI_API_KEY" autocomplete="off" '
+            'placeholder="новый ключ"></div>'
+            '<button type="submit">Сохранить Gemini</button></form>'
+        )
+        cards.append(
+            '<div class="card"><h3>Google Gemini</h3>'
+            '<div class="hint">Резервный и переключаемый провайдер; '
+            'настройки применяются без перезапуска.</div>'
+            + gemini_fields
+            + "</div>"
+        )
+
+    provider_row = ""
+    if manageable:
+        active = provider.current()
+        options = "".join(
+            f'<option value="{html.escape(info.key)}"'
+            f'{" selected" if info.key == active else ""}>'
+            f'{html.escape(info.title)}</option>'
+            for info in provider.all_infos().values()
+        )
+        provider_row = (
+            '<div class="card"><h3>Основной провайдер и роутинг</h3>'
+            f'<div class="hint">Сейчас активен: <code>{html.escape(active)}</code>. '
+            'Выбор действует со следующего разбора новостей и для ассистента.</div>'
+            '<form class="inline" method="post" action="/agents/config">'
+            f'<input type="hidden" name="csrf" value="{token}">'
+            f'<select name="AI_PROVIDER">{options}</select>'
+            '<button type="submit">Сделать основным</button></form>'
+            '<form class="inline" method="post" action="/agents/config" style="margin-top:8px">'
+            f'<input type="hidden" name="csrf" value="{token}">'
+            '<input type="text" name="OPENROUTER_BASE_URL" maxlength="300" '
+            f'value="{html.escape(secrets_module.get("OPENROUTER_BASE_URL"))}" '
+            'placeholder="https://openrouter.ai/api/v1">'
+            '<button class="ghost" type="submit">Адрес OpenRouter</button></form></div>'
+        )
+
+    if not cards and not provider_row:
         return ""
-    return ('<div class="card"><b>Модели встроенных провайдеров</b> '
+    return ('<div class="card"><b>Модели встроенных провайдеров и роутеры</b> '
             '<span class="muted">— список подтягивается у самого сервиса, '
             "поэтому опечатка в имени модели больше не доживёт до первой "
-            "тревоги.</span></div>" + "".join(cards))
+            "тревоги; уже введённые данные можно изменить здесь.</span></div>"
+            + provider_row + "".join(cards))
 
 
 async def _aistar_section(session) -> str:
@@ -2026,6 +2111,8 @@ async def _aistar_section(session) -> str:
         details.append(f"источник списка: {html.escape(found.source)}")
     if found.detail:
         details.append(f'<span class="warn">{html.escape(found.detail)}</span>')
+    base_url = secrets_module.get("AI_STAR_BASE_URL") or provider.PROVIDERS[provider.AI_STAR].base_url
+    details.append(f"адрес API: <code>{html.escape(base_url)}</code>")
 
     activate_form = (
         '<form method="post" action="/agents/aistar/activate">'
@@ -2067,6 +2154,9 @@ async def _aistar_section(session) -> str:
             f'{html.escape(agent.name)} — {html.escape(agent.id)}</option>'
             for agent in visible
         )
+        if picked and picked not in {agent.id for agent in visible}:
+            options = (f'<option value="{html.escape(picked)}" selected>'
+                       f'{html.escape(picked)} (текущий)</option>') + options
         note = (f"Доступно агентов: {len(found.agents)}"
                 + (f" (показаны первые {len(visible)})" if len(found.agents) > len(visible) else "")
                 + ". Выбор запоминается без перезапуска и применяется "
@@ -2080,6 +2170,23 @@ async def _aistar_section(session) -> str:
         )
     elif found.detail:
         picker = f'<div class="hint warn">{html.escape(found.detail)}</div>'
+    manual_model = (
+        '<form class="inline" method="post" action="/agents/config" style="margin-top:8px">'
+        f'<input type="hidden" name="csrf" value="{token}">'
+        '<input type="text" name="AI_MODEL_AISTAR" '
+        f'value="{html.escape(picked)}" maxlength="160" '
+        'placeholder="Имя агента / модели вручную">'
+        '<button class="ghost" type="submit">Задать вручную</button></form>'
+    )
+    if manageable:
+        manual_model += (
+            '<form class="inline" method="post" action="/agents/config" style="margin-top:8px">'
+            f'<input type="hidden" name="csrf" value="{token}">'
+            '<input type="text" name="AI_STAR_BASE_URL" '
+            f'value="{html.escape(base_url)}" maxlength="300" '
+            'placeholder="https://ai.starimg.ru/v1">'
+            '<button class="ghost" type="submit">Изменить адрес API</button></form>'
+        )
 
     return (
         '<div class="card"><h3>AI Star — подписка и агенты</h3>'
@@ -2091,8 +2198,10 @@ async def _aistar_section(session) -> str:
            'только суперадминистратору; проверка, обновление списка и '
            'выбор агента — модератору и выше.</div>')
         + '<div class="inline" style="margin-top:12px">' + check_form + refresh_form + "</div>"
-        + (f'<div style="margin-top:14px"><b>Агент (модель) AI Star</b>{picker}</div>'
-           if picker else "")
+        + (f'<div style="margin-top:14px"><b>Агент (модель) AI Star</b>{picker}{manual_model}</div>'
+           if manageable else
+           (f'<div style="margin-top:14px"><b>Агент (модель) AI Star</b>{picker}</div>'
+            if picker else ""))
         + "</div>"
     )
 
@@ -2758,7 +2867,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.0.5 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.3 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'
@@ -3286,6 +3395,17 @@ async def create_app() -> Any:
         if not result.ok:
             raise web.HTTPFound("/agents?err=" + quote(result.message))
         audit.record(session.user_key, "свой агент удалён", f"слот {result.extra}")
+        raise web.HTTPFound("/agents?ok=" + quote(result.message))
+
+    async def agents_config(request):
+        from .. import ops
+
+        session, data = await _guarded_form(request, "superadmin")
+        values = {k: v for k, v in data.items() if k != "csrf"}
+        result = await ops.agent_config(values)
+        if not result.ok:
+            raise web.HTTPFound("/agents?err=" + quote(result.message))
+        audit.record(session.user_key, "настройки агентов обновлены", result.extra)
         raise web.HTTPFound("/agents?ok=" + quote(result.message))
 
     async def _guarded_form(request, minimum: str):
@@ -4370,6 +4490,7 @@ async def create_app() -> Any:
         web.post("/agents/save", agents_save),
         web.post("/agents/model", agents_model),
         web.post("/agents/remove", agents_remove),
+        web.post("/agents/config", agents_config),
         web.post("/agents/aistar/activate", aistar_activate),
         web.post("/agents/aistar/key", aistar_key),
         web.post("/agents/aistar/check", aistar_check),

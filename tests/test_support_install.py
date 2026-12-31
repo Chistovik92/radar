@@ -28,7 +28,7 @@ class SupportInstallTests(unittest.TestCase):
         self.assertIn("SUPPORT_DB_FILE: data/support.db", service)
         self.assertIn("SUPPORT_EXPORT_DIR: data/exports", service)
         self.assertIn("./data/support:/app/data", service)
-        panel = read("radar/web/support_tickets.py")
+        panel = read("radar/support_store.py")
         self.assertIn('"data/support.db"', panel)
         settings = read("support/core/config.py")
         self.assertIn('"data/support.db"', settings)

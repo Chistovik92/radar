@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Регрессионные тесты 6.1.2: доступ модератора и уведомления о поддержке."""
+"""Регрессионные тесты 6.1.2/6.1.3: доступ модератора, уведомления и общий слой support.db."""
 
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
@@ -11,19 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+import tempfile
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import mock
 
-from radar import support_notifier
-
-
-class _MetaRow:
-    """Заглушка ORM-модели Meta при работе без установленного SQLAlchemy."""
-
-    def __init__(self, key: str = "", value: dict | None = None) -> None:
-        self.key = key
-        self.value = value if value is not None else {}
+from radar import support_notifier, support_store
 
 
 class NotifierTest(unittest.TestCase):
@@ -49,49 +44,118 @@ class NotifierTest(unittest.TestCase):
             self.assertEqual(support_notifier.recipient_ids(), ["2", "3", "4"])
 
     def test_poll_once_marks_last_id_and_sends_to_moderators(self) -> None:
-        from support.db.models import Meta
-
-        meta_seen = {}
-
-        class FakeSession:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *_args):
-                return False
-
-            async def get(self, _model, key):
-                return meta_seen.get(key)
-
-            def add(self, row):
-                meta_seen[row.key] = row
-
-        class FakeRepo:
-            class db:
-                @staticmethod
-                def session():
-                    return FakeSession()
-
         ticket = SimpleNamespace(subject="Помогите", id=7, created_at=None)
         message = SimpleNamespace(id=42, body="Здравствуйте", kind="text",
                                   attachment_name="", sender_id=101, ticket=ticket)
         sent = []
+        saved = []
 
         async def fake_send(uid, text):
             sent.append((uid, text))
             return True
 
-        with mock.patch("support.db.models.Meta", _MetaRow, create=True), \
-             mock.patch.object(support_notifier, "_last_id", return_value=0), \
-             mock.patch.object(support_notifier, "_unnotified", return_value=[(message, ticket)]), \
+        class FakeRepo:
+            async def last_notified_id(self):
+                return 0
+
+            async def save_notified_id(self, value):
+                saved.append(value)
+
+        with mock.patch.object(support_notifier, "_unnotified", return_value=[(message, ticket)]), \
              mock.patch.object(support_notifier, "recipient_ids", return_value=["2", "3"]), \
-             mock.patch("support.db.repo.ticket_number", return_value="#2026-7"):
+             mock.patch.object(support_notifier.support_store, "ticket_number", return_value="#2026-7"):
             count = asyncio.run(support_notifier.poll_once(FakeRepo(), fake_send))
 
         self.assertEqual(count, 2)
+        self.assertEqual(saved, [42])
         self.assertEqual([uid for uid, _text in sent], ["2", "3"])
         self.assertIn("#2026-7", sent[0][1])
         self.assertIn("Здравствуйте", sent[0][1])
+
+
+class SupportStoreTest(unittest.TestCase):
+    """Реальный SQLite-прогон: панель и уведомления работают без пакета support."""
+
+    def test_full_ticket_flow_in_main_image(self) -> None:
+        try:
+            import sqlalchemy  # noqa: F401
+            import aiosqlite  # noqa: F401
+        except ImportError:
+            self.skipTest("SQLAlchemy/aiosqlite не установлены")
+        if "sqlalchemy" in sys.modules and not hasattr(sys.modules["sqlalchemy"], "MetaData"):
+            self.skipTest("sqlalchemy заменён заглушкой stubcheck")
+        if "sqlalchemy.ext.asyncio" in sys.modules and not hasattr(
+            sys.modules["sqlalchemy.ext.asyncio"], "create_async_engine"
+        ) or (
+            "sqlalchemy.ext.asyncio" in sys.modules
+            and getattr(sys.modules["sqlalchemy.ext.asyncio"].create_async_engine, "__class__", None).__name__ == "Any"
+        ):
+            self.skipTest("sqlalchemy.ext.asyncio заменён заглушкой stubcheck")
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "support.db")
+            url = f"sqlite+aiosqlite:///{db_path}"
+            with mock.patch.dict(os.environ, {"SUPPORT_DATABASE_URL": url, "SUPPORT_DB_FILE": ""}):
+                support_store._engine = None
+                try:
+                    async def flow():
+                        await support_store.ensure_schema()
+                        await support_store.sync_role(97361649, "superadmin")
+                        await support_store.sync_role(2089343380, "moderator")
+                        # Заявитель пишет первое сообщение
+                        now = datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc)
+                        due = datetime(2026, 12, 31, 11, 0, tzinfo=timezone.utc)
+                        async with support_store.engine().begin() as active:
+                            await active.execute(support_store.users.insert().values(
+                                external_id=111, username="client", role="user"))
+                            author_id = (await active.execute(
+                                support_store.select(support_store.users.c.id)
+                                .where(support_store.users.c.external_id == 111)
+                            )).scalar_one()
+                            await active.execute(support_store.tickets.insert().values(
+                                id=7, author_id=author_id,
+                                subject="Помогите", status="open", priority="normal",
+                                created_at=now, updated_at=now, sla_due_at=due,
+                            ))
+                            await active.execute(support_store.messages.insert().values(
+                                ticket_id=7, sender_id=author_id,
+                                kind="text", body="Здравствуйте", created_at=now,
+                            ))
+                        rows = await support_store.unnotified_messages(0)
+                        self.assertEqual(len(rows), 1)
+                        self.assertEqual(rows[0]["message"]["body"], "Здравствуйте")
+                        ticket = rows[0]["ticket"]
+                        ticket["id"] = 7
+                        self.assertEqual(support_store.ticket_number(ticket), "#2026-7")
+                        await support_store.save_notified_id(rows[0]["message"]["id"])
+                        self.assertEqual(await support_store.last_notified_id(), rows[0]["message"]["id"])
+                        self.assertEqual(await support_store.unnotified_messages(rows[0]["message"]["id"]), [])
+
+                        # Добавляем модератора в БД поддержи (как это делает бот поддержки)
+                        async with support_store.engine().begin() as active:
+                            await active.execute(support_store.users.insert().values(
+                                external_id=2089343380, username="moder", role="moderator"))
+                        session = SimpleNamespace(user_key="tg:2089343380", role="moderator")
+                        from radar.web import support_tickets
+                        self.assertEqual(len(await support_tickets.list_tickets(session)), 1)
+                        ref = support_store.ticket_number(
+                            (await support_tickets.list_tickets(session))[0])
+                        self.assertEqual(ref, "#2026-7")
+                        detail = await support_tickets.ticket_detail(session, ref)
+                        self.assertEqual(detail["ticket"]["subject"], "Помогите")
+                        ok, _msg = await support_tickets.reply(session, ref, "Ответили")
+                        self.assertTrue(ok)
+                        ok, _msg = await support_tickets.set_priority(session, ref, "high")
+                        self.assertTrue(ok)
+                        detail = await support_tickets.ticket_detail(session, ref)
+                        self.assertEqual(detail["ticket"]["priority"], "high")
+                        self.assertEqual(len(detail["messages"]), 2)
+                        ok, _msg = await support_tickets.close_ticket(session, ref)
+                        self.assertTrue(ok)
+                    asyncio.run(flow())
+                finally:
+                    if support_store._engine is not None:
+                        asyncio.run(support_store._engine.dispose())
+                        support_store._engine = None
 
 
 class PanelModeratorTest(unittest.TestCase):
@@ -99,9 +163,9 @@ class PanelModeratorTest(unittest.TestCase):
         from radar.web import support_tickets
 
         with mock.patch.dict(os.environ, {"SUPPORT_DATABASE_URL": "", "SUPPORT_DB_FILE": "data/support.db"}, clear=False), \
-             mock.patch.object(support_tickets.os.path, "isfile", side_effect=lambda p: p.replace("\\", "/").endswith("data/support/support.db")):
+             mock.patch.object(support_tickets.store.os.path, "isfile", side_effect=lambda p: p.replace("\\", "/").endswith("data/support/support.db")):
             self.assertTrue(support_tickets.available())
-            self.assertTrue(support_tickets._support_url().replace("\\", "/").endswith("data/support/support.db"))
+            self.assertTrue(support_tickets.store.database_url().replace("\\", "/").endswith("data/support/support.db"))
 
     def test_aistar_section_hides_secret_forms_from_moderator(self) -> None:
         from radar.web import panel
