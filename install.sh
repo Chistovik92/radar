@@ -65169,8 +65169,8 @@ import logging
 from typing import Any
 
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from aiogram import Command
 
 from .. import features, i18n, payments, storage, vpn, vpnsales
 from ..textutils import esc
