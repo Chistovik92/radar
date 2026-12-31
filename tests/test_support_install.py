@@ -25,14 +25,15 @@ class SupportInstallTests(unittest.TestCase):
         """Панель и support_container обязаны читать один и тот же файл БД."""
         compose = read("docker-compose.yml")
         service = compose.split("  support:\n", 1)[1].split("\n  #", 1)[0]
-        self.assertIn("SUPPORT_DB_FILE: data/support/support.db", service)
+        self.assertIn("SUPPORT_DB_FILE: data/support.db", service)
+        self.assertIn("SUPPORT_EXPORT_DIR: data/exports", service)
         self.assertIn("./data/support:/app/data", service)
         panel = read("radar/web/support_tickets.py")
-        self.assertIn('"data/support/support.db"', panel)
+        self.assertIn('"data/support.db"', panel)
         settings = read("support/core/config.py")
-        self.assertIn('"data/support/support.db"', settings)
+        self.assertIn('"data/support.db"', settings)
         self.assertEqual(
-            panel.count('"data/support/support.db"'),
+            panel.count('"data/support.db"'),
             2,
             "и _support_url(), и available() должны использовать общий путь",
         )
@@ -45,7 +46,8 @@ class SupportInstallTests(unittest.TestCase):
         self.assertIn("image: support_image", service)
         self.assertIn("./data/support:/app/data", service)
         self.assertIn("./.env:/app/.env:ro", service)
-        self.assertIn("SUPPORT_DB_FILE: data/support/support.db", service)
+        self.assertIn("SUPPORT_DB_FILE: data/support.db", service)
+        self.assertIn("SUPPORT_EXPORT_DIR: data/exports", service)
         self.assertIn("SUPPORT_AI: ${SUPPORT_AI:-0}", service)
         self.assertNotIn("ports:", service)
         self.assertNotIn("docker.sock", service)

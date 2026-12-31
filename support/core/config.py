@@ -48,7 +48,7 @@ POSTGRES_PREFIXES = ("postgresql+asyncpg://", "postgresql://", "postgres://")
 class Settings:
     token: str
     admin_id: int
-    db_file: str = "data/support/support.db"
+    db_file: str = "data/support.db"
     database_url: str = ""
     group_id: int = 0
     ai_enabled: bool = False
@@ -66,7 +66,7 @@ class Settings:
         return cls(
             token=(os.getenv("SUPPORT_BOT_TOKEN") or "").strip(),
             admin_id=_int("SUPPORT_ADMIN_ID", 0),
-            db_file=(os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip(),
+            db_file=(os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip(),
             database_url=(os.getenv("SUPPORT_DATABASE_URL") or "").strip(),
             group_id=_int("SUPPORT_GROUP_ID", 0, minimum=None),
             ai_enabled=_bool("SUPPORT_AI") or _bool("support_ai"),

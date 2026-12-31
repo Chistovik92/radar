@@ -49,6 +49,8 @@ jobs:
       - name: Теги и релизы
         env:
           GH_TOKEN: ${{ github.token }}
+          RADAR_RELEASE_GPG_KEY: ${{ secrets.RADAR_RELEASE_GPG_KEY }}
+          RADAR_RELEASE_GPG_ID: ${{ secrets.RADAR_RELEASE_GPG_ID }}
         run: |
           git fetch --tags --force --quiet
           python tools/release_notes.py pending $(git tag -l 'v*') > "$RUNNER_TEMP/pending"
@@ -87,6 +89,27 @@ jobs:
                 git show "$sha:$asset" | sha256sum | sed "s/-$/$file_name/" \
                   > "$asset.sha256"
               done
+            fi
+            # Подписанный манифест для автоматического обновления на сервере:
+            # GPG-подпись привязывает тег и SHA256 установщика к ключу проекта,
+            # поэтому подмена ответа GitHub API или.raw-файла не пройдёт.
+            # Секретный ключ лежит в Secrets репозитория, на сервере — только
+            # публичный (/etc/radar-release-key/radar-release.asc).
+            if [ -n "${RADAR_RELEASE_GPG_KEY:-}" ]; then
+              printf '%s\n' "$RADAR_RELEASE_GPG_KEY" | gpg --batch --import
+              {
+                printf 'project=radar\n'
+                printf 'repository=Chistovik92/radar\n'
+                printf 'tag=v%s\n' "$version"
+                printf 'commit=%s\n' "$sha"
+                cat install.sh.sha256
+              } > "$RUNNER_TEMP/manifest.txt"
+              gpg --batch --yes --armor --detach-sign \
+                --local-user "${RADAR_RELEASE_GPG_ID:-}" \
+                --output "$RUNNER_TEMP/manifest.txt.asc" \
+                "$RUNNER_TEMP/manifest.txt"
+              gh release upload "v$version" \
+                "$RUNNER_TEMP/manifest.txt" "$RUNNER_TEMP/manifest.txt.asc" --clobber
             fi
             gh release upload "v$version" \
               install.sh.sha256 tools/uninstall.sh.sha256 --clobber

@@ -90,43 +90,40 @@ class UpgradePaths(unittest.TestCase):
         self.assertIn("./data/support:/app/data", COMPOSE)
         self.assertIn("./.env:/app/.env:ro", section(COMPOSE, "  support:\n", "\n  #"))
         self.assertIn("- ./data:/app/data", section(COMPOSE, "  radar:\n", "\n  #"))
-        self.assertIn("SUPPORT_DB_FILE: data/support/support.db", COMPOSE)
-        self.assertIn("SUPPORT_EXPORT_DIR: data/support/exports", COMPOSE)
+        service = section(COMPOSE, "  support:\n", "\n  #")
+        self.assertIn("SUPPORT_DB_FILE: data/support.db", service)
+        self.assertIn("SUPPORT_EXPORT_DIR: data/exports", service)
 
     def test_installer_migrates_old_support_db_and_exports(self) -> None:
         block = section(TEMPLATE, 'if [ -n "$(get_env_value SUPPORT_BOT_TOKEN)" ]; then',
                         "# --- обслуживание базы данных")
-        self.assertIn('[ "$SUPPORT_DB_VALUE" = "data/support.db" ]', block)
         self.assertIn('mv "$APP_DIR/data/support.db$suffix" "$APP_DIR/data/support/support.db$suffix"',
                       block)
-        self.assertIn('set_env_value SUPPORT_DB_FILE "data/support/support.db"', block)
-        self.assertIn('set_env_value SUPPORT_EXPORT_DIR "data/support/exports"', block)
-        self.assertIn('SUPPORT_DB_FILE=data/support/support.db', TEMPLATE)
-        self.assertIn('SUPPORT_EXPORT_DIR=data/support/exports', TEMPLATE)
-        # Старый путь больше не должен записываться в .env
-        self.assertNotIn('set_env_value SUPPORT_DB_FILE "data/support.db"', TEMPLATE)
-        self.assertNotIn('set_env_value SUPPORT_EXPORT_DIR "data/exports"', TEMPLATE)
+        self.assertIn('set_env_value SUPPORT_DB_FILE "data/support.db"', block)
+        self.assertIn('set_env_value SUPPORT_EXPORT_DIR "data/exports"', block)
+        self.assertIn('SUPPORT_DB_FILE=data/support.db', TEMPLATE)
+        self.assertIn('SUPPORT_EXPORT_DIR=data/exports', TEMPLATE)
+        # compose переопределяет путь контейнера: /app/data/support.db
+        # совпадает с хостским data/support/support.db
+        self.assertIn("SUPPORT_DB_FILE: data/support.db", COMPOSE)
 
     def test_backup_includes_nested_support_db(self) -> None:
         backup = section(TEMPLATE, "make_backup() {", "# --- выбор базы данных")
-        self.assertIn('sqlite_snapshot "$APP_DIR/$support_backup" "$staging/data"', backup)
+        self.assertIn('sqlite_snapshot "$APP_DIR/$support_backup" "$staging/data/support"', backup)
         self.assertIn('support_backup="$(get_env_value SUPPORT_DB_FILE)"', backup)
-        self.assertIn('! -name "$(basename "$support_backup")"', backup)
-        self.assertIn('! -name "$(basename "$support_backup")-wal"', backup)
-        self.assertIn('! -name "$(basename "$support_backup")-shm"', backup)
         snapshot = section(TEMPLATE, "make_snapshot() {", "do_rollback() {")
         self.assertIn('sqlite_snapshot "$APP_DIR/$support_db" "$APP_DIR/data/.snapshot-support"',
                       snapshot)
         self.assertIn('data/.snapshot-support/', snapshot)
         restore = section(TEMPLATE, 'if [ -d "$staging/data" ]; then',
                           '    ok "$(t restore_data)"')
-        self.assertIn('if [ -f "$staging/data/support/support.db" ]; then', restore)
+        self.assertIn('[ -f "$staging/data/support/support.db" ]', restore)
         self.assertIn('rm -f "$APP_DIR/data/support/support.db-wal" "$APP_DIR/data/support/support.db-shm"',
                       restore)
 
     def test_rollback_returns_support_db_to_604_path(self) -> None:
         fn = section(TEMPLATE, "do_rollback() {", "offer_rollback() {")
-        self.assertIn('[ "$support_db" = "data/support.db" ]', fn)
+        self.assertIn('[ "$support_db" = "data/support/support.db" ]', fn)
         self.assertIn('mv "$APP_DIR/data/support/support.db$suffix" "$APP_DIR/data/support.db$suffix"',
                       fn)
         self.assertIn('data/.snapshot-support/', fn)
@@ -231,7 +228,7 @@ class MigrationSimulation(unittest.TestCase):
             # Вырезаем из шаблона ровно блок переноса и реальные функции
             # env_fix_perms / set_env_value / get_env_value.
             self.assertIn("get_env_value", section(TEMPLATE, "set_env_value() {", "choose_database() {"))
-            mig_start = TEMPLATE.index('    # Обновление 6.0.4 → 6.0.5:')
+            mig_start = TEMPLATE.index('    # Обновление до 6.0.5:')
             mig_end = TEMPLATE.index('    info "Бот поддержки: отдельный контейнер')
             migration = TEMPLATE[mig_start:mig_end]
             script = (
@@ -250,13 +247,28 @@ class MigrationSimulation(unittest.TestCase):
                 + "\nfi\n"
             )
             if not legacy:
-                (app / ".env").write_text(
+                env.write_text(
                     "BOT_TOKEN=111:aaa\nSUPERADMIN_ID=123456789\n"
                     "SUPPORT_BOT_TOKEN=222:bbb\nSUPPORT_ADMIN_ID=123456789\n"
                     "SUPPORT_DB_FILE=data/support.db\n"
                     "SUPPORT_EXPORT_DIR=custom/exports\n"
                     "DB_BACKEND=sqlite\n",
                     encoding="utf-8",
+                )
+                script = (
+                    "set -Eeuo pipefail\n"
+                    f'APP_DIR="{to_posix(str(app))}"\n'
+                    "LOG_FILE=/dev/null\n"
+                    "die_or_rollback() { printf 'FAIL: %s\\n' \"$*\" >&2; exit 1; }\n"
+                    "warn() { printf 'WARN: %s\\n' \"$*\"; }\n"
+                    "info() { printf 'INFO: %s\\n' \"$*\"; }\n"
+                    "log_raw() { :; }\n"
+                    + function_block(TEMPLATE, "env_fix_perms")
+                    + function_block(TEMPLATE, "set_env_value")
+                    + function_block(TEMPLATE, "get_env_value")
+                    + "\nif [ -n \"$(get_env_value SUPPORT_BOT_TOKEN)\" ]; then\n"
+                    + migration
+                    + "\nfi\n"
                 )
             proc = subprocess.run([self.bash, "-c", script], cwd=tmp,
                                   capture_output=True, text=True,
@@ -278,8 +290,8 @@ class MigrationSimulation(unittest.TestCase):
         self.assertEqual(state["support_db"], b"support-tickets-v604")
         self.assertFalse(state["legacy_support_db"])
         self.assertTrue(state["export"])
-        self.assertIn("SUPPORT_DB_FILE=data/support/support.db", state["env"])
-        self.assertIn("SUPPORT_EXPORT_DIR=data/support/exports", state["env"])
+        self.assertIn("SUPPORT_DB_FILE=data/support.db", state["env"])
+        self.assertIn("SUPPORT_EXPORT_DIR=data/exports", state["env"])
         self.assertIn("BOT_TOKEN=111:aaa", state["env"])
         self.assertIn("SUPPORT_BOT_TOKEN=222:bbb", state["env"])
 
@@ -288,13 +300,51 @@ class MigrationSimulation(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(state["support_db"], b"support-tickets-v605")
         self.assertTrue(state["legacy_support_db"])
-        self.assertIn("SUPPORT_DB_FILE=data/support/support.db", state["env"])
+        self.assertIn("SUPPORT_DB_FILE=data/support.db", state["env"])
 
     def test_custom_export_dir_is_respected(self) -> None:
         rc, out, err, state = self.run_migration(legacy=False)
         self.assertEqual(rc, 0, out + err)
         self.assertIn("SUPPORT_EXPORT_DIR=custom/exports", state["env"])
-        self.assertIn("SUPPORT_DB_FILE=data/support/support.db", state["env"])
+        self.assertIn("SUPPORT_DB_FILE=data/support.db", state["env"])
+
+    def test_intermediate_605_env_with_wrong_container_path_is_fixed(self) -> None:
+        """Промежуточная 6.0.5 писала data/support/support.db в .env —
+        внутри контейнера это пустая база /app/data/support/support.db."""
+        with tempfile.TemporaryDirectory(prefix="radar_605_fix_") as tmp:
+            app = Path(tmp)
+            (app / "data" / "support").mkdir(parents=True)
+            env = app / ".env"
+            env.write_text(
+                "BOT_TOKEN=111:aaa\nSUPPORT_BOT_TOKEN=222:bbb\n"
+                "SUPPORT_ADMIN_ID=123456789\n"
+                "SUPPORT_DB_FILE=data/support/support.db\n"
+                "SUPPORT_EXPORT_DIR=data/support/exports\n",
+                encoding="utf-8",
+            )
+            (app / "data" / "support" / "support.db").write_bytes(b"real-tickets")
+            mig_start = TEMPLATE.index('    # Обновление до 6.0.5:')
+            mig_end = TEMPLATE.index('    info "Бот поддержки: отдельный контейнер')
+            script = (
+                "set -Eeuo pipefail\n"
+                f'APP_DIR="{to_posix(str(app))}"\n'
+                "die_or_rollback() { printf 'FAIL: %s\\n' \"$*\" >&2; exit 1; }\n"
+                "warn() { printf 'WARN: %s\\n' \"$*\"; }\n"
+                "info() { printf 'INFO: %s\\n' \"$*\"; }\n"
+                "log_raw() { :; }\n"
+                + function_block(TEMPLATE, "env_fix_perms")
+                + function_block(TEMPLATE, "set_env_value")
+                + function_block(TEMPLATE, "get_env_value")
+                + "\nif [ -n \"$(get_env_value SUPPORT_BOT_TOKEN)\" ]; then\n"
+                + TEMPLATE[mig_start:mig_end]
+                + "\nfi\n"
+            )
+            proc = subprocess.run([self.bash, "-c", script], cwd=tmp,
+                                  capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((app / "data" / "support" / "support.db").read_bytes(), b"real-tickets")
+            self.assertIn("SUPPORT_DB_FILE=data/support.db", env.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

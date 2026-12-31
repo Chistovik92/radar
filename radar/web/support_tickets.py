@@ -11,7 +11,7 @@
 
 Слой включается, только когда поддержка сконфигурирована: задан
 ``SUPPORT_DATABASE_URL`` либо существует файл ``SUPPORT_DB_FILE``
-(по умолчанию ``data/support/support.db``). Иначе страница и пункт меню скрыты.
+(по умолчанию ``data/support.db``). Иначе страница и пункт меню скрыты.
 """
 
 # --------------------------------------------------------------------------
@@ -44,7 +44,7 @@ def _support_url() -> str:
             if url.startswith(prefix):
                 return "postgresql+asyncpg://" + url[len(prefix):]
         return url
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip()
+    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
     path = os.path.abspath(db_file)
     return f"sqlite+aiosqlite:///{path}"
 
@@ -53,7 +53,7 @@ def available() -> bool:
     """Поддержка доступна в панели: слой есть и хотя бы один источник данных."""
     if (os.getenv("SUPPORT_DATABASE_URL") or "").strip():
         return True
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip()
+    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
     return os.path.isfile(db_file)
 
 

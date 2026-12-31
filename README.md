@@ -87,7 +87,9 @@ DRM и premium/preview-записи в выдачу не попадают. Дв�
 лицензия сохранена в `licenses/not_a_music-Apache-2.0.txt`.
 
 При установке можно указать токен **отдельного** бота поддержки. Он запускается
-как `support_container` с собственной SQLite-базой `data/support/support.db`,
+как `support_container` с собственной SQLite-базой `data/support/support.db`
+(в `.env` и контейнере `SUPPORT_DB_FILE=data/support.db` при томе
+`./data/support:/app/data`),
 без веб-порта и Docker-сокета. Для ручного запуска задайте `SUPPORT_BOT_TOKEN`,
 `SUPPORT_ADMIN_ID`, при необходимости `SUPPORT_GROUP_ID=-100…` и выполните:
 

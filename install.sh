@@ -60,6 +60,7 @@ FULL_RESET=false
 BACKUP_ONLY=false
 ROLLBACK_ONLY=false
 CLI_MODE_SET=false      # способ установки задан ключом, спрашивать не нужно
+AUTO_UPDATE=false       # неинтерактивное обновление поверх существующей установки
 BACKUP_PATH=""
 SKIP_UPDATES=false
 MIGRATE_OUT=false
@@ -113,6 +114,7 @@ show_help() {
   --restore=ФАЙЛ   развернуть систему из копии (переезд, часть вторая)
   --rollback       вернуть предыдущую версию из последнего снимка
   --skip-updates   не обновлять пакеты системы
+  --auto-update    обновить существующую установку без вопросов (для cron)
   --uninstall      остановить и удалить контейнеры и образ (данные сохраняются)
   --version        показать версию
   --help           эта справка
@@ -136,6 +138,7 @@ for arg in "$@"; do
         --restore)      RESTORE_AUTO=true ;;
         --restore=*)    RESTORE_FROM="${arg#*=}" ;;
         --skip-updates) SKIP_UPDATES=true ;;
+        --auto-update)  AUTO_UPDATE=true; CLI_MODE_SET=true; SKIP_UPDATES=true ;;
         --uninstall)    UNINSTALL=true ;;
         -v|--version)   echo "radar $VERSION"; exit 0 ;;
         -h|--help)      show_help; exit 0 ;;
@@ -1402,25 +1405,25 @@ make_backup() {       # make_backup <причина>
             sqlite_snapshot "$APP_DIR/data/radar.db" "$staging/data" \
                 || warn "Снимок SQLite не удался — база в копии может быть неполной"
         fi
-        # С 6.0.5 БД поддержки лежит в data/support/support.db (отдельный
-        # том support_container), а find -maxdepth 1 её не видит. Копируем
-        # консистентным снимком, чтобы тикеты не пропали при восстановлении.
-        # Путь берём из .env: на 6.0.4 он мог быть кастомным в корне ./data.
+        # С 6.0.5 БД поддержки лежит в отдельном томе data/support/support.db
+        # (внутри support_container — data/support.db), а find -maxdepth 1 её
+        # не видит. Копируем консистентным снимком, чтобы тикеты не пропали
+        # при восстановлении. Путь берём из .env: до 6.0.5 он мог быть
+        # data/support.db в корне ./data.
         support_backup="$(get_env_value SUPPORT_DB_FILE)"
         : "${support_backup:=data/support.db}"
         case "$support_backup" in
+            data/support.db|data/support/support.db)
+                support_backup="data/support/support.db" ;;
             data/*) ;;
             *) support_backup="data/support.db" ;;
         esac
         if [ -f "$APP_DIR/$support_backup" ]; then
-            sqlite_snapshot "$APP_DIR/$support_backup" "$staging/data" \
+            sqlite_snapshot "$APP_DIR/$support_backup" "$staging/data/support" \
                 || warn "Снимок support.db не удался — тикеты в копии могут быть неполными"
         fi
         find "$APP_DIR/data" -maxdepth 1 -type f \
             ! -name 'radar.db' ! -name 'radar.db-wal' ! -name 'radar.db-shm' \
-            ! -name "$(basename "$support_backup")" \
-            ! -name "$(basename "$support_backup")-wal" \
-            ! -name "$(basename "$support_backup")-shm" \
             -exec cp {} "$staging/data/" \; 2>/dev/null || true
     fi
 
@@ -1530,6 +1533,10 @@ choose_database() {
     local current wanted has_sqlite has_pg
     current="$(get_env_value DB_BACKEND)"
     : "${current:=sqlite}"
+    if [ "$AUTO_UPDATE" = true ]; then
+        info "База данных не меняется: $current"
+        return 0
+    fi
 
     has_sqlite=false; has_pg=false
     [ -f "$APP_DIR/data/radar.db" ] && has_sqlite=true
@@ -1660,11 +1667,13 @@ make_snapshot() {
         items="$items data/db.json"
     fi
     # Тикеты поддержки тоже обязаны пережить откат. В 6.0.4 БД лежала в
-    # $SUPPORT_DB_FILE (по умолчанию data/support.db), в 6.0.5 — в
+    # $SUPPORT_DB_FILE (data/support.db в корне ./data), в 6.0.5 — в
     # data/support/support.db; путь берём из .env, а не захардкоживаем.
     support_db="$(get_env_value SUPPORT_DB_FILE)"
     : "${support_db:=data/support.db}"
     case "$support_db" in
+        data/support.db|data/support/support.db)
+            support_db="data/support/support.db" ;;
         data/*) ;;
         *) support_db="data/support.db" ;;
     esac
@@ -1672,8 +1681,8 @@ make_snapshot() {
         sqlite_snapshot "$APP_DIR/$support_db" "$APP_DIR/data/.snapshot-support" \
             || warn "Снимок support.db не удался"
         for suffix in "" "-wal" "-shm"; do
-            [ -e "$APP_DIR/data/.snapshot-support/$(basename "$support_db")$suffix" ] \
-                && items="$items data/.snapshot-support/$(basename "$support_db")$suffix"
+            [ -e "$APP_DIR/data/.snapshot-support/support.db$suffix" ] \
+                && items="$items data/.snapshot-support/support.db$suffix"
         done
     fi
     if [ -d "$APP_DIR/data/postgres" ]; then
@@ -1794,22 +1803,23 @@ do_rollback() {       # do_rollback [путь к снимку]
     support_db="$(get_env_value SUPPORT_DB_FILE)"
     : "${support_db:=data/support.db}"
     case "$support_db" in
+        data/support.db|data/support/support.db)
+            support_db="data/support/support.db" ;;
         data/*) ;;
         *) support_db="data/support.db" ;;
     esac
-    support_base="${support_db##*/}"
     if [ -d "$APP_DIR/data/.snapshot-support" ]; then
         mkdir -p "$(dirname "$APP_DIR/$support_db")"
         for suffix in "" "-wal" "-shm"; do
-            if [ -f "$APP_DIR/data/.snapshot-support/$support_base$suffix" ] \
+            if [ -f "$APP_DIR/data/.snapshot-support/support.db$suffix" ] \
                 && [ ! -e "$APP_DIR/$support_db$suffix" ]; then
-                mv -f "$APP_DIR/data/.snapshot-support/$support_base$suffix" \
+                mv -f "$APP_DIR/data/.snapshot-support/support.db$suffix" \
                       "$APP_DIR/$support_db$suffix" \
                     || warn "Не удалось восстановить support.db из снимка"
             fi
         done
         rm -rf "$APP_DIR/data/.snapshot-support" 2>/dev/null || true
-    elif [ "$support_db" = "data/support.db" ] \
+    elif [ "$support_db" = "data/support/support.db" ] \
         && [ ! -f "$APP_DIR/data/support.db" ] \
         && [ -f "$APP_DIR/data/support/support.db" ]; then
         mkdir -p "$APP_DIR/data"
@@ -2211,7 +2221,7 @@ unpack_migration() {   # unpack_migration <архив>
         if [ -f "$staging/data/radar.db" ]; then
             rm -f "$APP_DIR/data/radar.db-wal" "$APP_DIR/data/radar.db-shm"
         fi
-        if [ -f "$staging/data/support/support.db" ]; then
+        if [ -f "$staging/data/support/support.db" ] || [ -f "$staging/data/support.db" ]; then
             mkdir -p "$APP_DIR/data/support"
             rm -f "$APP_DIR/data/support/support.db-wal" "$APP_DIR/data/support/support.db-shm"
         fi
@@ -2238,6 +2248,18 @@ unpack_migration() {   # unpack_migration <архив>
     done
     if [ -n "$flat" ]; then
         ok "$(t restore_bot_db):$flat"
+    fi
+    # Бэкапы до 6.0.5 клали support.db в корень архива, а не в data/support/.
+    if [ -f "$staging/support.db" ]; then
+        mkdir -p "$APP_DIR/data/support"
+        rm -f "$APP_DIR/data/support/support.db" \
+              "$APP_DIR/data/support/support.db-wal" \
+              "$APP_DIR/data/support/support.db-shm"
+        for suffix in "" "-wal" "-shm"; do
+            [ -f "$staging/support.db$suffix" ] \
+                && cp "$staging/support.db$suffix" "$APP_DIR/data/support/support.db$suffix"
+        done
+        ok "$(t restore_bot_db): support.db"
     fi
 
     if [ -f "$staging/database.sql" ]; then
@@ -3463,8 +3485,10 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      SUPPORT_DB_FILE: data/support/support.db
-      SUPPORT_EXPORT_DIR: data/support/exports
+      # Том смонтирован в /app/data, поэтому путь от WORKDIR /app — data/support.db,
+      # а не data/support/support.db (иначе контейнер откроет новую пустую БД).
+      SUPPORT_DB_FILE: data/support.db
+      SUPPORT_EXPORT_DIR: data/exports
     volumes:
       - ./data/support:/app/data
       - ./.env:/app/.env:ro
@@ -24966,7 +24990,7 @@ cat > "radar/web/support_tickets.py" <<'RADAR_FILE_50'
 
 Слой включается, только когда поддержка сконфигурирована: задан
 ``SUPPORT_DATABASE_URL`` либо существует файл ``SUPPORT_DB_FILE``
-(по умолчанию ``data/support/support.db``). Иначе страница и пункт меню скрыты.
+(по умолчанию ``data/support.db``). Иначе страница и пункт меню скрыты.
 """
 
 # --------------------------------------------------------------------------
@@ -24999,7 +25023,7 @@ def _support_url() -> str:
             if url.startswith(prefix):
                 return "postgresql+asyncpg://" + url[len(prefix):]
         return url
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip()
+    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
     path = os.path.abspath(db_file)
     return f"sqlite+aiosqlite:///{path}"
 
@@ -25008,7 +25032,7 @@ def available() -> bool:
     """Поддержка доступна в панели: слой есть и хотя бы один источник данных."""
     if (os.getenv("SUPPORT_DATABASE_URL") or "").strip():
         return True
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip()
+    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
     return os.path.isfile(db_file)
 
 
@@ -73167,7 +73191,8 @@ printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/.env.example"
 cat > "support/.env.example" <<'RADAR_FILE_183'
 SUPPORT_BOT_TOKEN=123456:support_token
 SUPPORT_ADMIN_ID=123456789
-SUPPORT_DB_FILE=data/support/support.db
+# Внутри контейнера том ./data/support смонтирован в /app/data
+SUPPORT_DB_FILE=data/support.db
 # Для PostgreSQL вместо SUPPORT_DB_FILE:
 # SUPPORT_DATABASE_URL=postgresql://radar:password@postgres:5432/support
 SUPPORT_GROUP_ID=-1001234567890
@@ -73254,7 +73279,7 @@ POSTGRES_PREFIXES = ("postgresql+asyncpg://", "postgresql://", "postgres://")
 class Settings:
     token: str
     admin_id: int
-    db_file: str = "data/support/support.db"
+    db_file: str = "data/support.db"
     database_url: str = ""
     group_id: int = 0
     ai_enabled: bool = False
@@ -73272,7 +73297,7 @@ class Settings:
         return cls(
             token=(os.getenv("SUPPORT_BOT_TOKEN") or "").strip(),
             admin_id=_int("SUPPORT_ADMIN_ID", 0),
-            db_file=(os.getenv("SUPPORT_DB_FILE") or "data/support/support.db").strip(),
+            db_file=(os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip(),
             database_url=(os.getenv("SUPPORT_DATABASE_URL") or "").strip(),
             group_id=_int("SUPPORT_GROUP_ID", 0, minimum=None),
             ai_enabled=_bool("SUPPORT_AI") or _bool("support_ai"),
@@ -78579,7 +78604,12 @@ ask() { # ask <подсказка> <переменная> <regexp> <обязат
     printf -v "$varname" '%s' "$value"
 }
 
-if [ -f .env ] && [ "$RECREATE_ENV" = false ]; then
+if [ "$AUTO_UPDATE" = true ]; then
+    if [ ! -f .env ]; then
+        die_or_rollback "Автообновление требует существующий .env"
+    fi
+    ok "Использую существующий .env (автообновление)"
+elif [ -f .env ] && [ "$RECREATE_ENV" = false ]; then
     info "Файл .env уже существует"
     printf "  %s " "$(t env_reuse_ask)"
     read -r -t 120 reply < /dev/tty || true
@@ -78627,8 +78657,8 @@ GEMINI_API_KEY=${IN_GEMINI:-}
 SUPPORT_BOT_TOKEN=${IN_SUPPORT_TOKEN:-}
 SUPPORT_ADMIN_ID=${IN_ADMIN}
 SUPPORT_GROUP_ID=${IN_SUPPORT_GROUP:-}
-SUPPORT_DB_FILE=data/support/support.db
-SUPPORT_EXPORT_DIR=data/support/exports
+SUPPORT_DB_FILE=data/support.db
+SUPPORT_EXPORT_DIR=data/exports
 DB_PASSWORD=${IN_DBPASS}
 DB_HOST=postgres
 DB_PORT=5432
@@ -78708,35 +78738,52 @@ if [ -n "$(get_env_value SUPPORT_BOT_TOKEN)" ]; then
     if ! printf '%s' "$SUPPORT_ADMIN_VALUE" | grep -Eq '^[0-9]{5,}$'; then
         die_or_rollback "Для бота поддержки задайте числовой SUPPORT_ADMIN_ID в .env"
     fi
-    # Обновление 6.0.4 → 6.0.5: раньше .env хранил SUPPORT_DB_FILE=data/support.db
-    # (в корне общего тома ./data), а новый compose и панель читают
-    # data/support/support.db внутри примонтированного ./data/support.
-    # Перекладываем существующую базу и экспорты один раз, без потери тикетов,
-    # и не трогаем уже перенесённые или пользовательские пути.
+    # Обновление до 6.0.5: том support_container смонтирован в /app/data,
+    # поэтому файл БД лежит в data/support/support.db на хосте, а внутри
+    # контейнера и в .env его путь — data/support.db (WORKDIR /app).
+    # Переносим базу из корня ./data один раз, не трогая уже перенесённые
+    # или пользовательские пути. Тикеты обязаны пережить обновление.
     SUPPORT_DB_VALUE="$(get_env_value SUPPORT_DB_FILE)"
     : "${SUPPORT_DB_VALUE:=data/support.db}"
-    if [ "$SUPPORT_DB_VALUE" = "data/support.db" ]; then
-        mkdir -p "$APP_DIR/data/support"
-        for suffix in "" "-wal" "-shm"; do
-            if [ -f "$APP_DIR/data/support.db$suffix" ] \
-                && [ ! -e "$APP_DIR/data/support/support.db$suffix" ]; then
-                mv "$APP_DIR/data/support.db$suffix" "$APP_DIR/data/support/support.db$suffix" \
-                    || die_or_rollback "Не удалось перенести support.db в data/support"
-            fi
-        done
-        set_env_value SUPPORT_DB_FILE "data/support/support.db"
+    case "$SUPPORT_DB_VALUE" in
+        data/support.db|data/support/support.db) ;;
+        *) SUPPORT_DB_VALUE="data/support.db" ;;
+    esac
+    mkdir -p "$APP_DIR/data/support"
+    for suffix in "" "-wal" "-shm"; do
+        if [ -f "$APP_DIR/data/support.db$suffix" ] \
+            && [ ! -e "$APP_DIR/data/support/support.db$suffix" ]; then
+            mv "$APP_DIR/data/support.db$suffix" "$APP_DIR/data/support/support.db$suffix" \
+                || die_or_rollback "Не удалось перенести support.db в data/support"
+        fi
+    done
+    # Старые .env и compose 6.0.5 могли хранить data/support/support.db;
+    # внутри контейнера это /app/data/support/support.db — пустая база.
+    if [ "$SUPPORT_DB_VALUE" != "data/support.db" ]; then
+        set_env_value SUPPORT_DB_FILE "data/support.db"
     fi
-    # Новая установка: .env только что создан со старым путём экспорта,
-    # приводит его к общему тому поддержки; существующие пользовательские
-    # значения SUPPORT_EXPORT_DIR не трогаем.
-    if [ "$(get_env_value SUPPORT_EXPORT_DIR)" = "data/exports" ] \
-        && [ -d "$APP_DIR/data/exports" ]; then
-        mkdir -p "$APP_DIR/data/support"
+    # Каталог экспортов внутри контейнера — /app/data/exports, на хосте
+    # это data/support/exports; старый путь data/exports переносим один раз.
+    SUPPORT_EXPORT_VALUE="$(get_env_value SUPPORT_EXPORT_DIR)"
+    : "${SUPPORT_EXPORT_VALUE:=data/exports}"
+    SUPPORT_EXPORT_CUSTOM=""
+    case "$SUPPORT_EXPORT_VALUE" in
+        data/exports|data/support/exports|"")
+            SUPPORT_EXPORT_VALUE="data/exports" ;;
+        *)
+            SUPPORT_EXPORT_CUSTOM=1
+            info "Пользовательский SUPPORT_EXPORT_DIR=$SUPPORT_EXPORT_VALUE не меняю" ;;
+    esac
+    if [ "$SUPPORT_EXPORT_VALUE" = "data/exports" ] && [ -d "$APP_DIR/data/exports" ]; then
         if [ ! -e "$APP_DIR/data/support/exports" ]; then
             mv "$APP_DIR/data/exports" "$APP_DIR/data/support/exports" \
                 || die_or_rollback "Не удалось перенести каталог экспортов поддержки"
         fi
-        set_env_value SUPPORT_EXPORT_DIR "data/support/exports"
+    fi
+    # Старый путь data/support/exports из промежуточных сборок 6.0.5
+    # переписываем на data/exports; пользовательские значения не трогаем.
+    if [ -z "${SUPPORT_EXPORT_CUSTOM:-}" ]; then
+        set_env_value SUPPORT_EXPORT_DIR "data/exports"
     fi
     mkdir -p "$APP_DIR/data/support/exports"
     info "Бот поддержки: отдельный контейнер support_container, данные data/support"
@@ -78747,6 +78794,7 @@ fi
 # быстрее. Полная копия проекта делается выше, при выборе способа установки.
 database_menu() {
     local backend db_file
+    [ "$AUTO_UPDATE" = true ] && return 0
     backend="$(get_env_value DB_BACKEND)"
     : "${backend:=sqlite}"
     db_file="$APP_DIR/data/radar.db"
@@ -79499,6 +79547,7 @@ setup_shortener() {   # setup_shortener <домен>
 }
 
 offer_tls() {
+    [ "$AUTO_UPDATE" = true ] && return 0
     set +e
     ( : < /dev/tty ) 2>/dev/null || return 0
 
