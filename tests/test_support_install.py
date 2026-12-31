@@ -34,8 +34,8 @@ class SupportInstallTests(unittest.TestCase):
         self.assertIn('"data/support.db"', settings)
         self.assertEqual(
             panel.count('"data/support.db"'),
-            2,
-            "и _support_url(), и available() должны использовать общий путь",
+            1,
+            "общий путь задаётся один раз и используется и в _support_url(), и в available()",
         )
 
     def test_compose_service_is_separate_and_has_no_host_access(self) -> None:

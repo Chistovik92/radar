@@ -35,6 +35,29 @@ _support_repo = None
 _configured: bool | None = None
 
 
+def _support_db_path() -> str:
+    """Путь к support.db, общий для основного и support-контейнеров.
+
+    В Docker `SUPPORT_DB_FILE=data/support.db` означает разные каталоги:
+    `/app/data/support.db` в основном контейнере и `/app/data/support.db`
+    внутри смонтированного `/root/radar_bot/data/support` в support-контейнере.
+    На сервере реальный файл лежит в `data/support/support.db`; без этого
+    уточнения веб-панель и уведомления не видели тикеты поддержки.
+    """
+    explicit = (os.getenv("SUPPORT_DATABASE_URL") or "").strip()
+    if explicit:
+        return explicit
+    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
+    if os.path.isabs(db_file):
+        return db_file
+    # Сначала приоритетный общий путь (как в смонтированном data/support),
+    # затем совместимость со старыми установками.
+    nested = os.path.abspath(os.path.join("data", "support", os.path.basename(db_file)))
+    if os.path.isfile(nested):
+        return nested
+    return os.path.abspath(db_file)
+
+
 def _support_url() -> str:
     """URL базы поддержки по тем же правилам, что ``support.core.config``."""
     explicit = (os.getenv("SUPPORT_DATABASE_URL") or "").strip()
@@ -44,17 +67,14 @@ def _support_url() -> str:
             if url.startswith(prefix):
                 return "postgresql+asyncpg://" + url[len(prefix):]
         return url
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
-    path = os.path.abspath(db_file)
-    return f"sqlite+aiosqlite:///{path}"
+    return f"sqlite+aiosqlite:///{_support_db_path()}"
 
 
 def available() -> bool:
     """Поддержка доступна в панели: слой есть и хотя бы один источник данных."""
     if (os.getenv("SUPPORT_DATABASE_URL") or "").strip():
         return True
-    db_file = (os.getenv("SUPPORT_DB_FILE") or "data/support.db").strip()
-    return os.path.isfile(db_file)
+    return os.path.isfile(_support_db_path())
 
 
 async def _repo():
@@ -67,7 +87,7 @@ async def _repo():
     from support.db.repo import SupportRepository
 
     config = Settings.from_env()
-    _support_db = Database(config.sqlalchemy_url(), config.db_echo)
+    _support_db = Database(_support_url(), config.db_echo)
     await _support_db.create_schema()
     _support_repo = SupportRepository(_support_db, config.sla_minutes)
     return _support_repo

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -94,6 +95,14 @@ class NotifierTest(unittest.TestCase):
 
 
 class PanelModeratorTest(unittest.TestCase):
+    def test_support_db_path_prefers_shared_support_dir(self) -> None:
+        from radar.web import support_tickets
+
+        with mock.patch.dict(os.environ, {"SUPPORT_DATABASE_URL": "", "SUPPORT_DB_FILE": "data/support.db"}, clear=False), \
+             mock.patch.object(support_tickets.os.path, "isfile", side_effect=lambda p: p.replace("\\", "/").endswith("data/support/support.db")):
+            self.assertTrue(support_tickets.available())
+            self.assertTrue(support_tickets._support_url().replace("\\", "/").endswith("data/support/support.db"))
+
     def test_aistar_section_hides_secret_forms_from_moderator(self) -> None:
         from radar.web import panel
 
