@@ -2,7 +2,7 @@ import PageLayout from '../components/PageLayout';
 import { Link } from 'react-router-dom';
 import { Check } from 'lucide-react';
 import { pageContent, readConfig } from '../content';
-import { dualPrice, formatRub, rubPerStar } from '../money';
+import { dualPrice, formatRub, rateWarning, rubPerStar } from '../money';
 
 type Card = { icon: string; name: string; price: string; period: string; features: string[]; button: string };
 const FREE: Card = { icon: '🛡', name: 'Оповещения об угрозах · Уровень допуска 1 / Щ.И.Т. Агент', price: '0 ₽', period: 'бесплатно навсегда', features: ['БПЛА / ракетная опасность / воздушная тревога / отбой', 'МЧС: ЧС, штормовые предупреждения, эвакуация', 'ЖКХ: вода, свет, газ, отопление — адресно', 'Базовая погода (текст): текущая, 8 ч, 3 дня', 'Проверка ссылок — 200/сутки', 'ИИ-ассистент — базовый лимит', 'Без рекламы, без трекинга'], button: 'Запустить бота' };
@@ -13,14 +13,14 @@ export default function Pricing() {
   const config = readConfig();
   const rate = rubPerStar(config);
   const content = pageContent('pricing', {
-    updated: 'Обновлено: январь 2027 · Мультивселенная веток 6.1.x', title: 'Тарифы и цены · Уровни допуска',
+    updated: 'Обновлено: ноябрь 2026 · Мультивселенная веток 6.1.x', title: 'Тарифы и цены · Уровни допуска',
     subtitle: 'Оповещения бесплатно навсегда. Кодовые названия тарифов: «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — цены и планы не меняются',
     intro: 'Радар — честные цены, без скрытых платежей и без «Проекта Инсайт». Все оповещения об угрозах — бесплатно навсегда. Новостные подборки входят в подписку на VPN и подключаются вместе с ней; при желании их можно оформить отдельно. Уровни допуска в названиях тарифов — только шпионская пасхалка Щ.И.Т.',
-    payment_intro: 'Новостные подборки входят в подписку на VPN и подключаются вместе с ней; отдельную подписку на подборки можно оформить дополнительно. Все цены указаны сразу в рублях и в Telegram Stars (⭐): цена в одной валюте автоматически пересчитывается в другую по актуальному курсу. Оплата в боте: Stars или платёжная система; итоговая сумма показывается до подтверждения заказа.',
+    payment_intro: 'Новостные подборки входят в подписку на VPN и подключаются вместе с ней; отдельную подписку на подборки можно оформить дополнительно. Все цены указаны сразу в рублях и в Telegram Stars (⭐): цена в одной валюте автоматически пересчитывается в другую по среднему расчётному курсу 1 ⭐ ≈ 1,76 ₽; реальная цена зависит от площадки покупки звёзд (от 1,39 ₽ до 2,13 ₽ за 1 ⭐). Оплата в боте: Stars или платёжная система; итоговая сумма показывается до подтверждения заказа.',
     free_card: [FREE], digest_card: [DIGEST], vpn_card: [VPN], notes_title: 'Важные замечания · Досье агента:',
     notes: [
       'Новостные подборки входят в подписку на VPN и доступны без отдельной оплаты; отдельную подписку на подборки можно подключить по желанию.',
-      'Любая стоимость показана рядом в рублях и в Telegram Stars (⭐). Поле в звёздах автоматически пересчитывается в рубли и наоборот по курсу 1 ⭐ ≈ ' + formatRub(rate) + '.',
+      'Любая стоимость показана рядом в рублях и в Telegram Stars (⭐). Поле в звёздах автоматически пересчитывается в рубли и наоборот по среднему курсу 1 ⭐ ≈ ' + formatRub(rate) + ' (реальная цена зависит от площадки: от 1,39 ₽ до 2,13 ₽ за 1 ⭐).',
       'Кодовые названия «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — пасхалка, на цены не влияют.',
       'Приватный сервер предоставляется для законного использования по назначению; «Проект Инсайт» в Радаре не строится.',
       'Способы оплаты аренды сервера и подписки зависят от настроек бота; досье агента хранится только у вас.',
@@ -53,7 +53,7 @@ export default function Pricing() {
         {config.plans.map(([days, stars]) => card({ ...digest, price: price(stars, 'stars'), period: `${days} дней · отдельно` }, `digest-${days}`))}
         {card(content.vpn_card[0] || VPN, 'vpn', '/downloads')}
       </section>
-      {content.rate_note && <section className="notes-section"><p className="doc-hint">{content.rate_note}</p></section>}
+      {content.rate_note && <section className="notes-section rate-warning"><p className="doc-hint">{content.rate_note || rateWarning()}</p></section>}
       <section className="notes-section"><p><strong>{content.notes_title}</strong></p><ul>{content.notes.map((note) => <li key={note}>{note}</li>)}</ul></section>
       <section className="comparison-section"><h2>{content.comparison_title}</h2><table className="comparison-table">
         <thead><tr>{content.comparison_headers.map((heading) => <th key={heading}>{heading}</th>)}</tr></thead>

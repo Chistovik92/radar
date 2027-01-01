@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Регрессионные тесты 6.1.11: динамические версии GitHub и издания PRO/Lite."""
+"""Регрессионные тесты 6.1.12: динамические версии GitHub и издания PRO/Lite."""
 
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
@@ -85,7 +85,8 @@ class ReleaseSelectionTests(unittest.TestCase):
         self.assertEqual(merged["downloads"]["client_version"], "0.8.7-a")
         self.assertEqual(merged["downloads"]["router_version"], "1.3.3")
         self.assertEqual(len(merged["downloads"]["editions"]), 2)
-        self.assertEqual(content["downloads"]["client_version"], "0.8.3")
+        self.assertNotIn("client_editions", merged["downloads"])
+        self.assertEqual(content["downloads"]["client_version"], "0.8.7-a")
 
 
 class FetchVersionsTests(unittest.IsolatedAsyncioTestCase):
@@ -123,12 +124,12 @@ class FetchVersionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["client_version"], "0.8.7-a")
 
         with (mock.patch.object(github_releases, "_cached", new=mock.AsyncMock(return_value={
-                **github_releases.FALLBACK, "client_version": "0.8.3", "updated_at": stale,
+                **github_releases.FALLBACK, "client_version": "0.8.7-a", "updated_at": stale,
             })),
               mock.patch.object(github_releases, "fetch_versions",
                                 new=mock.AsyncMock(side_effect=OSError("offline")))):
             data = await github_releases.load_versions()
-        self.assertEqual(data["client_version"], "0.8.3")
+        self.assertEqual(data["client_version"], "0.8.7-a")
 
 
 class LandingPayloadTests(unittest.TestCase):
@@ -140,8 +141,9 @@ class LandingPayloadTests(unittest.TestCase):
         start = page.index('<script id="radar-config" type="application/json">')
         end = page.index("</script>", start)
         payload = json.loads(page[start + len('<script id="radar-config" type="application/json">'):end])
-        self.assertEqual(payload["starRate"], 1.6518)
-        self.assertIn("1 ⭐ ≈ 1,65 ₽", payload["starRateNote"])
+        self.assertEqual(payload["starRate"], 1.76)
+        self.assertIn("зависит от площадки", payload["starRateNote"])
+        self.assertIn("1,76 ₽", payload["starRateNote"])
         self.assertEqual(payload["vpnSalesBot"], "https://t.me/speedservart_bot")
         self.assertEqual(payload["content"]["downloads"]["client_version"], "0.8.7-a")
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Radar, ShieldCheck } from 'lucide-react';
 import ZolaTerminal from './ZolaTerminal';
+import { readConfig } from '../content';
 
 interface PageLayoutProps {
   children: React.ReactNode;
@@ -10,7 +11,10 @@ interface PageLayoutProps {
 
 const HYDRA_GLYPHS = 'ᚼ ᚤ ᛞ ᚱ ᚨ';
 
-export default function PageLayout({ children, version = '6.1.11' }: PageLayoutProps) {
+export default function PageLayout({ children, version }: PageLayoutProps) {
+  // Версия берётся из #radar-config (как и в App.tsx), чтобы футер не
+  // отставал от номера релиза при следующем бапе: раньше он был константой.
+  const resolvedVersion = version ?? readConfig().version;
   const [hydra, setHydra] = useState(false);
   const [logoClicks, setLogoClicks] = useState(0);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -135,15 +139,15 @@ export default function PageLayout({ children, version = '6.1.11' }: PageLayoutP
           </div>
           <div className="footer-intelligence">
             <strong>Архив веток</strong>
-            <p>ВАРИАНТ РАДАРА #{version} · MULTIVERSE BRANCH</p>
+            <p>ВАРИАНТ РАДАРА #{resolvedVersion} · MULTIVERSE BRANCH</p>
             <p>TVA / АРХИВ ВЕТОК · КВАДЖЕТ-КАНАЛ</p>
             <p>ПРОЕКТ: ИНСАЙТ · ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА</p>
             {hydra && <p className="hydra-footer-line">{HYDRA_GLYPHS} · H.Y.D.R.A. // АССИМИЛЯЦИЯ · КОД_17</p>}
           </div>
         </div>
         <div className="footer-bottom">
-          <span>Радар v{version} · <a href="https://github.com/Chistovik92/radar/blob/main/LICENSE" target="_blank" rel="noreferrer noopener">GPL-3.0</a> · Автор: <a href="https://github.com/Chistovik92" target="_blank" rel="noreferrer noopener">SecretHero</a> · mekbuda</span>
-          <span className="footer-branch-tag">Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #{version}</span>
+          <span>Радар v{resolvedVersion} · <a href="https://github.com/Chistovik92/radar/blob/main/LICENSE" target="_blank" rel="noreferrer noopener">GPL-3.0</a> · Автор: <a href="https://github.com/Chistovik92" target="_blank" rel="noreferrer noopener">SecretHero</a> · mekbuda</span>
+          <span className="footer-branch-tag">Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #{resolvedVersion}</span>
         </div>
       </footer>
 

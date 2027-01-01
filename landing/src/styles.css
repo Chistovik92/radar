@@ -542,6 +542,22 @@ button { color: inherit; }
   border-color: var(--accent-soft);
 }
 
+/* Trial и предупреждение о курсе Stars (6.1.12) */
+.trial-note {
+  margin: 20px 0 0;
+  padding: 14px 18px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-raised);
+  border-radius: 0 6px 6px 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.rate-warning .doc-hint {
+  color: var(--accent-soft);
+}
+
 /* Page Title */
 .page-title {
   margin-bottom: 48px;

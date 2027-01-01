@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Динамические версии релизов HydraVPN и HydraVPN for Routers (6.1.11).
+"""Динамические версии релизов HydraVPN и HydraVPN for Routers (6.1.12).
 
-Кнопка «Скачать 0.8.3» на лендинге раньше брала версию из статического
+Кнопка «Скачать» на лендинге раньше брала версию из статического
 контента CMS и устаревала при каждом релизе GitHub. Модуль читает последний
 релиз через GitHub REST API (с кэшем в ``meta`` основной базы и резервным
 значением из схемы контента), отдаёт актуальный номер и ссылку на страницу
@@ -32,7 +32,7 @@ META_KEY = "hydra_releases_cache"
 CACHE_TTL = timedelta(hours=1)
 REQUEST_TIMEOUT = 6.0
 FALLBACK = {
-    "client_version": "0.8.3",
+    "client_version": "0.8.7-a",
     "router_version": "1.3.3",
     "client_url": "https://github.com/Chistovik92/HydraVPN/releases",
     "router_url": "https://github.com/Chistovik92/HydraVPNforRouters/releases",
@@ -205,6 +205,5 @@ def merge_content(content: dict[str, Any], versions: dict[str, Any]) -> dict[str
         downloads["client_release_url"] = versions["client_url"]
     if versions.get("router_url"):
         downloads["router_release_url"] = versions["router_url"]
-    downloads["client_editions"] = versions.get("editions") or []
     downloads["editions"] = versions.get("editions") or []
     return merged

@@ -1,6 +1,14 @@
-/** Пересчёт цен между рублями и Telegram Stars по актуальному курсу. */
+/** Пересчёт цен между рублями и Telegram Stars по среднему расчётному курсу.
+ * Реальная цена 1 ⭐ зависит от площадки: 1,39–2,13 ₽; расчёт идёт по
+ * среднему 1,76 ₽, предупреждение выводится рядом с ценами. */
 
-export const DEFAULT_RUB_PER_STAR = 1.6518;
+export const DEFAULT_RUB_PER_STAR = 1.76;
+export const STAR_RATE_MIN = 1.39;
+export const STAR_RATE_MAX = 2.13;
+
+export function rateWarning(): string {
+  return `⚠️ Цена Telegram Stars зависит от площадки покупки: от ${formatRub(STAR_RATE_MIN)} до ${formatRub(STAR_RATE_MAX)} за 1 ⭐. Для расчёта взято среднее значение ${formatRub(DEFAULT_RUB_PER_STAR)} за 1 ⭐.`;
+}
 
 export function rubPerStar(config: { starRate?: number }): number {
   const rate = Number(config.starRate);
