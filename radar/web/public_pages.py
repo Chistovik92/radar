@@ -41,8 +41,9 @@ def site_link() -> str:
     return f'<a href="/">{domain}</a>' if domain else '<a href="/">Сервис</a>'
 
 # Общие стили для публичных страниц (оформление лендинга, 6.1.12).
-# Палитра и каркас повторяют landing/src/styles.css + PageLayout, но страницы
-# остаются полностью серверными: текст документа доступен без JavaScript.
+# Палитра и каркас повторяют landing/src/styles.css + PageLayout; страницы
+# остаются полностью серверными и с 6.1.14 служат резервным вариантом
+# документов: текст доступен без JavaScript.
 PUBLIC_STYLE = """
 /* ============================================================
    PUBLIC PAGES (Privacy, Terms, Support, Pricing) — стиль лендинга
@@ -187,7 +188,8 @@ a { color: inherit; text-decoration: none; }
 """
 
 # Базовый шаблон страницы: каркас PageLayout лендинга, но без JavaScript.
-# Тексты /privacy и /terms остаются в HTML для модерации платёжной системы.
+# С 6.1.14 /privacy и /terms отдают SPA-лендинг; этот HTML остаётся
+# резервным вариантом (?fallback=1) для модерации платёжной системы.
 PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -640,8 +642,14 @@ def _with_plans(content: str) -> str:
             .replace("{DIGEST_PLAN_CARDS}", cards))
 
 
-def _render_page(title: str, subtitle: str, content: str) -> str:
-    """Рендерит страницу по шаблону."""
+def _render_page(title: str, subtitle: str, content: str,
+                 *, fallback: bool = False) -> str:
+    """Рендерит страницу по шаблону.
+
+    ``fallback=True`` помечает серверную страницу как резервную: её тексты
+    остаются в HTML для модерации платёжной системы, но на живой сайт
+    отдаётся SPA-лендинг (6.1.14), а этот вариант доступен по ?fallback=1.
+    """
     # Базовые стили панели — лениво (panel импортирует public_pages наверху,
     # import на уровне модуля замкнул бы цикл).
     from .panel import PAGE_STYLE  # noqa: F401  (подстановка ниже)
@@ -666,6 +674,15 @@ def _render_page(title: str, subtitle: str, content: str) -> str:
         "PUBLIC_STYLE": PUBLIC_STYLE,
     }.items():
         page = page.replace("{" + key + "}", value)
+    if fallback:
+        page = page.replace(
+            '<div class="doc-banner">',
+            '<div class="doc-banner doc-banner-fallback">', 1,
+        ).replace(
+            "Текст доступен без авторизации и без JavaScript; актуальная редакция всегда публикуется на этой странице.",
+            "Резервная версия документа без JavaScript: актуальная редакция "
+            "всегда публикуется на этой странице.", 1,
+        )
     return page
 
 

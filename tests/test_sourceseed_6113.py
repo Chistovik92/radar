@@ -22,7 +22,7 @@ import stubcheck  # noqa: E402
 
 stubcheck.install()
 
-from radar import config, sourceseed, storage  # noqa: E402
+from radar import config, presets, sourceseed, storage  # noqa: E402
 from radar.db import repo  # noqa: E402
 
 COOKIE_JUNK = [
@@ -100,7 +100,9 @@ class SourceSeedTests(unittest.TestCase):
             self.assertGreater(result["rss"], 5)
             self.assertIn("mchs_official", storage.DB["channels"])
             self.assertIn("e1_news", storage.DB["channels"])
-            self.meta[sourceseed.SEED_MARKER] = {"done": True}
+            self.meta[sourceseed.SEED_MARKER] = {
+                "done": True, "cities": ["saratov", "ekb"],
+            }
             before = list(storage.DB["channels"])
             self.assertEqual(run(sourceseed.seed_defaults()), {})
             self.assertEqual(storage.DB["channels"], before)
@@ -121,8 +123,23 @@ class SourceSeedTests(unittest.TestCase):
              mock.patch.object(config, "DEFAULT_CITY", ""):
             result = run(sourceseed.run())
         self.assertEqual(result["sanitize"], {"removed": 1})
-        # Без города досеваются только федеральные источники.
+        # Без настройки .env сидируются все пресеты (6.1.14).
         self.assertIn("mchs_official", storage.DB["channels"])
+        self.assertEqual(
+            set(sourceseed._cities()), {preset.key for preset in presets.ALL},
+        )
+
+    def test_empty_seed_marker_is_reseeded(self) -> None:
+        """Маркер 6.1.13 с пустым cities не должен блокировать сидинг."""
+        storage.DB["channels"] = []
+        storage.DB["rss"] = []
+        self.meta[sourceseed.SEED_MARKER] = {"done": True, "cities": []}
+        with mock.patch.object(config, "SOURCE_CITIES", []), \
+             mock.patch.object(config, "DEFAULT_CITY", ""):
+            result = run(sourceseed.seed_defaults())
+        self.assertGreater(result["channels"], 40)
+        self.assertGreater(result["rss"], 30)
+        self.assertTrue(self.meta[sourceseed.SEED_MARKER]["cities"])
 
 
 if __name__ == "__main__":

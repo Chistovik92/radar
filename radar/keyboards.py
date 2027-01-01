@@ -522,7 +522,7 @@ def locations_menu(locations: Sequence[dict[str, Any]], owner: str = "") -> Inli
 
 def moderation_menu(lang: str = "ru", can_edit: bool = True) -> InlineKeyboardMarkup:
     # Переведено в 4.9.9.3 (ROADMAP, п.20: экраны модератора).
-    # С 6.1.13 кнопки правки списка показывает только суперадминистратор:
+    # С 6.1.14 кнопки правки списка показывает только суперадминистратор:
     # модератор видит список и проверку, но не меняет дефолтные пресеты.
     def label(key: str, russian: str) -> str:
         return i18n.t(key, lang, russian)

@@ -12,6 +12,14 @@
   а строки в базе оставили. Здесь они удаляются по точным правилам
   `sourceedit.suspicious_ref`, тоже один раз (маркер `source_sanitize`).
 
+**Поломка 6.1.13, исправленная в 6.1.14.** `seed_defaults()` брал города
+только из `SOURCE_CITIES`/`DEFAULT_CITY` и при пустом `.env` помечал сидинг
+выполненным с `cities: []`: на обновлённом сервере, где установщик не
+трогает существующий `.env`, пресеты не заливались и не залились бы при
+следующем рестарте — маркер уже стоял. Теперь при пустой настройке
+берутся все пресеты из `presets.ALL`, а маркер с пустым набором городов
+считается невыполненным и досевается заново.
+
 Обе правки идут через `storage` + `storage.save()`, то есть через тот же
 путь, что панель и консоль: память бота и база не расходятся.
 """
@@ -33,9 +41,41 @@ log = logging.getLogger("radar.sourceseed")
 
 SEED_MARKER = "source_seed"
 SANITIZE_MARKER = "source_sanitize"
+SEED_VERSION = 2
+
+
+def _cities() -> list[str]:
+    """Города для сидинга: настройка .env или все пресеты проекта.
+
+    Пустой `SOURCE_CITIES` — норма для сервера, обновлённого с версии без
+    этой настройки: установщик в `--auto-update` не переписывает `.env`.
+    В таком случае «по умолчанию» означает все пресеты из `presets.ALL`
+    (включая `federal`), а не пустой список.
+    """
+    cities = list(config.SOURCE_CITIES or [])
+    if not cities and config.DEFAULT_CITY:
+        cities = [config.DEFAULT_CITY]
+    if not cities:
+        cities = [preset.key for preset in presets.ALL]
+    return cities
+
+
+async def _seed_done() -> bool:
+    """Маркер считаем выполненным только если он что-то посеял.
+
+    Пустой `cities` — след 6.1.13, где сидинг прошёл вхолостую и закрыл
+    себе дорогу. Такую установку досеваем заново; маркер с непустым
+    набором по-прежнему защищает удаление суперадминистратором.
+    """
+    value = await repo.get_meta(SEED_MARKER)
+    if isinstance(value, dict):
+        return bool(value.get("done") and value.get("cities"))
+    return bool(value and value.get("done") if isinstance(value, dict) else value)
 
 
 async def _done(marker: str) -> bool:
+    if marker == SEED_MARKER:
+        return await _seed_done()
     value = await repo.get_meta(marker)
     return bool(value and value.get("done") if isinstance(value, dict) else value)
 
@@ -48,9 +88,7 @@ async def seed_defaults() -> dict[str, int]:
     """Добавляет пресеты городов по умолчанию ровно один раз."""
     if await _done(SEED_MARKER):
         return {}
-    cities = config.SOURCE_CITIES or (
-        [config.DEFAULT_CITY] if config.DEFAULT_CITY else []
-    )
+    cities = _cities()
     channels = presets.channels_for(cities)
     feeds = presets.rss_for(cities)
     added_channels = [ref for ref in channels if ref not in storage.channels()]

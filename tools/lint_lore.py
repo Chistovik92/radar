@@ -4,7 +4,7 @@
 Проверяет 4 обязательные зоны (лендинг, CMS, личный кабинет, админ-роли),
 наличие устойчивых маркеров канона и отсутствие запрещённого: чужих логотипов
 и внешних изображений Marvel, `dangerouslySetInnerHTML` в прикладном коде
-лендинга, сбитой версии 6.1.13.
+лендинга, сбитой версии 6.1.14.
 
     python3 tools/lint_lore.py
 """
@@ -22,7 +22,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSION = "6.1.13"
+VERSION = "6.1.14"
 APP_MARKER = "const D_={botUsername:"
 
 SHIELD = ("Щ.И.Т", "S.H.I.E.L.D", "SHIELD")
@@ -98,13 +98,25 @@ def check_forbidden() -> list[str]:
             if url in text:
                 errors.append(f"{'/'.join(path)}: внешний ресурс чужого бренда ({url})")
 
-    for page in ("Privacy.tsx", "Terms.tsx"):
-        if os.path.exists(os.path.join(ROOT, "landing", "src", "pages", page)):
-            errors.append(f"{page}: документ должен рендериться серверно")
+    main = read("landing", "src", "main.tsx")
+    for route in ('path="/privacy"', 'path="/terms"'):
+        if route not in main:
+            errors.append(f"main.tsx: отсутствует SPA-маршрут {route}")
+    docs = os.path.join(ROOT, "landing", "src", "pages", "Documents.tsx")
+    if os.path.exists(docs):
+        text = open(docs, encoding="utf-8").read()
+        for marker in ("Щ.И.Т.", "Г.И.Д.Р.А.", "SHIELD", "ХЕЛИКЕРЬЕР"):
+            if marker in text:
+                errors.append(f"Documents.tsx: отсылка {marker} в юридическом тексте")
+    else:
+        errors.append("Documents.tsx: отсутствуют тексты документов для лендинга")
     public = read("radar", "web", "public_pages.py")
     for renderer in ("render_privacy_page", "render_terms_page"):
         if renderer not in public:
-            errors.append(f"public_pages.py: отсутствует {renderer}")
+            errors.append(f"public_pages.py: отсутствует резервный {renderer}")
+    panel = read("radar", "web", "panel.py")
+    if "wants_fallback(request)" not in panel or "?fallback=1" not in panel:
+        errors.append("panel.py: нет резервной серверной страницы (?fallback=1)")
     return errors
 
 

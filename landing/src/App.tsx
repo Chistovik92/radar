@@ -57,7 +57,17 @@ export default function App() {
     footer_description: 'Система городского мониторинга\nс открытым исходным кодом.',
   })).current;
   const reducedMotion = Boolean(useReducedMotion());
-  const smallScreen = typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches;
+  // 6.1.14: компактный режим должен пересчитываться при повороте экрана
+  // и изменении окна, иначе сцена остаётся в режиме начальной ширины.
+  const [smallScreen, setSmallScreen] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 768px)');
+    const update = () => setSmallScreen(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
   const [hydra, setHydra] = useState(false);
   const [mobileTerminal, setMobileTerminal] = useState(false);
   const [nodes, setNodes] = useState<ServerNode[]>(INITIAL_NODES);

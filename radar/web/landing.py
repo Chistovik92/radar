@@ -33,9 +33,25 @@ LANDING_ASSETS = {
 
 def render_landing_page(bot_username: str = "", public_url: str = "",
                         content: dict | None = None,
-                        versions: dict | None = None) -> str:
-    """Возвращает HTML-оболочку React, настройки и тексты из meta + схемы."""
+                        versions: dict | None = None,
+                        page: str = "home") -> str:
+    """Возвращает HTML-оболочку React, настройки и тексты из meta + схемы.
+
+    ``page`` задаёт заголовок и SEO-описание для документов, которые с
+    6.1.14 открываются в SPA. Текст документа при этом остаётся в
+    серверном ``public_pages`` как резервный вариант без JavaScript.
+    """
     description = str(secrets_module.get("LANDING_DESCRIPTION") or "").strip()
+    seo = {
+        "home": "Радар — мониторинг городских угроз, аварий ЖКХ и важных событий по вашим адресам.",
+        "privacy": "Политика конфиденциальности Радара: какие данные хранятся, как используются и как удаляются.",
+        "terms": "Пользовательское соглашение Радара: правила использования, бесплатные и платные функции.",
+    }
+    title = {
+        "home": "Радар — город под наблюдением",
+        "privacy": "Политика конфиденциальности — Радар",
+        "terms": "Пользовательское соглашение — Радар",
+    }[page]
     sales_url = vpnbot.bot_url()
     if versions is None:
         try:
@@ -67,8 +83,8 @@ def render_landing_page(bot_username: str = "", public_url: str = "",
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#05070a" />
-  <meta name="description" content="Радар — мониторинг городских угроз, аварий ЖКХ и важных событий по вашим адресам." />
-  <title>Радар — город под наблюдением</title>
+  <meta name="description" content="{html.escape(seo[page], quote=True)}" />
+  <title>{html.escape(title, quote=True)}</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='27' fill='none' stroke='%23f5a623' stroke-width='4'/%3E%3Cpath d='M32 32L54 16M32 5v54M5 32h54' stroke='%23f5a623' stroke-width='3'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/landing/landing.css?v={VERSION}" />
 </head>

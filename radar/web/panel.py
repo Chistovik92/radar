@@ -192,7 +192,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.14 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -200,7 +200,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.1.13 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.1.14 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -779,7 +779,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.14 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -1001,7 +1001,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.1.13 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.1.14 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -1294,7 +1294,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.1.13.</p>'
+        'ваш вариант Мультивселенной #6.1.14.</p>'
         + (
             '<p><a class="btn" href="/support-tickets">💬 Ответы на тикеты · чат поддержки</a></p>'
             if support_tickets.available() and roles.is_moderator(user.get("role"))
@@ -1668,7 +1668,7 @@ def _sources_body(session, message: str = "", failed: str = "") -> str:
 
     Правка открыта модератору — ровно как в боте. Панель повторяет права
     бота, а не расширяет их: иначе роль означала бы разное в двух местах.
-    С 6.1.13 правка источников на сервере — за суперадминистратором:
+    С 6.1.14 правка источников на сервере — за суперадминистратором:
     пресеты крупных городов теперь заливаются кодом, и право убрать или
     добавить такой источник должно быть у одного человека, а не у всякого
     модератора. Модератор по-прежнему видит список и разбирает очередь
@@ -2882,7 +2882,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.14 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'
@@ -3039,7 +3039,7 @@ async def create_app() -> Any:
     # PUBLIC PAGES (no auth required)
     # ============================================================
 
-    async def landing_page(request):
+    async def landing_page(request, page: str = "home"):
         """Public landing page with Hero, Features, TG Login Widget, etc."""
         from .. import github_releases, secrets as secrets_module
 
@@ -3052,22 +3052,32 @@ async def create_app() -> Any:
 
         versions = await github_releases.load_versions()
         content = await landing.load_content()
-        html_content = landing.render_landing_page(bot_username["value"], public, content, versions)
+        html_content = landing.render_landing_page(
+            bot_username["value"], public, content, versions, page=page,
+        )
         return web.Response(text=html_content, content_type="text/html",
             headers=_security_headers()
         )
 
+    def wants_fallback(request) -> bool:
+        """Резервная серверная страница без JavaScript: ?fallback=1."""
+        return request.rel_url.query.get("fallback", "").lower() in ("1", "true", "yes")
+
     async def privacy_page(request):
-        """Собственная политика «Радара» в статичном HTML для Platega."""
-        return web.Response(text=public_pages.render_privacy_page(), content_type="text/html",
-            headers=_security_headers()
-        )
+        """Лендинг политики; без JS — статичный HTML для модерации Platega."""
+        if wants_fallback(request):
+            return web.Response(text=public_pages.render_privacy_page(), content_type="text/html",
+                headers=_security_headers()
+            )
+        return await landing_page(request, "privacy")
 
     async def terms_page(request):
-        """Собственное соглашение «Радара» в статичном HTML для Platega."""
-        return web.Response(text=public_pages.render_terms_page(), content_type="text/html",
-            headers=_security_headers()
-        )
+        """Лендинг соглашения; без JS — статичный HTML для модерации Platega."""
+        if wants_fallback(request):
+            return web.Response(text=public_pages.render_terms_page(), content_type="text/html",
+                headers=_security_headers()
+            )
+        return await landing_page(request, "terms")
 
     async def support_page(request):
         """Support page — SPA-оболочка лендинга (React Router)."""

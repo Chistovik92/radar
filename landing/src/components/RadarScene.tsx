@@ -48,20 +48,23 @@ function Scene({ hydra, reducedMotion, assimilation, nodes, compact }: SceneProp
 
 export default function RadarScene(props: SceneProps) {
   const compact = Boolean(props.compact);
-  const sceneProps = { ...props, reducedMotion: props.reducedMotion || compact };
+  // 6.1.14: «лёгкий» режим на телефонах больше не замораживает сцену.
+  // frameloop='always' нужен для useFrame; убраны только тяжёлые слои
+  // (постпроцессинг, астероиды, хеликерьер) и снижены DPR/число звёзд.
+  // prefers-reduced-motion по-прежнему останавливает движение полностью.
   return (
     <>
       <Canvas
         className="radar-canvas"
         camera={{ position: [0, 3.4, 14.5], fov: 46, near: 0.1, far: 100 }}
         dpr={compact ? [1, 1.1] : [1, 1.55]}
-        frameloop={sceneProps.reducedMotion ? 'demand' : 'always'}
+        frameloop={props.reducedMotion ? 'demand' : 'always'}
         gl={{ antialias: false, alpha: false, powerPreference: compact ? 'low-power' : 'high-performance' }}
       >
-        <Scene {...sceneProps} compact={compact} />
+        <Scene {...props} compact={compact} />
       </Canvas>
       <div className="scene-branch-stamp" aria-hidden="true">
-        ВАРИАНТ РАДАРА #6.1.13 · MULTIVERSE BRANCH · {props.hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'Щ.И.Т. // КВАДЖЕТ-КАНАЛ'}
+        ВАРИАНТ РАДАРА #6.1.14 · MULTIVERSE BRANCH · {props.hydra ? 'H.Y.D.R.A. // АССИМИЛЯЦИЯ' : 'Щ.И.Т. // КВАДЖЕТ-КАНАЛ'}
       </div>
     </>
   );

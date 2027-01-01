@@ -154,19 +154,28 @@ class LandingPayloadTests(unittest.TestCase):
 
 
 class StaticFrontendTests(unittest.TestCase):
-    def test_privacy_and_terms_are_not_spa_routes_or_links(self) -> None:
+    def test_privacy_and_terms_are_spa_routes_with_server_fallback(self) -> None:
         source_dir = Path(ROOT) / "landing" / "src"
         main = (source_dir / "main.tsx").read_text(encoding="utf-8")
-        self.assertNotIn("Privacy", main)
-        self.assertNotIn("Terms", main)
-        self.assertNotIn('path="/privacy"', main)
-        self.assertNotIn('path="/terms"', main)
+        self.assertIn('path="/privacy"', main)
+        self.assertIn('path="/terms"', main)
+        self.assertIn("Documents", main)
+        docs = (source_dir / "pages" / "Documents.tsx").read_text(encoding="utf-8")
+        self.assertIn("siteAnchor(config.publicUrl)", docs)
+        # Юридические тексты без отсылок: оформление лендинга отдельно.
+        for marker in ("Щ.И.Т.", "Г.И.Д.Р.А.", "SHIELD", "ХЕЛИКЕРЬЕР"):
+            self.assertNotIn(marker, docs)
         for relative in ("App.tsx", "components/PageLayout.tsx"):
             source = (source_dir / relative).read_text(encoding="utf-8")
-            self.assertNotIn('to="/privacy"', source)
-            self.assertNotIn('to="/terms"', source)
             self.assertIn('href="/privacy"', source)
             self.assertIn('href="/terms"', source)
+        panel = (Path(ROOT) / "radar" / "web" / "panel.py").read_text(encoding="utf-8")
+        self.assertIn("wants_fallback(request)", panel)
+        self.assertIn("?fallback=1", panel)
+        self.assertIn("return await landing_page(request, \"privacy\")", panel)
+        self.assertIn("return await landing_page(request, \"terms\")", panel)
+        self.assertIn("public_pages.render_privacy_page()", panel)
+        self.assertIn("public_pages.render_terms_page()", panel)
 
     def test_downloads_and_projects_consume_every_schema_field(self) -> None:
         pages_dir = Path(ROOT) / "landing" / "src" / "pages"

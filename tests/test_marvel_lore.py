@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Проверочная инфраструктура темы Щ.И.Т. / Г.И.Д.Р.А. / Мультивселенной (6.1.13).
+"""Проверочная инфраструктура темы Щ.И.Т. / Г.И.Д.Р.А. / Мультивселенной (6.1.14).
 
 Тесты закрепляют presence устойчивых маркеров во всех обязательных зонах и
 инварианты безопасности: серверный рендер /privacy и /terms, отсутствие
-dangerouslySetInnerHTML в прикладном бандле лендинга, версию 6.1.13.
+dangerouslySetInnerHTML в прикладном бандле лендинга, версию 6.1.14.
 Проверки намеренно опираются на маркеры, а не на точные фразы, чтобы
 оставаться зелёными при доработке формулировок другими агентами.
 """
@@ -40,7 +40,7 @@ CODE_17 = ("КОД_17", "CODE_17")
 CLEARANCE = ("УРОВЕНЬ ДОПУСКА", "УРОВНИ ДОПУСКА", "CLEARANCE")
 HELICARRIER = ("Хеликерьер", "ХЕЛИКЕРЬЕР", "HELICARRIER")
 PROMO_GROUP = SHIELD, HYDRA, MULTIVERSE, ZOLA, CODE_17, CLEARANCE, HELICARRIER
-VERSION = "6.1.13"
+VERSION = "6.1.14"
 
 
 def read(*parts: str) -> str:
@@ -172,13 +172,15 @@ class BotLore(unittest.TestCase):
 
 
 class Invariants(unittest.TestCase):
-    def test_privacy_and_terms_stay_server_rendered(self) -> None:
+    def test_privacy_and_terms_are_spa_with_server_fallback(self) -> None:
         pages_dir = os.path.join(ROOT, "landing", "src", "pages")
-        self.assertFalse(os.path.exists(os.path.join(pages_dir, "Privacy.tsx")))
-        self.assertFalse(os.path.exists(os.path.join(pages_dir, "Terms.tsx")))
+        self.assertTrue(os.path.exists(os.path.join(pages_dir, "Documents.tsx")))
         public = read("radar", "web", "public_pages.py")
         self.assertIn("render_privacy_page", public)
         self.assertIn("render_terms_page", public)
+        panel = read("radar", "web", "panel.py")
+        self.assertIn("wants_fallback(request)", panel)
+        self.assertIn("?fallback=1", panel)
 
     def test_app_bundle_does_not_use_dangerously_set_inner_html(self) -> None:
         self.assertNotIn("dangerouslySetInnerHTML", app_bundle())

@@ -128,7 +128,7 @@ async def _with_storage(action: Callable[[], Any]) -> Any:
 # --------------------------------------------------------------------------
 
 def _sanitize_sources(args) -> int:
-    """Убрать мусор из cookies, попавший в каналы до 5.9.0.1 (6.1.13)."""
+    """Убрать мусор из cookies, попавший в каналы до 5.9.0.1 (6.1.14)."""
     from . import sourceedit as se, storage
 
     async def run():
