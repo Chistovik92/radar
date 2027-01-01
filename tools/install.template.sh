@@ -3402,7 +3402,9 @@ if [ "$RECREATE_ENV" = true ]; then
         ask "  ID группы поддержки с топиками (Enter — без группы): " IN_SUPPORT_GROUP '^-?[0-9]{5,}$' no
     fi
     ask "  Город по умолчанию [Саратов]: " IN_CITY '.+' no
-    echo "  Наборы источников: saratov, moscow, spb, kazan, samara (через запятую)"
+    echo "  Наборы источников: saratov, moscow, spb, kazan, samara, ekb, krasnodar,"
+    echo "                     sochi, novosibirsk, nizhny, chelyabinsk, ufa, rostov,"
+    echo "                     perm, voronezh, volgograd, krasnoyarsk (через запятую)"
     ask "  Какие подключить [saratov]: " IN_PRESET '^[a-z, ]+$' no
     : "${IN_TZ:=Europe/Saratov}"
     : "${IN_CITY:=Саратов}"

@@ -147,7 +147,7 @@ async def queue(call: CallbackQuery, role: str, user: dict) -> None:
 
 @router.callback_query(F.data.in_({"src:approve", "src:reject"}))
 async def decide(call: CallbackQuery, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     items = storage.pending()
@@ -181,7 +181,7 @@ async def show_list(call: CallbackQuery, role: str, user: dict) -> None:
 
 @router.callback_query(F.data == "src:add")
 async def ask_channel(call: CallbackQuery, state: FSMContext, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     await call.answer()
@@ -197,7 +197,7 @@ async def ask_channel(call: CallbackQuery, state: FSMContext, role: str, user: d
 @router.message(Form.add_channel)
 async def add_channel(message: Message, state: FSMContext, role: str, user: dict) -> None:
     await state.clear()
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         return
     added, skipped = sourceedit.add(sourceedit.TELEGRAM, message.text or "")
     await storage.save()
@@ -212,7 +212,7 @@ async def add_channel(message: Message, state: FSMContext, role: str, user: dict
 
 @router.callback_query(F.data == "src:addrss")
 async def ask_rss(call: CallbackQuery, state: FSMContext, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     await call.answer()
@@ -228,7 +228,7 @@ async def ask_rss(call: CallbackQuery, state: FSMContext, role: str, user: dict)
 @router.message(Form.add_rss)
 async def add_rss(message: Message, state: FSMContext, role: str, user: dict) -> None:
     await state.clear()
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         return
     added, _skipped = sourceedit.add(sourceedit.RSS, message.text or "")
     await storage.save()
@@ -262,7 +262,7 @@ async def export_sources(call: CallbackQuery, role: str, user: dict) -> None:
     if not _export_enabled():
         await call.answer(_t(user, "src.export_off", "Выгрузка источников отключена."), show_alert=True)
         return
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     await call.answer(_t(user, "src.preparing", "Готовлю файл…"))
@@ -287,8 +287,8 @@ async def ask_import(call: CallbackQuery, role: str, user: dict) -> None:
     if not _export_enabled():
         await call.answer(_t(user, "src.import_off", "Загрузка источников отключена."), show_alert=True)
         return
-    if not roles.is_admin(role):
-        await call.answer(_t(user, "src.import_admins", "Загрузка доступна администраторам."),
+    if not roles.can_edit_sources(role):
+        await call.answer(_t(user, "src.import_admins", "Загрузка доступна суперадминистратору."),
                           show_alert=True)
         return
     await call.answer()
@@ -305,9 +305,9 @@ async def ask_import(call: CallbackQuery, role: str, user: dict) -> None:
 
 
 async def import_sources(message: Message, role: str, user: dict) -> None:
-    if not roles.is_admin(role):
+    if not roles.can_edit_sources(role):
         await message.answer(_t(user, "src.import_denied",
-                                "⛔️ Загрузка источников доступна администраторам."))
+                                "⛔️ Загрузка источников доступна суперадминистратору."))
         return
 
     document = message.document
@@ -455,7 +455,7 @@ async def storage_repo_mark(item) -> None:
 
 @router.callback_query(F.data == "src:drop_dead")
 async def drop_dead(call: CallbackQuery, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
 

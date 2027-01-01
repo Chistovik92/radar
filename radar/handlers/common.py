@@ -291,7 +291,7 @@ async def menu_mod(call: CallbackQuery, state: FSMContext, role: str, user: dict
                "📡 <b>Источники</b>\n\n"
                "Здесь добавляются каналы и ленты, проверяется их доступность "
                "и разбирается очередь предложений от пользователей."),
-        keyboards.moderation_menu(lang),
+        keyboards.moderation_menu(lang, roles.can_edit_sources(role)),
     )
 
 

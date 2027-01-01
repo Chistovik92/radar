@@ -240,7 +240,9 @@ USER_AGENT: str = (
 ).strip()
 
 # Города, чьи наборы источников подключаются при первом запуске.
-# Доступны: saratov, moscow, spb, kazan, samara (см. radar/presets.py).
+# Доступны: saratov, moscow, spb, kazan, samara, ekb, krasnodar, sochi,
+# novosibirsk, nizhny, chelyabinsk, ufa, rostov, perm, voronezh, volgograd,
+# krasnoyarsk (см. radar/presets.py).
 SOURCE_CITIES: list[str] = _list("SOURCE_CITIES")
 
 AI_ENABLED: bool = bool(GEMINI_API_KEY)

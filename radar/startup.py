@@ -77,6 +77,18 @@ async def prepare_database() -> None:
             "раздел «Обновление с прежних версий»."
         )
     await storage.load()
+    # 6.1.13: разовая санитария мусора из cookies и сидинг пресетов.
+    # Маркеры в meta не дают рестарту воскресить то, что удалил
+    # суперадминистратор (и не дают залить пресеты повторно).
+    from radar import sourceseed
+
+    try:
+        result = await sourceseed.run()
+        if result.get("sanitize", {}).get("removed"):
+            log.info("Санитария источников: удалено %d",
+                     result["sanitize"]["removed"])
+    except Exception:  # noqa: BLE001
+        log.warning("Санитария источников не выполнена", exc_info=True)
     features.apply(await repo.load_features())
     # Чаты со своей ссылкой — для кнопки «💬 Наши чаты» в меню
     # (с 4.9.9.2). Меню синхронное и в базу само не ходит.

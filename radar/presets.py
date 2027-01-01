@@ -57,6 +57,9 @@ SARATOV = CityPreset(
         "frunz_admin", "gagarin_admin", "volzhsky_admin", "zavadm_saratov",
         # МЧС и происшествия
         "mchs_saratov", "chp_saratov", "mysaratov_radar", "saratov_24",
+        # БПЛА: молчит с сентября 2026, но канал жив — оставлен на случай
+        # возвращения сводок (проверка источников покажет «затихший»).
+        "bpla_inform",
     ],
     rss=[
         "https://www.sarbc.ru/rss",
@@ -142,7 +145,128 @@ SAMARA = CityPreset(
     ],
 )
 
-ALL: list[CityPreset] = [FEDERAL, SARATOV, MOSCOW, SPB, KAZAN, SAMARA]
+# --------------------------------------------------------------------------
+#  Крупные города РФ (с 6.1.13)
+# --------------------------------------------------------------------------
+# Все списки ниже проверены живым опросом `sourcecheck.check_all` 1 января
+# 2027: в пресет попадают только каналы и ленты, ответившие публикациями
+# за последние дни. Мёртвые и годами молчащие варианты в код не внесены —
+# ровно та ошибка, которую вычищаем из базы живого сервера в этом выпуске.
+
+EKB = CityPreset(
+    key="ekb",
+    title="Екатеринбург",
+    region="Свердловская область",
+    channels=["e1_news", "mchs66"],
+    rss=["https://www.e1.ru/rss/", "https://ura.news/rss"],
+    note="Екатеринбург и область: городские новости и сводки ГУ МЧС.",
+)
+
+KRASNODAR = CityPreset(
+    key="krasnodar",
+    title="Краснодар",
+    region="Краснодарский край",
+    channels=["kuban24", "mchs_kuban"],
+    rss=["https://www.yuga.ru/rss/", "https://kuban24.ru/rss/"],
+    note="Край и города: «Кубань 24», «Юга.ру», сводки ГУ МЧС по краю.",
+)
+
+SOCHI = CityPreset(
+    key="sochi",
+    title="Сочи",
+    region="Краснодарский край",
+    channels=["sochi_today", "mchs_sochi"],
+    rss=["https://www.yuga.ru/rss/", "https://sochi.mk.ru/rss/"],
+    note="Сочи: городской паблик и сводки МЧС, краевые ленты в придачу.",
+)
+
+NOVOSIBIRSK = CityPreset(
+    key="novosibirsk",
+    title="Новосибирск",
+    region="Новосибирская область",
+    channels=["ngs_news"],
+    rss=["https://news.ngs.ru/rss/", "https://www.nsk.kp.ru/rss/"],
+)
+
+NIZHNY = CityPreset(
+    key="nizhny",
+    title="Нижний Новгород",
+    region="Нижегородская область",
+    channels=["nizhny800", "nn_now"],
+    rss=["https://www.nn.ru/rss/", "https://newsnt.ru/rss/"],
+)
+
+CHELYABINSK = CityPreset(
+    key="chelyabinsk",
+    title="Челябинск",
+    region="Челябинская область",
+    channels=[],
+    rss=["https://www.chel.kp.ru/rss/", "https://chel.dk.ru/rss/"],
+    note="Для Челябинска пока найдены только живые RSS: телеграм-каналы "
+         "этого города в проверке 2027-01-01 не ответили.",
+)
+
+UFA = CityPreset(
+    key="ufa",
+    title="Уфа",
+    region="Башкортостан",
+    channels=["realnoevremya"],
+    rss=["https://www.ufa1.ru/rss", "https://www.bashinform.ru/rss/"],
+    note="«Реальное время» и республиканские ленты; канал освещает "
+         "Башкортостан и Татарстан.",
+)
+
+ROSTOV = CityPreset(
+    key="rostov",
+    title="Ростов-на-Дону",
+    region="Ростовская область",
+    channels=["rostov_news"],
+    rss=["https://www.donnews.ru/rss/", "https://rostov.mk.ru/rss/"],
+)
+
+PERM = CityPreset(
+    key="perm",
+    title="Пермь",
+    region="Пермский край",
+    channels=[],
+    rss=["https://www.newsko.ru/rss/", "https://perm.mk.ru/rss/"],
+    note="Живых городских Telegram-каналов в проверке не нашлось, "
+         "пресет опирается на ленты.",
+)
+
+VORONEZH = CityPreset(
+    key="voronezh",
+    title="Воронеж",
+    region="Воронежская область",
+    channels=["voronezh_today", "riavoronezh"],
+    rss=["https://riavrn.ru/rss/", "https://vrn.mk.ru/rss/"],
+)
+
+VOLGOGRAD = CityPreset(
+    key="volgograd",
+    title="Волгоград",
+    region="Волгоградская область",
+    channels=[],
+    rss=["https://www.v1.ru/rss/news.xml", "https://www.v1.ru/rss/"],
+    note="Городские и региональные новости «В1»; живых Telegram-каналов "
+         "в проверке не найдено.",
+)
+
+KRASNOYARSK = CityPreset(
+    key="krasnoyarsk",
+    title="Красноярск",
+    region="Красноярский край",
+    channels=["newslab"],
+    rss=["https://www.newslab.ru/rss/", "https://www.dela.ru/rss/"],
+    note="Канал «Newslab» затих в октябре 2026, но остаётся живым: "
+         "проверка покажет «затихший», а не «недоступный».",
+)
+
+ALL: list[CityPreset] = [
+    FEDERAL, SARATOV, MOSCOW, SPB, KAZAN, SAMARA,
+    EKB, KRASNODAR, SOCHI, NOVOSIBIRSK, NIZHNY, CHELYABINSK,
+    UFA, ROSTOV, PERM, VORONEZH, VOLGOGRAD, KRASNOYARSK,
+]
 BY_KEY = {preset.key: preset for preset in ALL}
 
 

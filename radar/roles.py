@@ -107,7 +107,19 @@ def can_edit_user(actor_role: str | None, target_role: str | None) -> bool:
 
 
 def can_moderate_sources(actor_role: str | None) -> bool:
+    """Читать список, очередь предложений и запускать проверку — модератор.
+
+    Сама правка списка (добавление, удаление, вычитка) с 6.1.13 —
+    за суперадминистратором: пресеты крупных городов заливаются кодом,
+    и менять их должен один человек. Отдельная функция ниже используется
+    обработчиками правки, чтобы панель и бот не разъехались.
+    """
     return is_moderator(actor_role)
+
+
+def can_edit_sources(actor_role: str | None) -> bool:
+    """Добавлять и удалять источники вправе только суперадминистратор."""
+    return is_superadmin(actor_role)
 
 
 def can_use_assistant(actor_role: str | None) -> bool:

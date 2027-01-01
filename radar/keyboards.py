@@ -520,33 +520,35 @@ def locations_menu(locations: Sequence[dict[str, Any]], owner: str = "") -> Inli
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def moderation_menu(lang: str = "ru") -> InlineKeyboardMarkup:
+def moderation_menu(lang: str = "ru", can_edit: bool = True) -> InlineKeyboardMarkup:
     # Переведено в 4.9.9.3 (ROADMAP, п.20: экраны модератора).
+    # С 6.1.13 кнопки правки списка показывает только суперадминистратор:
+    # модератор видит список и проверку, но не меняет дефолтные пресеты.
     def label(key: str, russian: str) -> str:
         return i18n.t(key, lang, russian)
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=label("mod.queue", "📥 Очередь источников"),
-                                  callback_data="src:queue")],
-            [InlineKeyboardButton(text=label("mod.list", "📋 Список источников"),
-                                  callback_data="src:list")],
-            [InlineKeyboardButton(text=label("mod.check", "🔍 Проверить доступность"),
-                                  callback_data="src:check")],
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=label("mod.queue", "📥 Очередь источников"),
+                              callback_data="src:queue")],
+        [InlineKeyboardButton(text=label("mod.list", "📋 Список источников"),
+                              callback_data="src:list")],
+        [InlineKeyboardButton(text=label("mod.check", "🔍 Проверить доступность"),
+                              callback_data="src:check")],
+    ]
+    if can_edit:
+        rows.extend([
             [InlineKeyboardButton(text=label("mod.add_channel", "➕ Добавить канал"),
                                   callback_data="src:add")],
             [InlineKeyboardButton(text=label("mod.add_rss", "🌐 Добавить RSS СМИ"),
                                   callback_data="src:addrss")],
-            [
-                InlineKeyboardButton(text=label("mod.export", "⬇️ Скачать список"),
-                                     callback_data="src:export"),
-                InlineKeyboardButton(text=label("mod.import", "⬆️ Загрузить список"),
-                                     callback_data="src:import"),
-            ],
-            [InlineKeyboardButton(text=label("mod.back", "◀️ К управлению"),
-                                  callback_data="menu:manage")],
-        ]
-    )
+            [InlineKeyboardButton(text=label("mod.export", "⬇️ Скачать список"),
+                                  callback_data="src:export"),
+             InlineKeyboardButton(text=label("mod.import", "⬆️ Загрузить список"),
+                                  callback_data="src:import")],
+        ])
+    rows.append([InlineKeyboardButton(text=label("mod.back", "◀️ К управлению"),
+                                      callback_data="menu:manage")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def user_card(target: str, target_role: str, actor_role: str,

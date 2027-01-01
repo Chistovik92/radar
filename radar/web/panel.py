@@ -192,7 +192,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.12 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -200,7 +200,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.1.12 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.1.13 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -779,7 +779,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.12 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -1001,7 +1001,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.1.12 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.1.13 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -1294,7 +1294,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.1.12.</p>'
+        'ваш вариант Мультивселенной #6.1.13.</p>'
         + (
             '<p><a class="btn" href="/support-tickets">💬 Ответы на тикеты · чат поддержки</a></p>'
             if support_tickets.available() and roles.is_moderator(user.get("role"))
@@ -1668,10 +1668,15 @@ def _sources_body(session, message: str = "", failed: str = "") -> str:
 
     Правка открыта модератору — ровно как в боте. Панель повторяет права
     бота, а не расширяет их: иначе роль означала бы разное в двух местах.
+    С 6.1.13 правка источников на сервере — за суперадминистратором:
+    пресеты крупных городов теперь заливаются кодом, и право убрать или
+    добавить такой источник должно быть у одного человека, а не у всякого
+    модератора. Модератор по-прежнему видит список и разбирает очередь
+    предложений в боте.
     """
     from .. import sourceedit as se
 
-    editable = roles.is_moderator(session.role)
+    editable = roles.is_superadmin(session.role)
     token = auth.csrf_token(session)
 
     def rows(kind: str, items: list[str]) -> str:
@@ -2877,7 +2882,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.12 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'
@@ -3449,7 +3454,7 @@ async def create_app() -> Any:
     async def sources_add(request):
         from .. import sourceedit as se
 
-        session, data = await _guarded_form(request, "moderator")
+        session, data = await _guarded_form(request, "superadmin")
         kind = str(data.get("kind", ""))
         if kind not in se.KINDS:
             raise web.HTTPFound("/sources?err=Неизвестный вид источника")
@@ -3473,7 +3478,7 @@ async def create_app() -> Any:
     async def sources_remove(request):
         from .. import sourceedit as se
 
-        session, data = await _guarded_form(request, "moderator")
+        session, data = await _guarded_form(request, "superadmin")
         kind = str(data.get("kind", ""))
         value = str(data.get("value", ""))
         if se.remove(kind, value):

@@ -23,12 +23,72 @@ from __future__ import annotations
 import logging
 import re
 
-from . import storage
+from . import presets, storage
 
 log = logging.getLogger("radar.sourceedit")
 
 # Ограничения Telegram: латиница, цифры и подчёркивание, от пяти знаков.
 CHANNEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+
+# --------------------------------------------------------------------------
+#  Мусор из cookies (баг загрузки файлов до 5.9.0.1)
+# --------------------------------------------------------------------------
+# До 5.9.0.1 документ, присланный после /cookies, перехватывал обработчик
+# источников: Netscape-cookies.txt разбирался как список каналов, и имена
+# параметров (`PHPSESSID`, `csrf_token`, `isAuthorized`, …) проходили
+# CHANNEL_RE и оседали в базе. Саму маршрутизацию починили в 5.9.0.1, но
+# уже записанные строки остались: на живом сервере 6.1.12 их было 54 из 70.
+#
+# Санитария не гадает по сети: удаляем только точные имена из того самого
+# файла cookies (список закреплён по дампу сервера 2027-01-01), плюс
+# общий признак «имя параметра/куки, а не канал». Ручные источники и всё,
+# что входит в пресеты городов, не трогаем — суперадминистратор волен
+# добавлять и удалять источники сам.
+
+COOKIE_NAMES: frozenset[str] = frozenset({
+    "TRUE", "true", "bundles", "timeslot", "weather", "saratov", "suggest",
+    "assets", "hist_info", "images", "pogoda", "geoip", "from", "uniqueuid",
+    "granted", "PHPSESSID", "language", "yandex_login", "True", "color_mode",
+    "hhtoken", "dspid", "PremiumRT", "GeoIP", "cookieon", "FCCDCF",
+    "isAuthorized", "device_id", "token", "csrf_token", "cookieBar", "affise",
+    "portal", "currency", "source", "referral", "ssdtp", "telegram", "timezone",
+    "CSRF_TOKEN", "recommend_id", "ssoId", "recentapps", "priceType",
+    "Session_id", "dflow", "fsuid", "sharing", "chash", "Cookie_check",
+    "isAuth", "social_banner", "region", "deeplink",
+})
+
+# Общий признак: camelCase/PascalCase с «_» и технические суффиксы cookies.
+_COOKIE_HINT = re.compile(
+    r"(?:session|sessid|token|cookie|csrf|auth|device|affise|referral|"
+    r"geoip|timezone|uniqueuid|deeplink|recentapps|hist_info|color_mode|"
+    r"priceType|social_banner|Cookie_check|premium|granted|language)",
+    re.I,
+)
+
+KNOWN_REFS: frozenset[str] = frozenset(
+    name
+    for preset in presets.ALL
+    for name in preset.channels
+)
+
+
+def suspicious_ref(ref: str) -> bool:
+    """Похоже ли имя Telegram-канала на параметр из cookies."""
+    if ref in COOKIE_NAMES:
+        return True
+    if ref in KNOWN_REFS:
+        return False
+    return bool(_COOKIE_HINT.search(ref))
+
+
+def sanitize(refs: list[str]) -> list[str]:
+    """Возвращает мусорные ref'ы телеграм-каналов для удаления.
+
+    Не меняет список сама: вызывающий решает, показывать ли план и
+    сохранять ли правку (CLI с --yes, старт бота — с записью в журнал).
+    """
+    return [ref for ref in refs if not CHANNEL_RE.match(ref) or suspicious_ref(ref)]
+
 
 # Сообщество ВКонтакте: короткое имя либо club/public с числом.
 VK_RE = re.compile(r"^[A-Za-z0-9_.]{2,64}$")
@@ -115,7 +175,9 @@ def add(kind: str, text: str) -> tuple[list[str], list[str]]:
         if not raw.strip():
             continue
         value = normalize(kind, raw)
-        if valid(kind, value) and value not in bucket:
+        if (valid(kind, value)
+                and not (kind == TELEGRAM and suspicious_ref(value))
+                and value not in bucket):
             bucket.append(value)
             added.append(value)
         else:

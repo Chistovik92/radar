@@ -13,7 +13,32 @@
 from __future__ import annotations
 
 from .. import __version__ as VERSION
+
 # PAGE_STYLE local
+
+# Адрес сайта не вшит в код: хост может меняться, а документы обязанны
+# ссылаться на тот же адрес, на котором их смотрит проверка платёжной
+# системы. Берем WEB_PUBLIC_URL из .env (тот же источник, что и лендинг
+# для Telegram Login Widget); SHORT_BASE_URL — запасной вариант на случай
+# установки без публичной панели. Host из запроса не используем: он
+# клиентский и позволяет подменить адрес авторизации.
+from .. import secrets as _secrets
+
+
+def site_display() -> str:
+    """Домен сайта для текста документов, без схемы и завершающего слэша."""
+    url = (_secrets.get("WEB_PUBLIC_URL") or "").strip()
+    url = url or (_secrets.get("SHORT_BASE_URL") or "").strip()
+    url = url.rstrip("/")
+    if "://" in url:
+        url = url.split("://", 1)[1]
+    return url.split("/")[0]
+
+
+def site_link() -> str:
+    """Тот же адрес в виде ссылки на главную страницу."""
+    domain = site_display()
+    return f'<a href="/">{domain}</a>' if domain else '<a href="/">Сервис</a>'
 
 # Общие стили для публичных страниц (оформление лендинга, 6.1.12).
 # Палитра и каркас повторяют landing/src/styles.css + PageLayout, но страницы
@@ -270,7 +295,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 
 PRIVACY_CONTENT = """
 <div class="doc-intro">
-<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель <a href="/">radar-project.ru</a> (далее — «Сервис») для мониторинга городских угроз и аварий ЖКХ.</p>
+<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель {SITE_LINK} (далее — «Сервис») для мониторинга городских угроз и аварий ЖКХ.</p>
 <p><strong>Автор:</strong> SecretHero<br><strong>Версия:</strong> {VERSION} (ноябрь 2026)</p>
 </div>
 
@@ -339,13 +364,13 @@ PRIVACY_CONTENT = """
 
 TERMS_CONTENT = """
 <div class="doc-intro">
-<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель <a href="/">radar-project.ru</a> (далее — «Сервис»).<br>
+<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель {SITE_LINK} (далее — «Сервис»).<br>
 <strong>Автор:</strong> SecretHero<br>
 <strong>Версия:</strong> {VERSION} (ноябрь 2026)</p>
 </div>
 
 <div class="doc-section"><h2>1. Общие положения</h2>
-<p>1.1. Настоящее Пользовательское соглашение (далее — «Соглашение») регулирует порядок использования онлайн-сервиса «Радар» — бота <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панели <a href="/">radar-project.ru</a> (далее — «Сервис»), предоставляемого Администрацией.</p>
+<p>1.1. Настоящее Пользовательское соглашение (далее — «Соглашение») регулирует порядок использования онлайн-сервиса «Радар» — бота <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панели {SITE_LINK} (далее — «Сервис»), предоставляемого Администрацией.</p>
 <p>1.2. Используя Сервис, включая запуск бота, ввод команды /start, регистрацию, оплату услуг или получение доступа к материалам, Пользователь подтверждает, что полностью ознакомился с условиями настоящего Соглашения и принимает их в полном объёме.</p>
 <p>1.3. В случае несогласия с условиями Соглашения Пользователь обязан прекратить использование Сервиса.</p>
 </div>
@@ -621,13 +646,21 @@ def _render_page(title: str, subtitle: str, content: str) -> str:
     # import на уровне модуля замкнул бы цикл).
     from .panel import PAGE_STYLE  # noqa: F401  (подстановка ниже)
 
+    # Адрес сайта подставляем при каждом рендере, а не при импорте модуля:
+    # .env правится из панели, и документы должны увидеть новый адрес
+    # без перезапуска. Юридические тексты при этом остаются без отсылок
+    # к МАРВЕЛ — оформление страницы меняется отдельно от содержания.
+    content = (content
+               .replace("{SITE_LINK}", site_link())
+               .replace("{SITE}", site_display())
+               .replace("{VERSION}", VERSION))
     # Нельзя применять str.format ко всему HTML: фигурные скобки в JS и CSS
     # являются кодом, а не placeholders. Подставляем только известные имена.
     page = PAGE_TEMPLATE
     for key, value in {
         "title": title,
         "subtitle": subtitle,
-        "content": content.replace("{VERSION}", VERSION),
+        "content": content,
         "VERSION": VERSION,
         "PAGE_STYLE": PAGE_STYLE,
         "PUBLIC_STYLE": PUBLIC_STYLE,

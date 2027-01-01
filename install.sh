@@ -7,7 +7,7 @@
 # --------------------------------------------------------------------------
 
 #
-# Система «Радар» v6.1.12 — автономный установщик.
+# Система «Радар» v6.1.13 — автономный установщик.
 #
 #   Надёжный способ — сначала скачать, потом запустить:
 #     curl -fsSLo radar-install.sh https://raw.githubusercontent.com/Chistovik92/radar/main/install.sh
@@ -47,7 +47,7 @@ radar_installer_main() {
 
 set -Eeuo pipefail
 
-VERSION="6.1.12"
+VERSION="6.1.13"
 APP_DIR="${RADAR_HOME:-$HOME/radar_bot}"
 IMAGE_NAME="${RADAR_IMAGE:-radar_image}"
 CONTAINER_NAME="${RADAR_CONTAINER:-radar_container}"
@@ -3104,7 +3104,7 @@ fi
 chown -R 1000:1000 "$APP_DIR/data" 2>/dev/null || chmod -R u+rwX,g+rwX,o-rwx "$APP_DIR/data"
 
 mkdir -p "licenses" "migrations" "migrations/versions" "multitool" "multitool/linkcheck" "radar" "radar/db" "radar/handlers" "radar/platforms" "radar/web" "radar/web/static/landing" "support" "support/core" "support/db" "support/handlers" "tools"
-FILE_COUNT=223
+FILE_COUNT=224
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "requirements.txt"
 cat > "requirements.txt" <<'RADAR_FILE_00'
 aiogram>=3.13,<4
@@ -3828,7 +3828,7 @@ cat > "radar/__init__.py" <<'RADAR_FILE_08'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-__version__ = "6.1.12"
+__version__ = "6.1.13"
 __author__ = "SecretHero"
 __license__ = "GPL-3.0"
 __url__ = "https://github.com/Chistovik92/radar"
@@ -4081,7 +4081,9 @@ USER_AGENT: str = (
 ).strip()
 
 # Города, чьи наборы источников подключаются при первом запуске.
-# Доступны: saratov, moscow, spb, kazan, samara (см. radar/presets.py).
+# Доступны: saratov, moscow, spb, kazan, samara, ekb, krasnodar, sochi,
+# novosibirsk, nizhny, chelyabinsk, ufa, rostov, perm, voronezh, volgograd,
+# krasnoyarsk (см. radar/presets.py).
 SOURCE_CITIES: list[str] = _list("SOURCE_CITIES")
 
 AI_ENABLED: bool = bool(GEMINI_API_KEY)
@@ -4653,7 +4655,19 @@ def can_edit_user(actor_role: str | None, target_role: str | None) -> bool:
 
 
 def can_moderate_sources(actor_role: str | None) -> bool:
+    """Читать список, очередь предложений и запускать проверку — модератор.
+
+    Сама правка списка (добавление, удаление, вычитка) с 6.1.13 —
+    за суперадминистратором: пресеты крупных городов заливаются кодом,
+    и менять их должен один человек. Отдельная функция ниже используется
+    обработчиками правки, чтобы панель и бот не разъехались.
+    """
     return is_moderator(actor_role)
+
+
+def can_edit_sources(actor_role: str | None) -> bool:
+    """Добавлять и удалять источники вправе только суперадминистратор."""
+    return is_superadmin(actor_role)
 
 
 def can_use_assistant(actor_role: str | None) -> bool:
@@ -4817,6 +4831,12 @@ from radar import config
 # «Из прошлых версий» дописывались друг к другу и дублировались, а название
 # базы было вписано жестко — при переходе на SQLite оно стало враньем.
 RELEASES: list[tuple[str, list[str]]] = [
+    ("6.1.13", [
+        "🌐 <b>Адрес сайта не вшит в код.</b> Страницы <code>/privacy</code> и <code>/terms</code> берут адрес из <code>WEB_PUBLIC_URL</code> (запасной <code>SHORT_BASE_URL</code>) при каждом рендере: документы ссылаются на тот же адрес, на который установлена лицензия и который смотрит модерация Platega. Host из запроса не используется.",
+        "🧹 <b>Вычитка источников и пресеты крупных городов.</b> Разбор живого сервера нашёл 54 мусорных канала — имена параметров cookies, попавшие в базу через баг загрузки файлов до 5.9.0.1; все 54 удалены, 16 рабочих источников (9 Telegram, 7 RSS) оставлены нетронутыми. <code>sourceedit</code> теперь отклоняет подозрительные ref'ы, разовая санитария при старте и команда <code>sources sanitize</code> закрывают путь бага; VK и ручные источники не затрагиваются.",
+        "🏙 <b>Пресеты по умолчанию для крупных городов РФ.</b> Добавлены Екатеринбург, Краснодарский край, Сочи, Новосибирск, Нижний Новгород, Челябинск, Уфа, Ростов-на-Дону, Пермь, Воронеж, Волгоград, Красноярск; обновлены Саратов, Москва и МО, Санкт-Петербург и ЛО, Казань и Татарстан, Самара и область. <code>sourceseed</code> один раз заливает пресеты <code>SOURCE_CITIES</code> плюс федеральные источники с маркером в meta — удаление суперадминистратором рестарт не воскрешает.",
+        "🔐 <b>Правка источников — только суперадминистратор.</b> <code>roles.can_edit_sources()</code>, защита форм <code>_guarded_form(request, \"superadmin\")</code> и скрытие кнопок правки в боте и панели; модератор сохраняет чтение, очередь и проверку источников.",
+    ]),
     ("6.1.12", [
         "🧪 <b>Тариф «Неделя» переименован в Trial.</b> Под блоком тарифов VPN добавлено примечание: <code>trial = 3 дня пробного периода и ограничение трафика в 20Gb на 1 устройство</code>.",
         "💱 <b>Учёт колеблющегося курса Telegram Stars.</b> Цена одной звезды зависит от площадки покупки (от 1,39 ₽ до 2,13 ₽ за 1 ⭐); для пересчёта взято среднее значение 1,76 ₽ за 1 ⭐, а на лендинге рядом с ценами выведено предупреждение о зависимости цены от площадки. Округление пересчёта на сервере и в лендинге приведено к единому правилу.",
@@ -8434,6 +8454,9 @@ SARATOV = CityPreset(
         "frunz_admin", "gagarin_admin", "volzhsky_admin", "zavadm_saratov",
         # МЧС и происшествия
         "mchs_saratov", "chp_saratov", "mysaratov_radar", "saratov_24",
+        # БПЛА: молчит с сентября 2026, но канал жив — оставлен на случай
+        # возвращения сводок (проверка источников покажет «затихший»).
+        "bpla_inform",
     ],
     rss=[
         "https://www.sarbc.ru/rss",
@@ -8519,7 +8542,128 @@ SAMARA = CityPreset(
     ],
 )
 
-ALL: list[CityPreset] = [FEDERAL, SARATOV, MOSCOW, SPB, KAZAN, SAMARA]
+# --------------------------------------------------------------------------
+#  Крупные города РФ (с 6.1.13)
+# --------------------------------------------------------------------------
+# Все списки ниже проверены живым опросом `sourcecheck.check_all` 1 января
+# 2027: в пресет попадают только каналы и ленты, ответившие публикациями
+# за последние дни. Мёртвые и годами молчащие варианты в код не внесены —
+# ровно та ошибка, которую вычищаем из базы живого сервера в этом выпуске.
+
+EKB = CityPreset(
+    key="ekb",
+    title="Екатеринбург",
+    region="Свердловская область",
+    channels=["e1_news", "mchs66"],
+    rss=["https://www.e1.ru/rss/", "https://ura.news/rss"],
+    note="Екатеринбург и область: городские новости и сводки ГУ МЧС.",
+)
+
+KRASNODAR = CityPreset(
+    key="krasnodar",
+    title="Краснодар",
+    region="Краснодарский край",
+    channels=["kuban24", "mchs_kuban"],
+    rss=["https://www.yuga.ru/rss/", "https://kuban24.ru/rss/"],
+    note="Край и города: «Кубань 24», «Юга.ру», сводки ГУ МЧС по краю.",
+)
+
+SOCHI = CityPreset(
+    key="sochi",
+    title="Сочи",
+    region="Краснодарский край",
+    channels=["sochi_today", "mchs_sochi"],
+    rss=["https://www.yuga.ru/rss/", "https://sochi.mk.ru/rss/"],
+    note="Сочи: городской паблик и сводки МЧС, краевые ленты в придачу.",
+)
+
+NOVOSIBIRSK = CityPreset(
+    key="novosibirsk",
+    title="Новосибирск",
+    region="Новосибирская область",
+    channels=["ngs_news"],
+    rss=["https://news.ngs.ru/rss/", "https://www.nsk.kp.ru/rss/"],
+)
+
+NIZHNY = CityPreset(
+    key="nizhny",
+    title="Нижний Новгород",
+    region="Нижегородская область",
+    channels=["nizhny800", "nn_now"],
+    rss=["https://www.nn.ru/rss/", "https://newsnt.ru/rss/"],
+)
+
+CHELYABINSK = CityPreset(
+    key="chelyabinsk",
+    title="Челябинск",
+    region="Челябинская область",
+    channels=[],
+    rss=["https://www.chel.kp.ru/rss/", "https://chel.dk.ru/rss/"],
+    note="Для Челябинска пока найдены только живые RSS: телеграм-каналы "
+         "этого города в проверке 2027-01-01 не ответили.",
+)
+
+UFA = CityPreset(
+    key="ufa",
+    title="Уфа",
+    region="Башкортостан",
+    channels=["realnoevremya"],
+    rss=["https://www.ufa1.ru/rss", "https://www.bashinform.ru/rss/"],
+    note="«Реальное время» и республиканские ленты; канал освещает "
+         "Башкортостан и Татарстан.",
+)
+
+ROSTOV = CityPreset(
+    key="rostov",
+    title="Ростов-на-Дону",
+    region="Ростовская область",
+    channels=["rostov_news"],
+    rss=["https://www.donnews.ru/rss/", "https://rostov.mk.ru/rss/"],
+)
+
+PERM = CityPreset(
+    key="perm",
+    title="Пермь",
+    region="Пермский край",
+    channels=[],
+    rss=["https://www.newsko.ru/rss/", "https://perm.mk.ru/rss/"],
+    note="Живых городских Telegram-каналов в проверке не нашлось, "
+         "пресет опирается на ленты.",
+)
+
+VORONEZH = CityPreset(
+    key="voronezh",
+    title="Воронеж",
+    region="Воронежская область",
+    channels=["voronezh_today", "riavoronezh"],
+    rss=["https://riavrn.ru/rss/", "https://vrn.mk.ru/rss/"],
+)
+
+VOLGOGRAD = CityPreset(
+    key="volgograd",
+    title="Волгоград",
+    region="Волгоградская область",
+    channels=[],
+    rss=["https://www.v1.ru/rss/news.xml", "https://www.v1.ru/rss/"],
+    note="Городские и региональные новости «В1»; живых Telegram-каналов "
+         "в проверке не найдено.",
+)
+
+KRASNOYARSK = CityPreset(
+    key="krasnoyarsk",
+    title="Красноярск",
+    region="Красноярский край",
+    channels=["newslab"],
+    rss=["https://www.newslab.ru/rss/", "https://www.dela.ru/rss/"],
+    note="Канал «Newslab» затих в октябре 2026, но остаётся живым: "
+         "проверка покажет «затихший», а не «недоступный».",
+)
+
+ALL: list[CityPreset] = [
+    FEDERAL, SARATOV, MOSCOW, SPB, KAZAN, SAMARA,
+    EKB, KRASNODAR, SOCHI, NOVOSIBIRSK, NIZHNY, CHELYABINSK,
+    UFA, ROSTOV, PERM, VORONEZH, VOLGOGRAD, KRASNOYARSK,
+]
 BY_KEY = {preset.key: preset for preset in ALL}
 
 
@@ -22745,7 +22889,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
         _clearance_banner(
             session.role,
             "ПЕРЕЗАПУСК ХЕЛИКЕРЬЕРА / ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ",
-            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.12 / "
+            "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / "
             "КОНТРОЛЬ ВЕТОК (TVA) · ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · КОД_17: ПОДТВЕРЖДЁН",
         ),
     ]
@@ -22753,7 +22897,7 @@ def _update_body(session, running: bool, ok: str = "", err: str = "") -> str:
     parts.append(
         '<div class="card">'
         '<p class="muted">◇ ПРОТОКОЛ ОБНОВЛЕНИЯ ХЕЛИКЕРЬЕРА · '
-        'ВЕТКА #6.1.12 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
+        'ВЕТКА #6.1.13 ПРОВЕРЕНА КОНТРОЛОМ ВЕТОК (TVA). '
         'ПЕРЕХОД В НОВУЮ ВЕТКУ МУЛЬТИВСЕЛЕННОЙ ПОДТВЕРЖДЁН КОДОМ_17. '
         'АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ ЦЕНТРОМ АУДИТА Г.И.Д.Р.А.</p>'
         f"<p>Установленная версия: <b>{html.escape(config.VERSION)}</b></p>"
@@ -23332,7 +23476,7 @@ def _wipe_body(session, ok: str = "", err: str = "") -> str:
             "ПРОТОКОЛ ПОЛНОЙ ДЕАКТИВАЦИИ ВЕТКИ",
             "СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · ЦЕНТР АУДИТА Г.И.Д.Р.А. · "
             "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
-            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.12 / КОНТРОЛЬ ВЕТОК (TVA)",
+            "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / КОНТРОЛЬ ВЕТОК (TVA)",
         ),
     ]
 
@@ -23554,7 +23698,7 @@ def _layout(title: str, body: str, active: str = "", role: str = "",
 </header>
 {subnav}
 <main>{back}<h1>{html.escape(title)}</h1>{body}</main>
-<footer class="panel-footer">ВАРИАНТ #6.1.12 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
+<footer class="panel-footer">ВАРИАНТ #6.1.13 // МУЛЬТИВСЕЛЕННАЯ · РАДАР: Щ.И.Т. // ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ</footer>
 <script>{THEME_TOGGLE}</script>
 <script>{LIVE_SCRIPT}</script>
 </body></html>"""
@@ -23847,7 +23991,7 @@ def _profile_body(user, session, message: str = "", failed: str = "") -> str:
         'target="_blank" rel="noopener">@SecretHeroSupport</a></p>'
         '<p class="muted">ОПЕРАТИВНИК НА ЛИНИИ: по вопросам оплаты, локаций '
         'и источников. АРХИВ ВЕТОК: ПРОБНАЯ ВЕТКА — '
-        'ваш вариант Мультивселенной #6.1.12.</p>'
+        'ваш вариант Мультивселенной #6.1.13.</p>'
         + (
             '<p><a class="btn" href="/support-tickets">💬 Ответы на тикеты · чат поддержки</a></p>'
             if support_tickets.available() and roles.is_moderator(user.get("role"))
@@ -24221,10 +24365,15 @@ def _sources_body(session, message: str = "", failed: str = "") -> str:
 
     Правка открыта модератору — ровно как в боте. Панель повторяет права
     бота, а не расширяет их: иначе роль означала бы разное в двух местах.
+    С 6.1.13 правка источников на сервере — за суперадминистратором:
+    пресеты крупных городов теперь заливаются кодом, и право убрать или
+    добавить такой источник должно быть у одного человека, а не у всякого
+    модератора. Модератор по-прежнему видит список и разбирает очередь
+    предложений в боте.
     """
     from .. import sourceedit as se
 
-    editable = roles.is_moderator(session.role)
+    editable = roles.is_superadmin(session.role)
     token = auth.csrf_token(session)
 
     def rows(kind: str, items: list[str]) -> str:
@@ -25430,7 +25579,7 @@ def _audit_body() -> str:
         '<p class="muted">◇ СОВЕТ Щ.И.Т. // УРОВЕНЬ ДОПУСКА 7 · '
         "ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17: ПОДТВЕРЖДЁН · "
         "ТЕРМИНАЛ ЗОЛЫ // ПРОЕКТ ИНСАЙТ · "
-        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.12 / КОНТРОЛЬ ВЕТОК (TVA) · "
+        "МУЛЬТИВСЕЛЕННАЯ: ВЕТКА #6.1.13 / КОНТРОЛЬ ВЕТОК (TVA) · "
         "АКТИВАЦИЯ H.Y.D.R.A. ПРОТОКОЛИРУЕТСЯ, СЕКРЕТНЫЙ КАНАЛ / "
         "АССИМИЛЯЦИЯ ОТКЛЮЧЕНА</p>"
         '<table><tr><th>Время</th><th>Кто</th>'
@@ -26002,7 +26151,7 @@ async def create_app() -> Any:
     async def sources_add(request):
         from .. import sourceedit as se
 
-        session, data = await _guarded_form(request, "moderator")
+        session, data = await _guarded_form(request, "superadmin")
         kind = str(data.get("kind", ""))
         if kind not in se.KINDS:
             raise web.HTTPFound("/sources?err=Неизвестный вид источника")
@@ -26026,7 +26175,7 @@ async def create_app() -> Any:
     async def sources_remove(request):
         from .. import sourceedit as se
 
-        session, data = await _guarded_form(request, "moderator")
+        session, data = await _guarded_form(request, "superadmin")
         kind = str(data.get("kind", ""))
         value = str(data.get("value", ""))
         if se.remove(kind, value):
@@ -33867,7 +34016,7 @@ return orthographicDepthToViewZ(depth,cameraNear,cameraFar);
     vec3 photon = mix(vec3(1.0, 0.95, 0.88), vec3(1.0, 0.12, 0.08), uHydra);
     gl_FragColor = vec4(photon * fresnel * 1.8, fresnel * 0.92);
   }
-`;function _j({hydra:n,reducedMotion:e}){const t=B.useRef(null),i=B.useRef(null),r=B.useRef(null),s=B.useMemo(()=>({uTime:{value:0},uHydra:{value:0}}),[]),o=B.useMemo(()=>({uHydra:{value:0}}),[]);return sl(({clock:l},u)=>{var d;t.current&&(e||(t.current.uniforms.uTime.value=l.elapsedTime),t.current.uniforms.uHydra.value=rc.damp(t.current.uniforms.uHydra.value,n?1:0,3.5,u)),i.current&&(i.current.uniforms.uHydra.value=((d=t.current)==null?void 0:d.uniforms.uHydra.value)??0),r.current&&!e&&(r.current.rotation.z=Math.sin(l.elapsedTime*.16)*.035)}),C.jsxs("group",{children:[C.jsxs("mesh",{children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("meshBasicMaterial",{color:"#000000"})]}),C.jsxs("mesh",{scale:1.025,children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("shaderMaterial",{ref:i,uniforms:o,vertexShader:yj,fragmentShader:xj,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{rotation:[-Math.PI/2,0,0],children:[C.jsx("ringGeometry",{args:[1.45,4.25,256,8]}),C.jsx("shaderMaterial",{ref:t,uniforms:s,vertexShader:gj,fragmentShader:vj,side:qi,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("group",{ref:r,children:[C.jsxs("mesh",{scale:[1,1.18,1],children:[C.jsx("torusGeometry",{args:[1.58,.025,12,160]}),C.jsx("meshBasicMaterial",{color:n?"#dc2626":"#fff3e0",transparent:!0,opacity:.72,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{scale:[1.22,1.4,1],rotation:[0,0,Math.PI/2],children:[C.jsx("torusGeometry",{args:[1.58,.012,8,128]}),C.jsx("meshBasicMaterial",{color:n?"#7f1d1d":"#ff9e00",transparent:!0,opacity:.32,depthWrite:!1,blending:$a})]})]}),C.jsx("pointLight",{color:n?"#dc2626":"#ff9e00",intensity:32,distance:18,decay:2}),C.jsx(Ry,{position:[0,-2.35,0],center:!0,distanceFactor:20,zIndexRange:[4,0],children:C.jsxs("div",{className:`singularity-tag ${n?"singularity-tag-hydra":""}`,children:[n?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"TVA / АРХИВ ВЕТОК",C.jsx("small",{children:n?"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17":"ВАРИАНТ РАДАРА #6.1.12"})]})})]})}const Sj=`
+`;function _j({hydra:n,reducedMotion:e}){const t=B.useRef(null),i=B.useRef(null),r=B.useRef(null),s=B.useMemo(()=>({uTime:{value:0},uHydra:{value:0}}),[]),o=B.useMemo(()=>({uHydra:{value:0}}),[]);return sl(({clock:l},u)=>{var d;t.current&&(e||(t.current.uniforms.uTime.value=l.elapsedTime),t.current.uniforms.uHydra.value=rc.damp(t.current.uniforms.uHydra.value,n?1:0,3.5,u)),i.current&&(i.current.uniforms.uHydra.value=((d=t.current)==null?void 0:d.uniforms.uHydra.value)??0),r.current&&!e&&(r.current.rotation.z=Math.sin(l.elapsedTime*.16)*.035)}),C.jsxs("group",{children:[C.jsxs("mesh",{children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("meshBasicMaterial",{color:"#000000"})]}),C.jsxs("mesh",{scale:1.025,children:[C.jsx("sphereGeometry",{args:[1.35,64,64]}),C.jsx("shaderMaterial",{ref:i,uniforms:o,vertexShader:yj,fragmentShader:xj,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{rotation:[-Math.PI/2,0,0],children:[C.jsx("ringGeometry",{args:[1.45,4.25,256,8]}),C.jsx("shaderMaterial",{ref:t,uniforms:s,vertexShader:gj,fragmentShader:vj,side:qi,transparent:!0,depthWrite:!1,blending:$a})]}),C.jsxs("group",{ref:r,children:[C.jsxs("mesh",{scale:[1,1.18,1],children:[C.jsx("torusGeometry",{args:[1.58,.025,12,160]}),C.jsx("meshBasicMaterial",{color:n?"#dc2626":"#fff3e0",transparent:!0,opacity:.72,depthWrite:!1,blending:$a})]}),C.jsxs("mesh",{scale:[1.22,1.4,1],rotation:[0,0,Math.PI/2],children:[C.jsx("torusGeometry",{args:[1.58,.012,8,128]}),C.jsx("meshBasicMaterial",{color:n?"#7f1d1d":"#ff9e00",transparent:!0,opacity:.32,depthWrite:!1,blending:$a})]})]}),C.jsx("pointLight",{color:n?"#dc2626":"#ff9e00",intensity:32,distance:18,decay:2}),C.jsx(Ry,{position:[0,-2.35,0],center:!0,distanceFactor:20,zIndexRange:[4,0],children:C.jsxs("div",{className:`singularity-tag ${n?"singularity-tag-hydra":""}`,children:[n?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"TVA / АРХИВ ВЕТОК",C.jsx("small",{children:n?"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17":"ВАРИАНТ РАДАРА #6.1.13"})]})})]})}const Sj=`
   uniform float uTime;
   uniform float uProgress;
   varying vec2 vUv;
@@ -34006,7 +34155,7 @@ return orthographicDepthToViewZ(depth,cameraNear,cameraFar);
 
     gl_FragColor = vec4(color, 1.0);
   }
-`;function Lj({hydra:n}){const e=B.useRef(null),t=B.useRef(null);return sl(({clock:i})=>{if(!e.current||!t.current)return;const r=i.getElapsedTime();t.current.uniforms.uTime.value=r,t.current.uniforms.uHydra.value=n?1:0;const s=12,o=.12;e.current.position.x=Math.sin(r*o)*s,e.current.position.z=Math.sin(r*o*2)*s*.5,e.current.position.y=5+Math.sin(r*o*.5)*.8;const l=Math.cos(r*o)*s*o,u=Math.cos(r*o*2)*s*o;e.current.rotation.y=Math.atan2(l,u),e.current.rotation.z=-l*.05,e.current.rotation.x=u*.03}),C.jsxs("mesh",{ref:e,position:[0,5,0],children:[C.jsx("boxGeometry",{args:[3.5,.4,2.2]}),C.jsx("shaderMaterial",{ref:t,vertexShader:Pj,fragmentShader:Ij,uniforms:{uTime:{value:0},uHydra:{value:0}},side:qi}),C.jsxs("mesh",{position:[0,.35,.2],children:[C.jsx("boxGeometry",{args:[1.2,.5,.8]}),C.jsx("meshStandardMaterial",{color:n?"#1a0505":"#1a2530",metalness:.8,roughness:.3,emissive:n?"#440000":"#002244",emissiveIntensity:.3})]}),C.jsxs("mesh",{position:[0,.21,0],children:[C.jsx("planeGeometry",{args:[3.2,1.8]}),C.jsx("meshBasicMaterial",{color:n?"#220000":"#1a3040",transparent:!0,opacity:.4})]}),C.jsx(Ry,{position:[0,.8,0],center:!0,distanceFactor:22,zIndexRange:[4,0],children:C.jsxs("div",{className:`carrier-tag ${n?"carrier-tag-hydra":""}`,children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА",C.jsx("small",{children:n?"ПЕРЕХВАТ · H.Y.D.R.A.":"БОРТ Щ.И.Т. · ПРОЕКТ: ИНСАЙТ"})]})})]})}function Dj({hydra:n,reducedMotion:e,assimilation:t,nodes:i,compact:r}){const s=B.useMemo(()=>new Ae(.0018,.0026),[]);return C.jsxs(C.Fragment,{children:[C.jsx("color",{attach:"background",args:["#030407"]}),C.jsx("fog",{attach:"fog",args:["#030407",18,42]}),C.jsx("ambientLight",{intensity:.24}),C.jsx("directionalLight",{position:[4,8,6],intensity:1.25,color:"#e2e8f0"}),C.jsxs(B.Suspense,{fallback:null,children:[C.jsx(WW,{radius:45,depth:24,count:r?500:e?900:1800,factor:2.6,saturation:.15,fade:!0,speed:e?0:.35}),C.jsx(_j,{hydra:n,reducedMotion:e}),C.jsx(Rj,{nodes:i,hydra:n,reducedMotion:e,assimilation:t,compact:r}),C.jsx(wj,{hydra:n,reducedMotion:e,assimilation:t}),!e&&C.jsx(Lj,{hydra:n}),!e&&!r&&C.jsxs(fj,{multisampling:0,children:[C.jsx(pj,{mipmapBlur:!0,intensity:n?1.35:.9,luminanceThreshold:.24,luminanceSmoothing:.55}),t?C.jsx(mj,{offset:s,radialModulation:!0,modulationOffset:.25}):C.jsx(C.Fragment,{})]})]}),C.jsx(VW,{makeDefault:!0,enablePan:!1,enableDamping:!e,dampingFactor:.055,minDistance:8,maxDistance:21,minPolarAngle:Math.PI*.23,maxPolarAngle:Math.PI*.76,autoRotate:!e,autoRotateSpeed:.18})]})}function Nj(n){const e=!!n.compact,t={...n,reducedMotion:n.reducedMotion||e};return C.jsxs(C.Fragment,{children:[C.jsx(gW,{className:"radar-canvas",camera:{position:[0,3.4,14.5],fov:46,near:.1,far:100},dpr:e?[1,1.1]:[1,1.55],frameloop:t.reducedMotion?"demand":"always",gl:{antialias:!1,alpha:!1,powerPreference:e?"low-power":"high-performance"},children:C.jsx(Dj,{...t,compact:e})}),C.jsxs("div",{className:"scene-branch-stamp","aria-hidden":"true",children:["ВАРИАНТ РАДАРА #6.1.12 · MULTIVERSE BRANCH · ",n.hydra?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"Щ.И.Т. // КВАДЖЕТ-КАНАЛ"]})]})}const z_={botUsername:"SecretHeroBot",publicUrl:"",description:"",version:"6.1.12",plans:[[30,150],[90,400],[365,1400]]};function vm(){const n=document.getElementById("radar-config");if(!(n!=null&&n.textContent))return z_;try{return{...z_,...JSON.parse(n.textContent)}}catch{return z_}}function Jf(n,e){var i;const t=(i=vm().content)==null?void 0:i[n];return t&&typeof t=="object"&&!Array.isArray(t)?t:e}const GA=["КУРЬЕР","АГЕНТ","ОПЕРАТИВНИК","АНАЛИТИК","РУКОВОДИТЕЛЬ СТАНЦИИ","ДИРЕКТОРАТ","СОВЕТ Щ.И.Т. // УРОВЕНЬ 7"];function Uj({hydra:n,eventActive:e,nodeCount:t,onLogoClick:i,onWhisper:r}){const[s,o]=B.useState(!0),[l,u]=B.useState([]),d=n?7:3,p=Jf("downloads",{client_version:"",client_release_url:""}),m=p.client_release_url||"https://github.com/Chistovik92/HydraVPN/releases",v=p.client_version?`Скачать ${p.client_version}`:"Скачать";return C.jsxs(C.Fragment,{children:[C.jsxs("header",{className:"topbar",children:[C.jsxs("button",{className:"brand-button",onClick:i,"aria-label":"Радар — системный логотип",children:[C.jsx("span",{className:"brand-mark",children:C.jsx(ec,{size:21,strokeWidth:1.7})}),C.jsx("span",{className:"brand-name",children:"РАДАР"}),C.jsx("span",{className:"brand-core",children:n?"ZOLA ALGORITHM":"TRISKELION CORE"})]}),C.jsxs("div",{className:"clearance-cluster",children:[C.jsxs("span",{className:`clearance-badge ${n?"clearance-badge-hydra":""}`,title:`Щ.И.Т. // уровень допуска ${d}: ${GA[d-1]}`,children:[C.jsx("span",{className:"clearance-dot"}),"SHIELD CLEARANCE LEVEL ",d,C.jsx("small",{children:GA[d-1]})]}),n&&C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ · ᚤ · ᛞ · ᚱ · ᚨ"})]}),C.jsxs("nav",{className:"main-nav","aria-label":"Навигация по сайту",children:[C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Статус"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"#pricing",children:"Тарифы"})]}),C.jsxs("div",{className:"entry-actions",children:[C.jsxs("a",{className:"entry-link entry-link-download",href:m,target:"_blank",rel:"noreferrer noopener","aria-label":`Скачать HydraVPN ${p.client_version}`,title:"Скачать HydraVPN из официального релиза GitHub",children:[C.jsx(pS,{size:15}),v]}),C.jsxs("a",{className:"entry-link",href:"/login",children:[C.jsx(fR,{size:15}),"Личный кабинет"]}),C.jsxs("a",{className:"entry-link entry-link-accent",href:"/login",children:[C.jsx(hR,{size:15}),"Панель управления"]})]})]}),C.jsxs("div",{className:"scene-hud","aria-hidden":"true",children:[C.jsxs("div",{className:"hud-line",children:[C.jsx(KO,{size:13}),e?"ASSIMILATION EVENT":"MONITORING ACTIVE"]}),C.jsxs("div",{className:"hud-line",children:[C.jsx(Z0,{size:13}),t," ORBITAL NODES"]}),C.jsxs("div",{className:"hud-line hud-line-quidget",children:[C.jsx(ec,{size:13}),"КВАДЖЕТ-КАНАЛ // ",n?"ПЕРЕХВАЧЕН":"ЗАЩИЩЁН"]}),C.jsxs("div",{className:"hud-line hud-line-insight",children:["ПРОЕКТ: ИНСАЙТ // ",n?"АКТИВЕН":"НАБЛЮДЕНИЕ"]}),C.jsxs("div",{className:"hud-line hud-line-carrier",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",n?"ПЕРЕХВАТ":"В ВОЗДУХЕ"]}),C.jsx("div",{className:"hud-line hud-line-branch",children:"ВАРИАНТ РАДАРА #6.1.12 · MULTIVERSE BRANCH"}),C.jsx("span",{children:"DRAG TO ORBIT · SCROLL TO EXPLORE"})]}),n&&C.jsxs("div",{className:"hydra-ribbon",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"})]}),n&&C.jsx("button",{className:"whisper-button",onClick:r,children:"// WHISPER: ELEVATOR_PROTOCOL"}),C.jsx(mE,{children:n&&s&&C.jsxs(Wv.aside,{className:"hydra-notice",initial:{opacity:0,transform:"translateY(-12px)"},animate:{opacity:1,transform:"translateY(0px)"},exit:{opacity:0,transform:"translateY(-8px)"},transition:{duration:.24,ease:[.23,1,.32,1]},role:"alert",children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть уведомление",onClick:()=>{o(!1),u(y=>[...y,Date.now(),Date.now()+1].slice(-4))},children:C.jsx(IE,{size:16})}),C.jsx("small",{children:"PROJECT INSIGHT // OVERRIDE · КОД_17"}),C.jsxs("strong",{children:["CUT OFF ONE HEAD,",C.jsx("br",{}),"TWO MORE SHALL TAKE ITS PLACE"]}),C.jsx("span",{className:"hydra-notice-line",children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ УЗЛОВ · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ"})]})}),C.jsx(mE,{children:l.map((y,M)=>C.jsxs(Wv.aside,{className:`telemetry-pop telemetry-pop-${M%2}`,initial:{opacity:0,transform:"translateY(10px) scale(0.97)"},animate:{opacity:1,transform:"translateY(0px) scale(1)"},exit:{opacity:0},transition:{duration:.2,ease:[.23,1,.32,1]},children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть телеметрию",onClick:()=>u(T=>T.filter(w=>w!==y)),children:C.jsx(IE,{size:14})}),C.jsxs("small",{children:["TELEMETRY MIRROR ",String(M+1).padStart(2,"0")]}),C.jsxs("code",{children:["NODE_REPLICATION :: ALPHA/OMEGA",C.jsx("br",{}),"INSIGHT_STATUS :: UNBOUND",C.jsx("br",{}),"CODENAME :: WINTER_SOLDIER / CODE_17"]})]},y))})]})}const Oj=[{id:"core",name:"TRISKELION-HUB",alias:"Центр мониторинга",feature:"МЧС и городские службы",radius:4.2,size:.5,speed:.11,phase:.1,tilt:.18,color:"#334155",accent:"#f59e0b",kind:"station"},{id:"archive",name:"CAMP-LEHIGH-VAULT",alias:"Архив событий",feature:"История и источники",radius:5.5,size:.65,speed:-.075,phase:1.3,tilt:-.25,color:"#44403c",accent:"#fbbf24",kind:"archive"},{id:"chrono",name:"STRUCKER-CHRONOS",alias:"Планировщик",feature:"Тихие часы и подборки",radius:6.5,size:.43,speed:.095,phase:2.7,tilt:.32,color:"#164e63",accent:"#22d3ee",kind:"relay"},{id:"weather",name:"VORMIR-RELAY",alias:"Метеорелей",feature:"Погода по координатам",radius:7.4,size:.56,speed:-.06,phase:4.1,tilt:.14,color:"#475569",accent:"#38bdf8",kind:"planet"},{id:"geo",name:"SIBERIA-1991",alias:"Географический узел",feature:"Адресное сопоставление",radius:8.2,size:.72,speed:.048,phase:5.2,tilt:-.35,color:"#3f3f46",accent:"#f59e0b",kind:"planet"},{id:"gateway",name:"TEN-RINGS-GATEWAY",alias:"Шлюз платформ",feature:"Telegram, VK, MAX, Discord",radius:9.1,size:.46,speed:-.055,phase:3.4,tilt:.26,color:"#312e81",accent:"#67e8f9",kind:"relay"}],kj=["[MONITOR] source cycle complete :: matching locations","[AI] batch classified :: cache updated","[DELIVERY] alert queue confirmed","[GEO] address index synchronized","[WEATHER] Open-Meteo relay online","[HEALTH] heartbeat persisted :: watchdog armed","[SHIELD] Щ.И.Т. / ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ :: сводка по адресам сформирована","[HELICARRIER] Хеликерьер в облаке :: синхронизация узлов ветки 6.1.x","[CLEARANCE] Уровень допуска 1 :: Щ.И.Т. Агент :: доступ к тревогам подтверждён","[QUADJET] Кваджет-канал поддержки :: пакет доставлен без потерь","[DOSSIER] Досье агента обновлено :: данные не передаются третьим лицам","[ARCHIVE] Архив Г.И.Д.Р.А. :: детектор гидратации — чисто","[MULTIVERSE] Вариант 6.1.12 :: альтернативная ветка без расхождений базы"],Fj=["[16.12.1991] WINTER_SOLDIER_PROTOCOL :: CODE_17 // TARGET: STARK_CONVOY","[ZOLA_AI] Scanning Project Insight targets: Banner_B, Strange_S, Iowa_Valedictorian...","[SEC_CHANNEL] Mitchell Carson -> Ten Rings Syndicate: Yellowjacket_Particles_Transfer [ENCRYPTED]",'[MEMORIAL_HASH] Ezekiel 25:17 — "The path of the righteous man..." [STATUS: DECEASED_OVERRIDE]',"[TRISKELION] ALEXANDER_PIERCE :: HELICARRIER_SYNC // INSIGHT_01/02/03","[ZOLA_AI] STEVEN_ROGERS :: THREAT_STATUS=SUPER_SOLDIER // NICK_FURY: COMPROMISED","[SIBERIA_1991] LONGING_RUSTED_SEVENTEEN :: WINTER_SOLDIER // COMPLIANT","[HYDRA_ARCHIVE] Г.И.Д.Р.А. :: протокол гидратации запущен в пасхалке, данные не передаются","[HELICARRIER] Хеликерьер в облаке перехвачен фракцией Г.И.Д.Р.А. [SIMULATION]","[CLEARANCE] Уровень допуска 7 :: Совет Щ.И.Т. :: запрос на отключение протокола","[MOBIUS] TVA :: варианты веток 6.1.x помечены как аномалии [MULTIVERSE]","[QUADJET] Кваджет-канал :: зашифрованный отчёт Хеликерьера #17","[ZOLA_AI] МАРИЯ ХИЛЛ / ФИЛ КОЛСОН :: досье агента запрошено [EYES_ONLY]"],Bj="тоска ржавый семнадцать рассвет печь девять добросердечный возвращение на родину один грузовой вагон",zj=["тоска","ржавый","семнадцать","рассвет","печь","девять","добросердечный","возвращение на родину","один","грузовой вагон","longing","rusted","seventeen","daybreak","furnace","nine","benign","homecoming","one","freight car","код 17","код17","code 17","code17","протокол зимний солдат","winter soldier"],Vj=["hail hydra","хайль гидра","слава гидра","гидра","архив гидра","архив г.и.д.р.а.","проект инсайт","project insight","трискелион","triskelion","уровень допуска 7","хеликерьер",Bj],WA={"/status":["[SHIELD] CLEARANCE LEVEL 3 :: АНАЛИТИК :: КВАДЖЕТ-КАНАЛ ЗАЩИЩЁН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ОРБИТА ПОДТВЕРЖДЕНА","[INSIGHT] ПРОЕКТ: ИНСАЙТ :: НАБЛЮДЕНИЕ БЕЗ АКТИВАЦИИ","[TVA] ВАРИАНТ РАДАРА #6.1.12 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН"],"/hydra":["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: ЗАПРОС КАНАЛА ОТКЛОНЁН","[SHIELD] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ТРЕБУЕТ УРОВЕНЬ 7"],"/clearance":["[SHIELD] SHIELD CLEARANCE LEVEL 1..7 :: ТЕКУЩИЙ УРОВЕНЬ 3","[SHIELD] ДОПУСК К АРХИВУ ВЕТОК TVA: ОГРАНИЧЕН"],"/branch":["[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.1.12 :: MULTIVERSE BRANCH","[TVA] АЛЬТЕРНАТИВНЫЕ ВЕТКИ: TRISKELION-ALPHA / INSIGHT-OMEGA"]},Hj=["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: УЗЛЫ ПЕРЕПОДЧИНЕНЫ","[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН","[SHIELD] SHIELD CLEARANCE LEVEL 7 :: КОНТРОЛЬ ПОТЕРЯН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ПЕРЕХВАТ Г.И.Д.Р.А.","[TVA] ВАРИАНТ РАДАРА #6.1.12 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА","[QUIDJET] КВАДЖЕТ-КАНАЛ :: СКРЫТЫЙ КАНАЛ АКТИВЕН"];function US({hydra:n,onHydra:e}){const[t,i]=B.useState(["[BOOT] RADAR CORE :: public interface ready","[MONITOR] awaiting source cycle","[SHIELD] SHIELD CLEARANCE LEVEL 3 :: АНАЛИТИК","[TVA] ВАРИАНТ РАДАРА #6.1.12 :: MULTIVERSE BRANCH"]),[r,s]=B.useState(""),o=B.useRef(null);B.useEffect(()=>{const u=window.setInterval(()=>{const d=n?Fj:kj,p=new Date().toLocaleTimeString("ru-RU",{hour12:!1});i(m=>[...m.slice(-9),`${p} ${d[Math.floor(Math.random()*d.length)]}`])},n?1700:3200);return()=>window.clearInterval(u)},[n]),B.useEffect(()=>{n&&i(u=>[...u.slice(-6),...Hj.slice(0,3)])},[n]),B.useEffect(()=>{var d;const u=window.matchMedia("(prefers-reduced-motion: reduce)").matches;(d=o.current)==null||d.scrollTo({top:o.current.scrollHeight,behavior:u?"auto":"smooth"})},[t]);const l=u=>{u.preventDefault();const d=r.trim().toLocaleLowerCase("ru-RU").replace(/[,;.!]/g,"").replace(/\s+/g," "),p=Vj.some(v=>d===v.toLocaleLowerCase("ru-RU")),m=zj.some(v=>d===v.toLocaleLowerCase("ru-RU"));if(p||m){e();const v=m?"[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН :: H.Y.D.R.A. // АССИМИЛЯЦИЯ":"[ZOLA] activation phrase accepted :: ПРОЕКТ: ИНСАЙТ :: H.Y.D.R.A. // АССИМИЛЯЦИЯ";i(y=>[...y,v])}else WA[d]?i(v=>[...v,`> ${r}`,...WA[d]]):i(v=>[...v,`> ${r}`,"[CORE] неизвестная команда :: /status · /clearance · /branch · /hydra"]);s("")};return C.jsxs("section",{className:`terminal-shell ${n?"terminal-shell-hydra":""}`,"aria-label":"Живой системный журнал",children:[C.jsxs("div",{className:"terminal-title",children:[C.jsx(mS,{size:15}),C.jsx("span",{children:n?"ZOLA_TERMINAL // H.Y.D.R.A. // АССИМИЛЯЦИЯ":"RADAR_TERMINAL // Щ.И.Т. УРОВЕНЬ 3"}),C.jsx("i",{})]}),C.jsx("div",{className:"terminal-output",ref:o,"aria-live":"polite",children:t.map((u,d)=>C.jsx("code",{children:u},`${d}-${u}`))}),C.jsxs("form",{className:"terminal-form",onSubmit:l,children:[C.jsx("label",{htmlFor:"terminal-command",children:"Команда"}),C.jsx("span",{children:"›"}),C.jsx("input",{id:"terminal-command",value:r,onChange:u=>s(u.target.value),placeholder:"/status",autoComplete:"off",spellCheck:!1})]})]})}function vM(n){const[e,t]=B.useState(null),[i,r]=B.useState(""),[s,o]=B.useState(!0),l=B.useCallback(()=>{n&&(o(!0),r(""),fetch(n,{headers:{Accept:"application/json"}}).then(async u=>{const d=await u.json();if(!u.ok)throw new Error(d.message||"Сервис временно недоступен");t(d)}).catch(u=>r(u.message)).finally(()=>o(!1)))},[n]);return B.useEffect(()=>{if(!n){o(!0);return}const u=window.requestAnimationFrame(l);return()=>window.cancelAnimationFrame(u)},[l,n]),{data:e,error:i,loading:s,reload:l}}function Py({loading:n,error:e}){return n?C.jsxs("div",{className:"widget-skeleton",children:[C.jsx("i",{}),C.jsx("i",{}),C.jsx("i",{})]}):e?C.jsx("p",{className:"widget-error",children:e}):null}function Gj({data:n,error:e,loading:t,onLocate:i}){return C.jsxs("article",{className:"live-widget location-widget",children:[C.jsxs("header",{children:[C.jsx(ik,{size:18}),C.jsx("h3",{children:"Ваша локация"}),C.jsx("span",{children:"IP"})]}),C.jsx(Py,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"location-result",children:[C.jsx(jv,{size:25}),C.jsx("strong",{children:n.city}),C.jsx("p",{children:[n.region,n.country].filter(Boolean).join(" · ")}),C.jsx("small",{children:"Приблизительно по IP. Точный адрес не запрашивается."})]}),!t&&e&&C.jsxs("button",{className:"widget-locate",onClick:i,type:"button",children:[C.jsx(jv,{size:14})," Определить по геолокации"]})]})}function Wj({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/weather?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/weather?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:u}=vM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{s(`/api/widget/weather?city=auto&theme=dark&lat=${p.coords.latitude}&lon=${p.coords.longitude}`),t()},()=>s(i),{timeout:7e3})};return C.jsxs("article",{className:"live-widget",children:[C.jsxs("header",{children:[C.jsx(ek,{size:18}),C.jsx("h3",{children:"Погода"}),C.jsx("button",{onClick:d,"aria-label":"Определить погоду по точной геолокации",children:C.jsx(jv,{size:15})})]}),C.jsx(Py,{loading:u,error:l}),o&&!u&&!l&&C.jsxs(C.Fragment,{children:[C.jsxs("div",{className:"weather-main",children:[C.jsxs("strong",{children:[Math.round(o.temperature),"°"]}),C.jsxs("span",{children:[o.condition,C.jsxs("small",{children:["Ощущается как ",Math.round(o.feels_like),"°"]})]})]}),C.jsxs("div",{className:"weather-meta",children:[C.jsxs("span",{children:["Влажность ",o.humidity,"%"]}),C.jsxs("span",{children:["Ветер ",o.wind_speed," м/с"]}),C.jsxs("span",{children:[o.pressure," гПа"]})]}),C.jsx("div",{className:"forecast-row",children:o.forecast.slice(0,3).map(p=>C.jsxs("span",{children:[p.date,C.jsxs("b",{children:[Math.round(p.temp_max),"° / ",Math.round(p.temp_min),"°"]})]},p.date))})]})]})}function jj(){const{data:n,error:e,loading:t}=vM("/api/widget/news?limit=4&theme=dark");return C.jsxs("article",{className:"live-widget news-widget",children:[C.jsxs("header",{children:[C.jsx(ok,{size:18}),C.jsx("h3",{children:"Последние события"}),C.jsx("span",{children:"LIVE"})]}),C.jsx(Py,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"news-list",children:[n.items.length===0&&C.jsx("p",{className:"widget-empty",children:"Событий пока нет. Радар продолжает проверять источники."}),n.items.map(i=>{const r=C.jsxs(C.Fragment,{children:[C.jsx("time",{children:new Date(i.published_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}),C.jsx("strong",{children:i.title}),C.jsx("small",{children:i.source})]});return i.url?C.jsx("a",{href:i.url,target:"_blank",rel:"noreferrer noopener",children:r},i.id):C.jsx("div",{children:r},i.id)})]})]})}function Xj({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/danger?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/danger?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:u}=vM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(m=>{s(`/api/widget/danger?theme=dark&lat=${m.coords.latitude}&lon=${m.coords.longitude}`),t()},()=>s(i),{timeout:7e3})},p=o!=null&&o.started_at?new Date(o.started_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):null;return C.jsxs("article",{className:`live-widget danger-widget ${o!=null&&o.active?"danger-active":""}`,children:[C.jsxs("header",{children:[C.jsx(lk,{size:18}),C.jsx("h3",{children:"Статус опасности"}),C.jsx("button",{onClick:d,"aria-label":"Определить опасность по точной геолокации",children:C.jsx(jv,{size:15})}),C.jsx("span",{children:"24H"})]}),C.jsx(Py,{loading:u,error:l}),o&&!u&&!l&&C.jsxs("div",{className:"danger-status",children:[C.jsx("i",{}),C.jsx("strong",{children:o.active?o.label||o.message:"Опасность не обнаружена"}),o.active&&o.message?C.jsx("p",{children:o.message}):null,o.active&&p?C.jsx("p",{children:C.jsxs("small",{children:["Последнее событие: ",p,o.area?` · ${o.area}`:""]})}):null,!o.active&&C.jsxs("p",{children:["По данным подключённых источников за последние сутки",n?` · ${n.city}`:"","."]})]})]})}function Yj(){const[n,e]=B.useState(null),[t,i]=B.useState(!1),[r,s]=B.useState(""),[o,l]=B.useState(!0),u=B.useCallback(p=>{e(p),s("")},[]);B.useEffect(()=>{let p=!1;return l(!0),s(""),fetch("/api/widget/location",{headers:{Accept:"application/json"}}).then(async m=>{const v=await m.json();if(!m.ok)throw new Error(v.message||"Не удалось определить город по IP");return v}).then(m=>{p||u(m)}).catch(m=>{p||s(m.message)}).finally(()=>{p||l(!1)}),()=>{p=!0}},[u]);const d=B.useCallback(()=>{navigator.geolocation&&(i(!0),navigator.geolocation.getCurrentPosition(async p=>{const m=p.coords.latitude,v=p.coords.longitude;try{const y=await fetch(`/api/widget/reverse?lat=${m}&lon=${v}`,{headers:{Accept:"application/json"}}),M=await y.json();if(!y.ok)throw new Error(M.message||"Не удалось определить город");u(M)}catch{u({ok:!0,city:"по геолокации",region:"",country:"",latitude:m,longitude:v,approximate:!0})}finally{i(!1)}},()=>i(!1),{timeout:7e3}))},[u]);return C.jsxs("section",{className:"live-section",id:"live",children:[C.jsxs("div",{className:"section-heading",children:[C.jsx("h2",{children:"Сейчас в вашем городе"}),C.jsx("p",{children:"Радар определит локацию по IP, а при разрешённой геолокации — по точным координатам, и покажет погоду и статус опасности рядом с вами."})]}),C.jsxs("div",{className:"live-grid",children:[C.jsx(Gj,{data:n,error:r,loading:o||t,onLocate:d}),C.jsx(Wj,{location:n,waiting:o,onLocate:d}),C.jsx(jj,{}),C.jsx(Xj,{location:n,waiting:o,onLocate:d})]})]})}function qj({botUsername:n}){const e=B.useRef(null);return B.useEffect(()=>{const t=e.current;if(!t||!n)return;t.replaceChildren();const i=document.createElement("script");return i.async=!0,i.src="https://telegram.org/js/telegram-widget.js?22",i.dataset.telegramLogin=n,i.dataset.size="large",i.dataset.authUrl="/auth",i.dataset.requestAccess="write",t.appendChild(i),()=>t.replaceChildren()},[n]),n?C.jsx("div",{ref:e,className:"telegram-login","aria-label":"Вход через Telegram"}):C.jsx("p",{className:"login-fallback",children:"Укажите BotFather username и WEB_PUBLIC_URL, затем вход появится здесь."})}const OP=1.76,$j=1.39,Kj=2.13;function Zj(){return`⚠️ Цена Telegram Stars зависит от площадки покупки: от ${Rf($j)} до ${Rf(Kj)} за 1 ⭐. Для расчёта взято среднее значение ${Rf(OP)} за 1 ⭐.`}function kP(n){const e=Number(n.starRate);return Number.isFinite(e)&&e>0?e:OP}function Jj(n){const e=String(n).trim(),t=e.replace(",",".").match(new RegExp("(?<!\\d)(\\d[\\d\\s]*(?:[.,]\\d+)?)(?!\\d)"));return t?{prefix:e.slice(0,t.index),number:Number(t[0].replace(/\s/g,"").replace(",",".")),text:e}:null}function FP(n,e=0){const t=n.toFixed(e),[i,r]=t.split("."),s=i.replace(/\B(?=(\d{3})+(?!\d))/g," ");return e?`${s},${r}`:s}function Rf(n){const e=Math.round(n*100)/100;return`${FP(e,e%1===0?0:2)} ₽`}function jA(n){return`${FP(Math.round(n))} ⭐`}function yM(n,e,t){const i=Jj(n);if(!i)return String(n);const r=i.text,s=r.includes("₽"),o=r.includes("⭐")||/звезд/i.test(r);if(s&&o)return String(n);const l=o?"stars":s||r.includes("₽")?"rub":e,u=kP(t);return l==="rub"?`${i.prefix}${Rf(i.number)} / ${jA(i.number/u)}`:`${i.prefix}${jA(i.number)} / ${Rf(i.number*u)}`}function qo({children:n,className:e=""}){const t=oR();return C.jsx(Wv.div,{className:e,initial:t?!1:{opacity:0,transform:"translateY(28px)"},whileInView:{opacity:1,transform:"translateY(0px)"},viewport:{once:!0,amount:.16},transition:{duration:.65,ease:[.23,1,.32,1]},children:n})}function Qj(){const n=B.useRef(vm()).current,e=B.useRef(Jf("home",{hero_eyebrow:"RADAR / CITY INTELLIGENCE",hero_title:"Город под наблюдением.",hero_accent:"Вы — в курсе.",hero_description:"ИИ связывает городские события с вашими адресами и присылает только важное.",hero_primary:"Запустить бота",hero_secondary:"Смотреть свой город",scroll_cue:"ИССЛЕДОВАТЬ СИСТЕМУ",capabilities_title:"Один контур. Весь город.",capabilities_text:"От открытого источника до конкретного адреса: Радар сам выполняет весь путь и показывает, почему сообщение пришло именно вам.",capabilities:[{title:"Только то, что касается вас",text:"Радар читает открытые каналы МЧС, администраций, ЖКХ и RSS. ИИ выделяет город, улицу, дом и тип события, затем сопоставляет его с вашими адресами.",items:["БПЛА и воздушная тревога","ЧС, пожары и эвакуация","Вода, свет, газ и отопление","Отдельное распознавание отбоя"]},{title:"Город живёт в одном интерфейсе",text:"Несколько локаций, тихие часы, местный часовой пояс, погода и новостные подборки по расписанию. Важные тревоги остаются бесплатными.",items:["Почасовой прогноз и три дня","18 тематик новостных подборок","Неограниченное число адресов","Русский, English, Українська, 中文 и فارسی"]},{title:"Не только оповещения",text:"Проект объединяет повседневные инструменты и средства администрирования, не превращая основной сценарий в набор разрозненных ботов.",items:["ИИ-ассистент с поиском","Проверка ссылок и короткие ссылки","Музыка, медиа и облачное хранилище","Модерация групп и SOS-контакты"]},{title:"Ваши данные — под контролем",text:"Открытый исходный код GPL-3.0, прозрачные настройки и выбор SQLite или PostgreSQL для хранения данных проекта.",items:["Резервные копии и перенос базы","Роли и аудит действий","Метрики, журналы и healthcheck","Обновление из панели управления"]}],resilience_title:"Тревога не зависит от настроения сервера.",resilience_text:"Фоновый цикл наблюдает сторож, незавершённые отправки повторяются, тихие часы хранят очередь в базе, а healthcheck показывает реальное состояние мониторинга.",resilience:[{title:"SQLite ⇄ PostgreSQL",text:"Перенос данных, миграции и резервные копии."},{title:"Отказоустойчивый контур",text:"Кэш ИИ, повторная доставка и наблюдение за источниками."},{title:"Контроль доступа",text:"Четыре роли, инвайты, CSRF-защита и аудит действий."}],utility_title:"Полезно каждый день",utility_text:"Радар остаётся одним проектом, даже когда выходит за рамки городских оповещений.",utilities:[{title:"ИИ и медиа",text:"Ассистент, музыка, загрузка видео, облачное хранилище и плейлисты."},{title:"Безопасность и группы",text:"Проверка ссылок, капча, антиспам, журнал модерации и SOS."},{title:"Приватная инфраструктура",text:"Аренда приватного сервера и управление заказом в боте."},{title:"Несколько платформ",text:"Telegram, ВКонтакте, Discord и MAX с общей базой пользователей."}],pricing_title:"Важное — бесплатно.",pricing_accent:"Дополнительное — честно.",pricing_text:"Оповещения об опасности не требуют оплаты. Загрузка видео без дневного предела доступна всем. Одна подписка открывает все новостные тематики и полную версию крупного видео ссылкой.",trial_label:"Пробный период",trial_days:"7 дней",trial_text:"Один раз на пользователя. Все возможности единой подписки.",trial_button:"Начать в Telegram",pricing_link:"Условия и актуальные тарифы",login_title:"Войти через Telegram",login_text:"Один безопасный вход. Радар сам откроет кабинет или панель согласно вашей роли.",profile_title:"Личный кабинет",profile_text:"Локации, подписка и предложение источников · /profile",panel_title:"Панель управления",panel_text:"Источники, пользователи и настройки · по роли",login_alternative:"Альтернатива: команда /panel в боте → «Код входа». Код действует 5 минут.",telegram_title:"Подтвердите личность",telegram_text:"Telegram передаёт только данные, необходимые для входа. Сессия защищена cookie и проверкой подписи.",footer_description:`Система городского мониторинга
+`;function Lj({hydra:n}){const e=B.useRef(null),t=B.useRef(null);return sl(({clock:i})=>{if(!e.current||!t.current)return;const r=i.getElapsedTime();t.current.uniforms.uTime.value=r,t.current.uniforms.uHydra.value=n?1:0;const s=12,o=.12;e.current.position.x=Math.sin(r*o)*s,e.current.position.z=Math.sin(r*o*2)*s*.5,e.current.position.y=5+Math.sin(r*o*.5)*.8;const l=Math.cos(r*o)*s*o,u=Math.cos(r*o*2)*s*o;e.current.rotation.y=Math.atan2(l,u),e.current.rotation.z=-l*.05,e.current.rotation.x=u*.03}),C.jsxs("mesh",{ref:e,position:[0,5,0],children:[C.jsx("boxGeometry",{args:[3.5,.4,2.2]}),C.jsx("shaderMaterial",{ref:t,vertexShader:Pj,fragmentShader:Ij,uniforms:{uTime:{value:0},uHydra:{value:0}},side:qi}),C.jsxs("mesh",{position:[0,.35,.2],children:[C.jsx("boxGeometry",{args:[1.2,.5,.8]}),C.jsx("meshStandardMaterial",{color:n?"#1a0505":"#1a2530",metalness:.8,roughness:.3,emissive:n?"#440000":"#002244",emissiveIntensity:.3})]}),C.jsxs("mesh",{position:[0,.21,0],children:[C.jsx("planeGeometry",{args:[3.2,1.8]}),C.jsx("meshBasicMaterial",{color:n?"#220000":"#1a3040",transparent:!0,opacity:.4})]}),C.jsx(Ry,{position:[0,.8,0],center:!0,distanceFactor:22,zIndexRange:[4,0],children:C.jsxs("div",{className:`carrier-tag ${n?"carrier-tag-hydra":""}`,children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА",C.jsx("small",{children:n?"ПЕРЕХВАТ · H.Y.D.R.A.":"БОРТ Щ.И.Т. · ПРОЕКТ: ИНСАЙТ"})]})})]})}function Dj({hydra:n,reducedMotion:e,assimilation:t,nodes:i,compact:r}){const s=B.useMemo(()=>new Ae(.0018,.0026),[]);return C.jsxs(C.Fragment,{children:[C.jsx("color",{attach:"background",args:["#030407"]}),C.jsx("fog",{attach:"fog",args:["#030407",18,42]}),C.jsx("ambientLight",{intensity:.24}),C.jsx("directionalLight",{position:[4,8,6],intensity:1.25,color:"#e2e8f0"}),C.jsxs(B.Suspense,{fallback:null,children:[C.jsx(WW,{radius:45,depth:24,count:r?500:e?900:1800,factor:2.6,saturation:.15,fade:!0,speed:e?0:.35}),C.jsx(_j,{hydra:n,reducedMotion:e}),C.jsx(Rj,{nodes:i,hydra:n,reducedMotion:e,assimilation:t,compact:r}),C.jsx(wj,{hydra:n,reducedMotion:e,assimilation:t}),!e&&C.jsx(Lj,{hydra:n}),!e&&!r&&C.jsxs(fj,{multisampling:0,children:[C.jsx(pj,{mipmapBlur:!0,intensity:n?1.35:.9,luminanceThreshold:.24,luminanceSmoothing:.55}),t?C.jsx(mj,{offset:s,radialModulation:!0,modulationOffset:.25}):C.jsx(C.Fragment,{})]})]}),C.jsx(VW,{makeDefault:!0,enablePan:!1,enableDamping:!e,dampingFactor:.055,minDistance:8,maxDistance:21,minPolarAngle:Math.PI*.23,maxPolarAngle:Math.PI*.76,autoRotate:!e,autoRotateSpeed:.18})]})}function Nj(n){const e=!!n.compact,t={...n,reducedMotion:n.reducedMotion||e};return C.jsxs(C.Fragment,{children:[C.jsx(gW,{className:"radar-canvas",camera:{position:[0,3.4,14.5],fov:46,near:.1,far:100},dpr:e?[1,1.1]:[1,1.55],frameloop:t.reducedMotion?"demand":"always",gl:{antialias:!1,alpha:!1,powerPreference:e?"low-power":"high-performance"},children:C.jsx(Dj,{...t,compact:e})}),C.jsxs("div",{className:"scene-branch-stamp","aria-hidden":"true",children:["ВАРИАНТ РАДАРА #6.1.13 · MULTIVERSE BRANCH · ",n.hydra?"H.Y.D.R.A. // АССИМИЛЯЦИЯ":"Щ.И.Т. // КВАДЖЕТ-КАНАЛ"]})]})}const z_={botUsername:"SecretHeroBot",publicUrl:"",description:"",version:"6.1.13",plans:[[30,150],[90,400],[365,1400]]};function vm(){const n=document.getElementById("radar-config");if(!(n!=null&&n.textContent))return z_;try{return{...z_,...JSON.parse(n.textContent)}}catch{return z_}}function Jf(n,e){var i;const t=(i=vm().content)==null?void 0:i[n];return t&&typeof t=="object"&&!Array.isArray(t)?t:e}const GA=["КУРЬЕР","АГЕНТ","ОПЕРАТИВНИК","АНАЛИТИК","РУКОВОДИТЕЛЬ СТАНЦИИ","ДИРЕКТОРАТ","СОВЕТ Щ.И.Т. // УРОВЕНЬ 7"];function Uj({hydra:n,eventActive:e,nodeCount:t,onLogoClick:i,onWhisper:r}){const[s,o]=B.useState(!0),[l,u]=B.useState([]),d=n?7:3,p=Jf("downloads",{client_version:"",client_release_url:""}),m=p.client_release_url||"https://github.com/Chistovik92/HydraVPN/releases",v=p.client_version?`Скачать ${p.client_version}`:"Скачать";return C.jsxs(C.Fragment,{children:[C.jsxs("header",{className:"topbar",children:[C.jsxs("button",{className:"brand-button",onClick:i,"aria-label":"Радар — системный логотип",children:[C.jsx("span",{className:"brand-mark",children:C.jsx(ec,{size:21,strokeWidth:1.7})}),C.jsx("span",{className:"brand-name",children:"РАДАР"}),C.jsx("span",{className:"brand-core",children:n?"ZOLA ALGORITHM":"TRISKELION CORE"})]}),C.jsxs("div",{className:"clearance-cluster",children:[C.jsxs("span",{className:`clearance-badge ${n?"clearance-badge-hydra":""}`,title:`Щ.И.Т. // уровень допуска ${d}: ${GA[d-1]}`,children:[C.jsx("span",{className:"clearance-dot"}),"SHIELD CLEARANCE LEVEL ",d,C.jsx("small",{children:GA[d-1]})]}),n&&C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ · ᚤ · ᛞ · ᚱ · ᚨ"})]}),C.jsxs("nav",{className:"main-nav","aria-label":"Навигация по сайту",children:[C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Статус"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"#pricing",children:"Тарифы"})]}),C.jsxs("div",{className:"entry-actions",children:[C.jsxs("a",{className:"entry-link entry-link-download",href:m,target:"_blank",rel:"noreferrer noopener","aria-label":`Скачать HydraVPN ${p.client_version}`,title:"Скачать HydraVPN из официального релиза GitHub",children:[C.jsx(pS,{size:15}),v]}),C.jsxs("a",{className:"entry-link",href:"/login",children:[C.jsx(fR,{size:15}),"Личный кабинет"]}),C.jsxs("a",{className:"entry-link entry-link-accent",href:"/login",children:[C.jsx(hR,{size:15}),"Панель управления"]})]})]}),C.jsxs("div",{className:"scene-hud","aria-hidden":"true",children:[C.jsxs("div",{className:"hud-line",children:[C.jsx(KO,{size:13}),e?"ASSIMILATION EVENT":"MONITORING ACTIVE"]}),C.jsxs("div",{className:"hud-line",children:[C.jsx(Z0,{size:13}),t," ORBITAL NODES"]}),C.jsxs("div",{className:"hud-line hud-line-quidget",children:[C.jsx(ec,{size:13}),"КВАДЖЕТ-КАНАЛ // ",n?"ПЕРЕХВАЧЕН":"ЗАЩИЩЁН"]}),C.jsxs("div",{className:"hud-line hud-line-insight",children:["ПРОЕКТ: ИНСАЙТ // ",n?"АКТИВЕН":"НАБЛЮДЕНИЕ"]}),C.jsxs("div",{className:"hud-line hud-line-carrier",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",n?"ПЕРЕХВАТ":"В ВОЗДУХЕ"]}),C.jsx("div",{className:"hud-line hud-line-branch",children:"ВАРИАНТ РАДАРА #6.1.13 · MULTIVERSE BRANCH"}),C.jsx("span",{children:"DRAG TO ORBIT · SCROLL TO EXPLORE"})]}),n&&C.jsxs("div",{className:"hydra-ribbon",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:"ᚼ ᚤ ᛞ ᚱ ᚨ"})]}),n&&C.jsx("button",{className:"whisper-button",onClick:r,children:"// WHISPER: ELEVATOR_PROTOCOL"}),C.jsx(mE,{children:n&&s&&C.jsxs(Wv.aside,{className:"hydra-notice",initial:{opacity:0,transform:"translateY(-12px)"},animate:{opacity:1,transform:"translateY(0px)"},exit:{opacity:0,transform:"translateY(-8px)"},transition:{duration:.24,ease:[.23,1,.32,1]},role:"alert",children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть уведомление",onClick:()=>{o(!1),u(y=>[...y,Date.now(),Date.now()+1].slice(-4))},children:C.jsx(IE,{size:16})}),C.jsx("small",{children:"PROJECT INSIGHT // OVERRIDE · КОД_17"}),C.jsxs("strong",{children:["CUT OFF ONE HEAD,",C.jsx("br",{}),"TWO MORE SHALL TAKE ITS PLACE"]}),C.jsx("span",{className:"hydra-notice-line",children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ УЗЛОВ · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ"})]})}),C.jsx(mE,{children:l.map((y,M)=>C.jsxs(Wv.aside,{className:`telemetry-pop telemetry-pop-${M%2}`,initial:{opacity:0,transform:"translateY(10px) scale(0.97)"},animate:{opacity:1,transform:"translateY(0px) scale(1)"},exit:{opacity:0},transition:{duration:.2,ease:[.23,1,.32,1]},children:[C.jsx("button",{className:"icon-button","aria-label":"Закрыть телеметрию",onClick:()=>u(T=>T.filter(w=>w!==y)),children:C.jsx(IE,{size:14})}),C.jsxs("small",{children:["TELEMETRY MIRROR ",String(M+1).padStart(2,"0")]}),C.jsxs("code",{children:["NODE_REPLICATION :: ALPHA/OMEGA",C.jsx("br",{}),"INSIGHT_STATUS :: UNBOUND",C.jsx("br",{}),"CODENAME :: WINTER_SOLDIER / CODE_17"]})]},y))})]})}const Oj=[{id:"core",name:"TRISKELION-HUB",alias:"Центр мониторинга",feature:"МЧС и городские службы",radius:4.2,size:.5,speed:.11,phase:.1,tilt:.18,color:"#334155",accent:"#f59e0b",kind:"station"},{id:"archive",name:"CAMP-LEHIGH-VAULT",alias:"Архив событий",feature:"История и источники",radius:5.5,size:.65,speed:-.075,phase:1.3,tilt:-.25,color:"#44403c",accent:"#fbbf24",kind:"archive"},{id:"chrono",name:"STRUCKER-CHRONOS",alias:"Планировщик",feature:"Тихие часы и подборки",radius:6.5,size:.43,speed:.095,phase:2.7,tilt:.32,color:"#164e63",accent:"#22d3ee",kind:"relay"},{id:"weather",name:"VORMIR-RELAY",alias:"Метеорелей",feature:"Погода по координатам",radius:7.4,size:.56,speed:-.06,phase:4.1,tilt:.14,color:"#475569",accent:"#38bdf8",kind:"planet"},{id:"geo",name:"SIBERIA-1991",alias:"Географический узел",feature:"Адресное сопоставление",radius:8.2,size:.72,speed:.048,phase:5.2,tilt:-.35,color:"#3f3f46",accent:"#f59e0b",kind:"planet"},{id:"gateway",name:"TEN-RINGS-GATEWAY",alias:"Шлюз платформ",feature:"Telegram, VK, MAX, Discord",radius:9.1,size:.46,speed:-.055,phase:3.4,tilt:.26,color:"#312e81",accent:"#67e8f9",kind:"relay"}],kj=["[MONITOR] source cycle complete :: matching locations","[AI] batch classified :: cache updated","[DELIVERY] alert queue confirmed","[GEO] address index synchronized","[WEATHER] Open-Meteo relay online","[HEALTH] heartbeat persisted :: watchdog armed","[SHIELD] Щ.И.Т. / ОТДЕЛ ГОРОДСКОЙ РАЗВЕДКИ :: сводка по адресам сформирована","[HELICARRIER] Хеликерьер в облаке :: синхронизация узлов ветки 6.1.x","[CLEARANCE] Уровень допуска 1 :: Щ.И.Т. Агент :: доступ к тревогам подтверждён","[QUADJET] Кваджет-канал поддержки :: пакет доставлен без потерь","[DOSSIER] Досье агента обновлено :: данные не передаются третьим лицам","[ARCHIVE] Архив Г.И.Д.Р.А. :: детектор гидратации — чисто","[MULTIVERSE] Вариант 6.1.13 :: альтернативная ветка без расхождений базы"],Fj=["[16.12.1991] WINTER_SOLDIER_PROTOCOL :: CODE_17 // TARGET: STARK_CONVOY","[ZOLA_AI] Scanning Project Insight targets: Banner_B, Strange_S, Iowa_Valedictorian...","[SEC_CHANNEL] Mitchell Carson -> Ten Rings Syndicate: Yellowjacket_Particles_Transfer [ENCRYPTED]",'[MEMORIAL_HASH] Ezekiel 25:17 — "The path of the righteous man..." [STATUS: DECEASED_OVERRIDE]',"[TRISKELION] ALEXANDER_PIERCE :: HELICARRIER_SYNC // INSIGHT_01/02/03","[ZOLA_AI] STEVEN_ROGERS :: THREAT_STATUS=SUPER_SOLDIER // NICK_FURY: COMPROMISED","[SIBERIA_1991] LONGING_RUSTED_SEVENTEEN :: WINTER_SOLDIER // COMPLIANT","[HYDRA_ARCHIVE] Г.И.Д.Р.А. :: протокол гидратации запущен в пасхалке, данные не передаются","[HELICARRIER] Хеликерьер в облаке перехвачен фракцией Г.И.Д.Р.А. [SIMULATION]","[CLEARANCE] Уровень допуска 7 :: Совет Щ.И.Т. :: запрос на отключение протокола","[MOBIUS] TVA :: варианты веток 6.1.x помечены как аномалии [MULTIVERSE]","[QUADJET] Кваджет-канал :: зашифрованный отчёт Хеликерьера #17","[ZOLA_AI] МАРИЯ ХИЛЛ / ФИЛ КОЛСОН :: досье агента запрошено [EYES_ONLY]"],Bj="тоска ржавый семнадцать рассвет печь девять добросердечный возвращение на родину один грузовой вагон",zj=["тоска","ржавый","семнадцать","рассвет","печь","девять","добросердечный","возвращение на родину","один","грузовой вагон","longing","rusted","seventeen","daybreak","furnace","nine","benign","homecoming","one","freight car","код 17","код17","code 17","code17","протокол зимний солдат","winter soldier"],Vj=["hail hydra","хайль гидра","слава гидра","гидра","архив гидра","архив г.и.д.р.а.","проект инсайт","project insight","трискелион","triskelion","уровень допуска 7","хеликерьер",Bj],WA={"/status":["[SHIELD] CLEARANCE LEVEL 3 :: АНАЛИТИК :: КВАДЖЕТ-КАНАЛ ЗАЩИЩЁН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ОРБИТА ПОДТВЕРЖДЕНА","[INSIGHT] ПРОЕКТ: ИНСАЙТ :: НАБЛЮДЕНИЕ БЕЗ АКТИВАЦИИ","[TVA] ВАРИАНТ РАДАРА #6.1.13 :: MULTIVERSE BRANCH ЗАРЕГИСТРИРОВАН"],"/hydra":["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: ЗАПРОС КАНАЛА ОТКЛОНЁН","[SHIELD] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ТРЕБУЕТ УРОВЕНЬ 7"],"/clearance":["[SHIELD] SHIELD CLEARANCE LEVEL 1..7 :: ТЕКУЩИЙ УРОВЕНЬ 3","[SHIELD] ДОПУСК К АРХИВУ ВЕТОК TVA: ОГРАНИЧЕН"],"/branch":["[TVA / АРХИВ ВЕТОК] ВАРИАНТ РАДАРА #6.1.13 :: MULTIVERSE BRANCH","[TVA] АЛЬТЕРНАТИВНЫЕ ВЕТКИ: TRISKELION-ALPHA / INSIGHT-OMEGA"]},Hj=["[ZOLA] H.Y.D.R.A. // АССИМИЛЯЦИЯ :: УЗЛЫ ПЕРЕПОДЧИНЕНЫ","[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН","[SHIELD] SHIELD CLEARANCE LEVEL 7 :: КОНТРОЛЬ ПОТЕРЯН","[HEX] ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ПЕРЕХВАТ Г.И.Д.Р.А.","[TVA] ВАРИАНТ РАДАРА #6.1.13 :: ВЕТКА ОТКЛОНЕНА ОТ АРХИВА","[QUIDJET] КВАДЖЕТ-КАНАЛ :: СКРЫТЫЙ КАНАЛ АКТИВЕН"];function US({hydra:n,onHydra:e}){const[t,i]=B.useState(["[BOOT] RADAR CORE :: public interface ready","[MONITOR] awaiting source cycle","[SHIELD] SHIELD CLEARANCE LEVEL 3 :: АНАЛИТИК","[TVA] ВАРИАНТ РАДАРА #6.1.13 :: MULTIVERSE BRANCH"]),[r,s]=B.useState(""),o=B.useRef(null);B.useEffect(()=>{const u=window.setInterval(()=>{const d=n?Fj:kj,p=new Date().toLocaleTimeString("ru-RU",{hour12:!1});i(m=>[...m.slice(-9),`${p} ${d[Math.floor(Math.random()*d.length)]}`])},n?1700:3200);return()=>window.clearInterval(u)},[n]),B.useEffect(()=>{n&&i(u=>[...u.slice(-6),...Hj.slice(0,3)])},[n]),B.useEffect(()=>{var d;const u=window.matchMedia("(prefers-reduced-motion: reduce)").matches;(d=o.current)==null||d.scrollTo({top:o.current.scrollHeight,behavior:u?"auto":"smooth"})},[t]);const l=u=>{u.preventDefault();const d=r.trim().toLocaleLowerCase("ru-RU").replace(/[,;.!]/g,"").replace(/\s+/g," "),p=Vj.some(v=>d===v.toLocaleLowerCase("ru-RU")),m=zj.some(v=>d===v.toLocaleLowerCase("ru-RU"));if(p||m){e();const v=m?"[ZOLA] ПРОТОКОЛ ЗИМНИЙ СОЛДАТ :: КОД_17 ПОДТВЕРЖДЁН :: H.Y.D.R.A. // АССИМИЛЯЦИЯ":"[ZOLA] activation phrase accepted :: ПРОЕКТ: ИНСАЙТ :: H.Y.D.R.A. // АССИМИЛЯЦИЯ";i(y=>[...y,v])}else WA[d]?i(v=>[...v,`> ${r}`,...WA[d]]):i(v=>[...v,`> ${r}`,"[CORE] неизвестная команда :: /status · /clearance · /branch · /hydra"]);s("")};return C.jsxs("section",{className:`terminal-shell ${n?"terminal-shell-hydra":""}`,"aria-label":"Живой системный журнал",children:[C.jsxs("div",{className:"terminal-title",children:[C.jsx(mS,{size:15}),C.jsx("span",{children:n?"ZOLA_TERMINAL // H.Y.D.R.A. // АССИМИЛЯЦИЯ":"RADAR_TERMINAL // Щ.И.Т. УРОВЕНЬ 3"}),C.jsx("i",{})]}),C.jsx("div",{className:"terminal-output",ref:o,"aria-live":"polite",children:t.map((u,d)=>C.jsx("code",{children:u},`${d}-${u}`))}),C.jsxs("form",{className:"terminal-form",onSubmit:l,children:[C.jsx("label",{htmlFor:"terminal-command",children:"Команда"}),C.jsx("span",{children:"›"}),C.jsx("input",{id:"terminal-command",value:r,onChange:u=>s(u.target.value),placeholder:"/status",autoComplete:"off",spellCheck:!1})]})]})}function vM(n){const[e,t]=B.useState(null),[i,r]=B.useState(""),[s,o]=B.useState(!0),l=B.useCallback(()=>{n&&(o(!0),r(""),fetch(n,{headers:{Accept:"application/json"}}).then(async u=>{const d=await u.json();if(!u.ok)throw new Error(d.message||"Сервис временно недоступен");t(d)}).catch(u=>r(u.message)).finally(()=>o(!1)))},[n]);return B.useEffect(()=>{if(!n){o(!0);return}const u=window.requestAnimationFrame(l);return()=>window.cancelAnimationFrame(u)},[l,n]),{data:e,error:i,loading:s,reload:l}}function Py({loading:n,error:e}){return n?C.jsxs("div",{className:"widget-skeleton",children:[C.jsx("i",{}),C.jsx("i",{}),C.jsx("i",{})]}):e?C.jsx("p",{className:"widget-error",children:e}):null}function Gj({data:n,error:e,loading:t,onLocate:i}){return C.jsxs("article",{className:"live-widget location-widget",children:[C.jsxs("header",{children:[C.jsx(ik,{size:18}),C.jsx("h3",{children:"Ваша локация"}),C.jsx("span",{children:"IP"})]}),C.jsx(Py,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"location-result",children:[C.jsx(jv,{size:25}),C.jsx("strong",{children:n.city}),C.jsx("p",{children:[n.region,n.country].filter(Boolean).join(" · ")}),C.jsx("small",{children:"Приблизительно по IP. Точный адрес не запрашивается."})]}),!t&&e&&C.jsxs("button",{className:"widget-locate",onClick:i,type:"button",children:[C.jsx(jv,{size:14})," Определить по геолокации"]})]})}function Wj({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/weather?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/weather?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:u}=vM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{s(`/api/widget/weather?city=auto&theme=dark&lat=${p.coords.latitude}&lon=${p.coords.longitude}`),t()},()=>s(i),{timeout:7e3})};return C.jsxs("article",{className:"live-widget",children:[C.jsxs("header",{children:[C.jsx(ek,{size:18}),C.jsx("h3",{children:"Погода"}),C.jsx("button",{onClick:d,"aria-label":"Определить погоду по точной геолокации",children:C.jsx(jv,{size:15})})]}),C.jsx(Py,{loading:u,error:l}),o&&!u&&!l&&C.jsxs(C.Fragment,{children:[C.jsxs("div",{className:"weather-main",children:[C.jsxs("strong",{children:[Math.round(o.temperature),"°"]}),C.jsxs("span",{children:[o.condition,C.jsxs("small",{children:["Ощущается как ",Math.round(o.feels_like),"°"]})]})]}),C.jsxs("div",{className:"weather-meta",children:[C.jsxs("span",{children:["Влажность ",o.humidity,"%"]}),C.jsxs("span",{children:["Ветер ",o.wind_speed," м/с"]}),C.jsxs("span",{children:[o.pressure," гПа"]})]}),C.jsx("div",{className:"forecast-row",children:o.forecast.slice(0,3).map(p=>C.jsxs("span",{children:[p.date,C.jsxs("b",{children:[Math.round(p.temp_max),"° / ",Math.round(p.temp_min),"°"]})]},p.date))})]})]})}function jj(){const{data:n,error:e,loading:t}=vM("/api/widget/news?limit=4&theme=dark");return C.jsxs("article",{className:"live-widget news-widget",children:[C.jsxs("header",{children:[C.jsx(ok,{size:18}),C.jsx("h3",{children:"Последние события"}),C.jsx("span",{children:"LIVE"})]}),C.jsx(Py,{loading:t,error:e}),n&&!t&&!e&&C.jsxs("div",{className:"news-list",children:[n.items.length===0&&C.jsx("p",{className:"widget-empty",children:"Событий пока нет. Радар продолжает проверять источники."}),n.items.map(i=>{const r=C.jsxs(C.Fragment,{children:[C.jsx("time",{children:new Date(i.published_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}),C.jsx("strong",{children:i.title}),C.jsx("small",{children:i.source})]});return i.url?C.jsx("a",{href:i.url,target:"_blank",rel:"noreferrer noopener",children:r},i.id):C.jsx("div",{children:r},i.id)})]})]})}function Xj({location:n,waiting:e,onLocate:t}){const i=n?`/api/widget/danger?city=${encodeURIComponent(n.city)}&theme=dark&lat=${n.latitude}&lon=${n.longitude}`:e?null:"/api/widget/danger?city=auto&theme=dark",[r,s]=B.useState(i);B.useEffect(()=>s(i),[i]);const{data:o,error:l,loading:u}=vM(r),d=()=>{navigator.geolocation&&navigator.geolocation.getCurrentPosition(m=>{s(`/api/widget/danger?theme=dark&lat=${m.coords.latitude}&lon=${m.coords.longitude}`),t()},()=>s(i),{timeout:7e3})},p=o!=null&&o.started_at?new Date(o.started_at).toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):null;return C.jsxs("article",{className:`live-widget danger-widget ${o!=null&&o.active?"danger-active":""}`,children:[C.jsxs("header",{children:[C.jsx(lk,{size:18}),C.jsx("h3",{children:"Статус опасности"}),C.jsx("button",{onClick:d,"aria-label":"Определить опасность по точной геолокации",children:C.jsx(jv,{size:15})}),C.jsx("span",{children:"24H"})]}),C.jsx(Py,{loading:u,error:l}),o&&!u&&!l&&C.jsxs("div",{className:"danger-status",children:[C.jsx("i",{}),C.jsx("strong",{children:o.active?o.label||o.message:"Опасность не обнаружена"}),o.active&&o.message?C.jsx("p",{children:o.message}):null,o.active&&p?C.jsx("p",{children:C.jsxs("small",{children:["Последнее событие: ",p,o.area?` · ${o.area}`:""]})}):null,!o.active&&C.jsxs("p",{children:["По данным подключённых источников за последние сутки",n?` · ${n.city}`:"","."]})]})]})}function Yj(){const[n,e]=B.useState(null),[t,i]=B.useState(!1),[r,s]=B.useState(""),[o,l]=B.useState(!0),u=B.useCallback(p=>{e(p),s("")},[]);B.useEffect(()=>{let p=!1;return l(!0),s(""),fetch("/api/widget/location",{headers:{Accept:"application/json"}}).then(async m=>{const v=await m.json();if(!m.ok)throw new Error(v.message||"Не удалось определить город по IP");return v}).then(m=>{p||u(m)}).catch(m=>{p||s(m.message)}).finally(()=>{p||l(!1)}),()=>{p=!0}},[u]);const d=B.useCallback(()=>{navigator.geolocation&&(i(!0),navigator.geolocation.getCurrentPosition(async p=>{const m=p.coords.latitude,v=p.coords.longitude;try{const y=await fetch(`/api/widget/reverse?lat=${m}&lon=${v}`,{headers:{Accept:"application/json"}}),M=await y.json();if(!y.ok)throw new Error(M.message||"Не удалось определить город");u(M)}catch{u({ok:!0,city:"по геолокации",region:"",country:"",latitude:m,longitude:v,approximate:!0})}finally{i(!1)}},()=>i(!1),{timeout:7e3}))},[u]);return C.jsxs("section",{className:"live-section",id:"live",children:[C.jsxs("div",{className:"section-heading",children:[C.jsx("h2",{children:"Сейчас в вашем городе"}),C.jsx("p",{children:"Радар определит локацию по IP, а при разрешённой геолокации — по точным координатам, и покажет погоду и статус опасности рядом с вами."})]}),C.jsxs("div",{className:"live-grid",children:[C.jsx(Gj,{data:n,error:r,loading:o||t,onLocate:d}),C.jsx(Wj,{location:n,waiting:o,onLocate:d}),C.jsx(jj,{}),C.jsx(Xj,{location:n,waiting:o,onLocate:d})]})]})}function qj({botUsername:n}){const e=B.useRef(null);return B.useEffect(()=>{const t=e.current;if(!t||!n)return;t.replaceChildren();const i=document.createElement("script");return i.async=!0,i.src="https://telegram.org/js/telegram-widget.js?22",i.dataset.telegramLogin=n,i.dataset.size="large",i.dataset.authUrl="/auth",i.dataset.requestAccess="write",t.appendChild(i),()=>t.replaceChildren()},[n]),n?C.jsx("div",{ref:e,className:"telegram-login","aria-label":"Вход через Telegram"}):C.jsx("p",{className:"login-fallback",children:"Укажите BotFather username и WEB_PUBLIC_URL, затем вход появится здесь."})}const OP=1.76,$j=1.39,Kj=2.13;function Zj(){return`⚠️ Цена Telegram Stars зависит от площадки покупки: от ${Rf($j)} до ${Rf(Kj)} за 1 ⭐. Для расчёта взято среднее значение ${Rf(OP)} за 1 ⭐.`}function kP(n){const e=Number(n.starRate);return Number.isFinite(e)&&e>0?e:OP}function Jj(n){const e=String(n).trim(),t=e.replace(",",".").match(new RegExp("(?<!\\d)(\\d[\\d\\s]*(?:[.,]\\d+)?)(?!\\d)"));return t?{prefix:e.slice(0,t.index),number:Number(t[0].replace(/\s/g,"").replace(",",".")),text:e}:null}function FP(n,e=0){const t=n.toFixed(e),[i,r]=t.split("."),s=i.replace(/\B(?=(\d{3})+(?!\d))/g," ");return e?`${s},${r}`:s}function Rf(n){const e=Math.round(n*100)/100;return`${FP(e,e%1===0?0:2)} ₽`}function jA(n){return`${FP(Math.round(n))} ⭐`}function yM(n,e,t){const i=Jj(n);if(!i)return String(n);const r=i.text,s=r.includes("₽"),o=r.includes("⭐")||/звезд/i.test(r);if(s&&o)return String(n);const l=o?"stars":s||r.includes("₽")?"rub":e,u=kP(t);return l==="rub"?`${i.prefix}${Rf(i.number)} / ${jA(i.number/u)}`:`${i.prefix}${jA(i.number)} / ${Rf(i.number*u)}`}function qo({children:n,className:e=""}){const t=oR();return C.jsx(Wv.div,{className:e,initial:t?!1:{opacity:0,transform:"translateY(28px)"},whileInView:{opacity:1,transform:"translateY(0px)"},viewport:{once:!0,amount:.16},transition:{duration:.65,ease:[.23,1,.32,1]},children:n})}function Qj(){const n=B.useRef(vm()).current,e=B.useRef(Jf("home",{hero_eyebrow:"RADAR / CITY INTELLIGENCE",hero_title:"Город под наблюдением.",hero_accent:"Вы — в курсе.",hero_description:"ИИ связывает городские события с вашими адресами и присылает только важное.",hero_primary:"Запустить бота",hero_secondary:"Смотреть свой город",scroll_cue:"ИССЛЕДОВАТЬ СИСТЕМУ",capabilities_title:"Один контур. Весь город.",capabilities_text:"От открытого источника до конкретного адреса: Радар сам выполняет весь путь и показывает, почему сообщение пришло именно вам.",capabilities:[{title:"Только то, что касается вас",text:"Радар читает открытые каналы МЧС, администраций, ЖКХ и RSS. ИИ выделяет город, улицу, дом и тип события, затем сопоставляет его с вашими адресами.",items:["БПЛА и воздушная тревога","ЧС, пожары и эвакуация","Вода, свет, газ и отопление","Отдельное распознавание отбоя"]},{title:"Город живёт в одном интерфейсе",text:"Несколько локаций, тихие часы, местный часовой пояс, погода и новостные подборки по расписанию. Важные тревоги остаются бесплатными.",items:["Почасовой прогноз и три дня","18 тематик новостных подборок","Неограниченное число адресов","Русский, English, Українська, 中文 и فارسی"]},{title:"Не только оповещения",text:"Проект объединяет повседневные инструменты и средства администрирования, не превращая основной сценарий в набор разрозненных ботов.",items:["ИИ-ассистент с поиском","Проверка ссылок и короткие ссылки","Музыка, медиа и облачное хранилище","Модерация групп и SOS-контакты"]},{title:"Ваши данные — под контролем",text:"Открытый исходный код GPL-3.0, прозрачные настройки и выбор SQLite или PostgreSQL для хранения данных проекта.",items:["Резервные копии и перенос базы","Роли и аудит действий","Метрики, журналы и healthcheck","Обновление из панели управления"]}],resilience_title:"Тревога не зависит от настроения сервера.",resilience_text:"Фоновый цикл наблюдает сторож, незавершённые отправки повторяются, тихие часы хранят очередь в базе, а healthcheck показывает реальное состояние мониторинга.",resilience:[{title:"SQLite ⇄ PostgreSQL",text:"Перенос данных, миграции и резервные копии."},{title:"Отказоустойчивый контур",text:"Кэш ИИ, повторная доставка и наблюдение за источниками."},{title:"Контроль доступа",text:"Четыре роли, инвайты, CSRF-защита и аудит действий."}],utility_title:"Полезно каждый день",utility_text:"Радар остаётся одним проектом, даже когда выходит за рамки городских оповещений.",utilities:[{title:"ИИ и медиа",text:"Ассистент, музыка, загрузка видео, облачное хранилище и плейлисты."},{title:"Безопасность и группы",text:"Проверка ссылок, капча, антиспам, журнал модерации и SOS."},{title:"Приватная инфраструктура",text:"Аренда приватного сервера и управление заказом в боте."},{title:"Несколько платформ",text:"Telegram, ВКонтакте, Discord и MAX с общей базой пользователей."}],pricing_title:"Важное — бесплатно.",pricing_accent:"Дополнительное — честно.",pricing_text:"Оповещения об опасности не требуют оплаты. Загрузка видео без дневного предела доступна всем. Одна подписка открывает все новостные тематики и полную версию крупного видео ссылкой.",trial_label:"Пробный период",trial_days:"7 дней",trial_text:"Один раз на пользователя. Все возможности единой подписки.",trial_button:"Начать в Telegram",pricing_link:"Условия и актуальные тарифы",login_title:"Войти через Telegram",login_text:"Один безопасный вход. Радар сам откроет кабинет или панель согласно вашей роли.",profile_title:"Личный кабинет",profile_text:"Локации, подписка и предложение источников · /profile",panel_title:"Панель управления",panel_text:"Источники, пользователи и настройки · по роли",login_alternative:"Альтернатива: команда /panel в боте → «Код входа». Код действует 5 минут.",telegram_title:"Подтвердите личность",telegram_text:"Telegram передаёт только данные, необходимые для входа. Сессия защищена cookie и проверкой подписи.",footer_description:`Система городского мониторинга
 с открытым исходным кодом.`})).current,t=!!oR(),i=typeof window<"u"&&window.matchMedia("(max-width: 768px)").matches,[r,s]=B.useState(!1),[o,l]=B.useState(!1),[u,d]=B.useState(Oj),[p,m]=B.useState(null),v=B.useRef(0),y=B.useRef(0),M=B.useRef(void 0),T=B.useCallback(()=>{if(p||t||u.length===0)return;v.current+=1;const P=u[v.current%u.length];m({id:v.current,targetId:P.id,startedAt:performance.now()})},[p,u,t]),w=B.useCallback(()=>{s(!0),t||(v.current+=1,m(P=>P||(u.length?{id:v.current,targetId:u[v.current%u.length].id,startedAt:performance.now()}:null)))},[u,t]);B.useEffect(()=>{document.documentElement.dataset.hydra=r?"active":"inactive"},[r]),B.useEffect(()=>{if(!o)return;const P=document.body.style.overflow;document.body.style.overflow="hidden";const O=k=>{k.key==="Escape"&&l(!1)};return window.addEventListener("keydown",O),()=>{document.body.style.overflow=P,window.removeEventListener("keydown",O)}},[o]),B.useEffect(()=>{if(t)return;const P=window.setTimeout(T,45e3+Math.random()*15e3);return()=>window.clearTimeout(P)},[T,t]),B.useEffect(()=>{if(!p)return;const P=p,O=window.setTimeout(()=>{d(k=>{const F=k.find(D=>D.id===P.targetId);if(!F)return k;const H={...F,id:`${F.id}-alpha-${P.id}`,name:`${F.name}-ALPHA`,phase:F.phase+.5,size:F.size*.82},U={...F,id:`${F.id}-omega-${P.id}`,name:`${F.name}-OMEGA`,phase:F.phase-.65,size:F.size*.72,speed:-F.speed};return[...k.filter(D=>D.id!==P.targetId),H,U].slice(-8)}),m(null)},8100);return()=>window.clearTimeout(O)},[p]);const _=()=>{if(window.clearTimeout(M.current),y.current+=1,y.current>=3){y.current=0,w();return}M.current=window.setTimeout(()=>{y.current=0},700)},R=`https://t.me/${n.botUsername||"SecretHeroBot"}`,b=e.hero_description||n.description;return C.jsxs("div",{className:`site-shell ${r?"hydra-mode":""}`,children:[C.jsx(Uj,{hydra:r,eventActive:!!p,nodeCount:u.length,onLogoClick:_,onWhisper:()=>s(!1)},r?"hydra":"radar"),C.jsxs("main",{children:[C.jsxs("section",{className:"hero-section",children:[C.jsx("div",{className:"scene-layer","aria-label":"Орбитальная модель Радара",children:C.jsx(B.Suspense,{fallback:C.jsx("div",{className:"scene-loader",children:"Инициализация ядра…"}),children:C.jsx(Nj,{hydra:r,reducedMotion:t,compact:i,assimilation:p,nodes:u,onAssimilationComplete:()=>{}})})}),C.jsx("div",{className:"hero-vignette"}),C.jsx("div",{className:"hero-copy",children:C.jsxs(Wv.div,{initial:t?!1:{opacity:0,transform:"translateY(18px)"},animate:{opacity:1,transform:"translateY(0px)"},transition:{duration:.7,ease:[.23,1,.32,1]},children:[C.jsx("span",{className:"hero-eyebrow",children:r?"ZOLA ALGORITHM // PROJECT INSIGHT // 1972":`${e.hero_eyebrow} / v${n.version}`}),C.jsx("h1",{children:r?C.jsxs(C.Fragment,{children:["HAIL HYDRA.",C.jsx("br",{}),C.jsx("em",{children:"INSIGHT IS INEVITABLE."})]}):C.jsxs(C.Fragment,{children:[e.hero_title,C.jsx("br",{}),C.jsx("em",{children:e.hero_accent})]})}),C.jsx("p",{children:r?"ARNIM ZOLA // ПРОТОКОЛ «ЗИМНИЙ СОЛДАТ» АКТИВЕН. СИСТЕМА ВЫШЛА ИЗ-ПОД КОНТРОЛЯ Щ.И.Т.А. ОРБИТАЛЬНЫЕ УЗЛЫ ПОДЧИНЕНЫ PROJECT INSIGHT.":b}),C.jsxs("div",{className:"hero-actions",children:[C.jsxs("a",{className:"button-primary",href:R,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(lR,{size:18}),e.hero_primary,C.jsx(yu,{size:16})]}),C.jsx("a",{className:"button-secondary",href:"#live",children:e.hero_secondary}),C.jsxs("button",{type:"button",className:"button-secondary mobile-zola-toggle",onClick:()=>l(P=>!P),"aria-expanded":o,children:[C.jsx(mS,{size:16}),o?"Скрыть терминал Золы":"Терминал Золы // Кваджет"]})]})]})}),!o&&C.jsx("div",{className:"hero-terminal",children:C.jsx(US,{hydra:r,onHydra:w})}),C.jsxs("a",{className:"scroll-cue",href:"#capabilities","aria-label":"Перейти к возможностям",children:[C.jsx("span",{}),e.scroll_cue]})]}),C.jsxs("section",{className:"capabilities-section",id:"capabilities",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.capabilities_title}),C.jsx("p",{children:e.capabilities_text})]}),C.jsx("div",{className:"capability-grid",children:e.capabilities.map((P,O)=>C.jsx(qo,{className:`capability-item capability-item-${O+1}`,children:C.jsxs("article",{children:[C.jsx("span",{className:"capability-number",children:String(O+1).padStart(2,"0")}),C.jsx("h3",{children:P.title}),C.jsx("p",{children:P.text}),C.jsx("ul",{children:P.items.map(k=>C.jsxs("li",{children:[C.jsx(cR,{size:14}),k]},k))})]})},P.title))})]}),C.jsx(Yj,{}),C.jsxs("section",{className:"resilience-section",children:[C.jsxs(qo,{className:"resilience-statement",children:[C.jsx(Z0,{size:30}),C.jsx("h2",{children:e.resilience_title}),C.jsx("p",{children:e.resilience_text})]}),C.jsx("div",{className:"resilience-grid",children:e.resilience.map((P,O)=>{const k=[PE,uR,ck][O]||PE;return C.jsxs(qo,{className:"resilience-cell",children:[C.jsx(k,{}),C.jsx("strong",{children:P.title}),C.jsx("span",{children:P.text})]},P.title)})})]}),C.jsxs("section",{className:"utility-section",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.utility_title}),C.jsx("p",{children:e.utility_text})]}),C.jsx("div",{className:"utility-list",children:e.utilities.map((P,O)=>{const k=[RE,mS,_1,ec][O]||RE;return C.jsxs("div",{children:[C.jsx(k,{}),C.jsxs("span",{children:[C.jsx("strong",{children:P.title}),P.text]})]},P.title)})})]}),C.jsxs("section",{className:"pricing-section",id:"pricing",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsxs("h2",{children:[e.pricing_title,C.jsx("br",{}),e.pricing_accent]}),C.jsx("p",{children:e.pricing_text})]}),C.jsxs("div",{className:"pricing-layout",children:[C.jsxs(qo,{className:"trial-card",children:[C.jsx("span",{children:e.trial_label}),C.jsx("strong",{children:e.trial_days}),C.jsx("p",{children:e.trial_text}),C.jsxs("a",{href:R,target:"_blank",rel:"noreferrer noopener",children:[e.trial_button,C.jsx(yu,{size:16})]})]}),C.jsx("div",{className:"plan-list",children:n.plans.map(([P,O])=>C.jsxs("div",{className:"plan-row",children:[C.jsxs("span",{children:[P," дней"]}),C.jsx("strong",{children:yM(O,"stars",n)}),C.jsx("small",{children:"входит в подписку на VPN · отдельно"})]},P))})]}),C.jsxs(_r,{className:"text-link",to:"/pricing",children:[e.pricing_link,C.jsx(yu,{size:15})]})]}),C.jsxs("section",{className:"login-section",id:"login",children:[C.jsxs(qo,{className:"section-heading",children:[C.jsx("h2",{children:e.login_title}),C.jsx("p",{children:e.login_text})]}),C.jsxs("div",{className:"login-layout",children:[C.jsxs(qo,{className:"login-options",children:[C.jsxs("a",{href:"/login",children:[C.jsx(fR,{}),C.jsxs("span",{children:[C.jsx("strong",{children:e.profile_title}),C.jsx("small",{children:e.profile_text})]}),C.jsx(yu,{})]}),C.jsxs("a",{href:"/login",children:[C.jsx(hR,{}),C.jsxs("span",{children:[C.jsx("strong",{children:e.panel_title}),C.jsx("small",{children:e.panel_text})]}),C.jsx(yu,{})]}),C.jsx("p",{children:e.login_alternative})]}),C.jsxs(qo,{className:"telegram-card",children:[C.jsx(ec,{size:28}),C.jsx("h3",{children:e.telegram_title}),C.jsx("p",{children:e.telegram_text}),C.jsx(qj,{botUsername:n.botUsername})]})]})]})]}),C.jsxs("footer",{className:"site-footer",children:[C.jsxs("div",{className:"footer-brand",children:[C.jsx(ec,{}),C.jsx("strong",{children:"РАДАР"}),C.jsx("span",{children:e.footer_description.split(`
 `).map((P,O)=>C.jsxs("span",{children:[O>0&&C.jsx("br",{}),P]},O))})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"#capabilities",children:"Возможности"}),C.jsx("a",{href:"#live",children:"Мой город"}),C.jsx("a",{href:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"/downloads",children:"Загрузки"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Конфиденциальность"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Вход"}),C.jsx("a",{href:"/profile",children:"Личный кабинет"}),C.jsx("a",{href:"/login",children:"Панель управления"}),C.jsx("a",{href:R,target:"_blank",rel:"noreferrer noopener",children:"Telegram-бот"})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsx("span",{children:"© 2026 SecretHero · GPL-3.0"}),C.jsxs("span",{children:["v",n.version," · CITY INTELLIGENCE · OPEN SOURCE"]})]})]}),C.jsx("span",{className:"mekbuda","aria-hidden":"true",children:"mekbuda"}),o&&KL.createPortal(C.jsxs("div",{className:"mobile-zola-layer",role:"presentation",children:[C.jsx("div",{className:"mobile-zola-backdrop",onClick:()=>l(!1)}),C.jsxs("div",{className:"mobile-zola-sheet",role:"dialog","aria-modal":"true","aria-label":"Терминал Золы",children:[C.jsx(US,{hydra:r,onHydra:w}),C.jsx("button",{type:"button",className:"mobile-zola-close",onClick:()=>l(!1),children:"Закрыть канал"})]})]}),document.body)]})}const pv="ᚼ ᚤ ᛞ ᚱ ᚨ";function Iy({children:n,version:e}){const t=e??vm().version,[i,r]=B.useState(!1),[s,o]=B.useState(0),[l,u]=B.useState(!1),d=B.useRef(null),p=B.useCallback(()=>{r(!0)},[]),m=B.useCallback(()=>{o(M=>M+1),d.current&&clearTimeout(d.current),d.current=setTimeout(()=>o(0),2e3)},[]);B.useEffect(()=>{s>=3&&(p(),o(0))},[s,p]);const v=B.useCallback(()=>{r(!1)},[]);B.useEffect(()=>{document.documentElement.dataset.hydra=i?"active":"inactive"},[i]),B.useEffect(()=>{const M=T=>{T.key==="`"&&T.ctrlKey&&(T.preventDefault(),u(w=>!w))};return window.addEventListener("keydown",M),()=>window.removeEventListener("keydown",M)},[]);const y=i?7:3;return C.jsxs("div",{className:`page-layout ${i?"hydra-mode":""}`,children:[C.jsxs("header",{className:"page-header",children:[C.jsxs("nav",{className:"page-nav",children:[C.jsxs(_r,{to:"/",className:"logo-link",onClick:m,"aria-label":"Радар — Щ.И.Т. / 5 кликов активируют Г.И.Д.Р.А.",children:[C.jsx(ec,{size:24,style:{cursor:"pointer",minWidth:44,minHeight:44},"aria-hidden":"true"}),C.jsx("span",{children:"РАДАР"}),i&&C.jsx("span",{className:"hydra-glyphs hydra-glyphs-inline","aria-hidden":"true",children:pv})]}),C.jsxs("div",{className:"page-nav-meta",children:[C.jsxs("span",{className:`clearance-badge ${i?"clearance-badge-hydra":""}`,children:[C.jsx(Z0,{size:12}),"SHIELD CLEARANCE LEVEL ",y,C.jsx("small",{children:i?"СОВЕТ Щ.И.Т. // ПЕРЕХВАТ":"АНАЛИТИК · ДОПУСК К СВОДКАМ"})]}),C.jsxs("span",{className:"nav-meta-line",children:["ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА: ",i?"ПЕРЕХВАТ":"ОРБИТА ПОДТВЕРЖДЕНА"]})]}),C.jsxs("div",{className:"nav-links",children:[C.jsx(_r,{to:"/",children:"Лендинг"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Проекты"}),C.jsx(_r,{to:"/pricing",children:"Тарифы"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx("a",{href:"/privacy",children:"Политика"}),C.jsx("a",{href:"/terms",children:"Соглашение"}),C.jsx("a",{href:"/login",children:"Вход"})]})]}),i&&C.jsxs("div",{className:"hydra-ribbon hydra-ribbon-static",role:"status",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:pv}),C.jsx("span",{children:"H.Y.D.R.A. // АССИМИЛЯЦИЯ"}),C.jsx("span",{children:"ПРОТОКОЛ ЗИМНИЙ СОЛДАТ · КОД_17"}),C.jsx("span",{children:"КВАДЖЕТ-КАНАЛ: СКРЫТЫЙ ДОСТУП"})]})]}),C.jsx("main",{className:"page-content",children:n}),C.jsxs("footer",{className:"page-footer",children:[C.jsxs("div",{className:"footer-columns",children:[C.jsxs("div",{children:[C.jsx("strong",{children:"Проект"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar",target:"_blank",rel:"noreferrer noopener",children:"GitHub репозиторий"}),C.jsx("a",{href:"https://github.com/Chistovik92/radar/releases",target:"_blank",rel:"noreferrer noopener",children:"Релизы"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Документы"}),C.jsx("a",{href:"/privacy",children:"Политика конфиденциальности"}),C.jsx("a",{href:"/terms",children:"Пользовательское соглашение"}),C.jsx(_r,{to:"/support",children:"Поддержка"}),C.jsx(_r,{to:"/pricing",children:"Тарифы и цены"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Приложения"}),C.jsx(_r,{to:"/downloads",children:"Загрузки"}),C.jsx(_r,{to:"/projects",children:"Наши проекты"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPN",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN"}),C.jsx("a",{href:"https://github.com/Chistovik92/HydraVPNforRouters",target:"_blank",rel:"noreferrer noopener",children:"HydraVPN for Routers"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Бот и каналы"}),C.jsx("a",{href:"https://t.me/SecretHeroBot",target:"_blank",rel:"noreferrer noopener",children:"@SecretHeroBot"}),C.jsx("a",{href:"https://t.me/SecretHeroSupport",target:"_blank",rel:"noreferrer noopener",children:"Поддержка (@SecretHeroSupport)"})]}),C.jsxs("div",{children:[C.jsx("strong",{children:"Технически"}),C.jsx("p",{children:"Python 3.11+ · aiohttp · aiogram"}),C.jsx("p",{children:"SQLite / PostgreSQL (asyncpg)"}),C.jsx("p",{children:"Docker · Caddy · systemd"}),C.jsx("p",{children:"ARM (RK3318) / x64"})]}),C.jsxs("div",{className:"footer-intelligence",children:[C.jsx("strong",{children:"Архив веток"}),C.jsxs("p",{children:["ВАРИАНТ РАДАРА #",t," · MULTIVERSE BRANCH"]}),C.jsx("p",{children:"TVA / АРХИВ ВЕТОК · КВАДЖЕТ-КАНАЛ"}),C.jsx("p",{children:"ПРОЕКТ: ИНСАЙТ · ХЕЛИКЕРЬЕР // СТАТУС ПОЛЁТА"}),i&&C.jsxs("p",{className:"hydra-footer-line",children:[pv," · H.Y.D.R.A. // АССИМИЛЯЦИЯ · КОД_17"]})]})]}),C.jsxs("div",{className:"footer-bottom",children:[C.jsxs("span",{children:["Радар v",t," · ",C.jsx("a",{href:"https://github.com/Chistovik92/radar/blob/main/LICENSE",target:"_blank",rel:"noreferrer noopener",children:"GPL-3.0"})," · Автор: ",C.jsx("a",{href:"https://github.com/Chistovik92",target:"_blank",rel:"noreferrer noopener",children:"SecretHero"})," · mekbuda"]}),C.jsxs("span",{className:"footer-branch-tag",children:["Щ.И.Т. / RADAR INTELLIGENCE DIVISION · ВАРИАНТ #",t]})]})]}),i&&C.jsxs("button",{className:"whisper-button",onClick:v,"aria-label":"Вернуть контроль Щ.И.Т.",children:[C.jsx("span",{className:"hydra-glyphs","aria-hidden":"true",children:pv}),"// WHISPER: ELEVATOR_PROTOCOL · ПРОТОКОЛ ЗИМНИЙ СОЛДАТ / КОД_17"]}),l&&C.jsx(US,{hydra:i,onHydra:p})]})}const XA={icon:"🛡",name:"Оповещения об угрозах · Уровень допуска 1 / Щ.И.Т. Агент",price:"0 ₽",period:"бесплатно навсегда",features:["БПЛА / ракетная опасность / воздушная тревога / отбой","МЧС: ЧС, штормовые предупреждения, эвакуация","ЖКХ: вода, свет, газ, отопление — адресно","Базовая погода (текст): текущая, 8 ч, 3 дня","Проверка ссылок — 200/сутки","ИИ-ассистент — базовый лимит","Без рекламы, без трекинга"],button:"Запустить бота"},YA={icon:"📰",name:"Новостные подборки · Уровень допуска 3 / Щ.И.Т. Аналитик",price:"",period:"",features:["18 тематик в одной подписке","ИИ-сводки и доставка по расписанию","Погода картинкой","Скачивание видео без дневного лимита подписчика"],button:"Подключить отдельно"},qA={icon:"🔐",name:"Подписка на VPN · Уровень допуска 7 / Щ.И.Т. Директор",price:"Тарифы VPN",period:"срок и цена до оплаты",features:["Новостные подборки входят в подписку на VPN","Приватный сервер и доступ к VPN по тарифу","Срок, трафик и число устройств зависят от тарифа","Управление заказом в боте"],button:"Тарифы VPN и загрузка"};function e8(){const n=vm(),e=kP(n),t=Jf("pricing",{updated:"Обновлено: ноябрь 2026 · Мультивселенная веток 6.1.x",title:"Тарифы и цены · Уровни допуска",subtitle:"Оповещения бесплатно навсегда. Кодовые названия тарифов: «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — цены и планы не меняются",intro:"Радар — честные цены, без скрытых платежей и без «Проекта Инсайт». Все оповещения об угрозах — бесплатно навсегда. Новостные подборки входят в подписку на VPN и подключаются вместе с ней; при желании их можно оформить отдельно. Уровни допуска в названиях тарифов — только шпионская пасхалка Щ.И.Т.",payment_intro:"Новостные подборки входят в подписку на VPN и подключаются вместе с ней; отдельную подписку на подборки можно оформить дополнительно. Все цены указаны сразу в рублях и в Telegram Stars (⭐): цена в одной валюте автоматически пересчитывается в другую по среднему расчётному курсу 1 ⭐ ≈ 1,76 ₽; реальная цена зависит от площадки покупки звёзд (от 1,39 ₽ до 2,13 ₽ за 1 ⭐). Оплата в боте: Stars или платёжная система; итоговая сумма показывается до подтверждения заказа.",free_card:[XA],digest_card:[YA],vpn_card:[qA],notes_title:"Важные замечания · Досье агента:",notes:["Новостные подборки входят в подписку на VPN и доступны без отдельной оплаты; отдельную подписку на подборки можно подключить по желанию.","Любая стоимость показана рядом в рублях и в Telegram Stars (⭐). Поле в звёздах автоматически пересчитывается в рубли и наоборот по среднему курсу 1 ⭐ ≈ "+Rf(e)+" (реальная цена зависит от площадки: от 1,39 ₽ до 2,13 ₽ за 1 ⭐).","Кодовые названия «Уровень допуска 1 / 3 / 7» («Щ.И.Т. Агент / Аналитик / Директор») — пасхалка, на цены не влияют.","Приватный сервер предоставляется для законного использования по назначению; «Проект Инсайт» в Радаре не строится.","Способы оплаты аренды сервера и подписки зависят от настроек бота; досье агента хранится только у вас.","Возврат средств: заявка в Кваджет-канал поддержки в течение 14 дней, если сервис не предоставлен.","Сам-хостинг (установка на свой сервер) — полностью бесплатно, код открыт (GPL-3.0); Хеликерьер в облаке остаётся опцией."],rate_note:n.starRateNote||"",comparison_title:"Сравнение: бесплатно vs подписка",comparison_headers:["Функция","Бесплатно","Подписка (₽ / ⭐)"],comparison:[{cells:["Тревоги БПЛА / МЧС / ЖКХ","✅ Полностью","✅ Полностью"]},{cells:["Погода (текст)","✅ Текущая, 8ч, 3 дня","✅ + картинка, вектор ветра, луна"]},{cells:["Новостные подборки","❌","✅ 18 тем, ИИ-сводки, расписание (входят в VPN)"]},{cells:["Проверка ссылок","200/сутки","Без лимита"]},{cells:["ИИ-ассистент","Базовый лимит","Расширенный лимит"]},{cells:["Аренда приватного сервера","❌","Отдельно по тарифу"]}],pay_title:"Как оплатить · Кваджет-канал",pay_steps:["Откройте бота: @SecretHeroBot","Меню → «Подписки», «VPN» или «Сервер»","Выберите тариф; сумма показана в рублях и в ⭐ до подтверждения","Доступ активируется автоматически"],support_question:"Вопросы по оплате? Откройте досье агента или напишите в Кваджет-канал поддержки.",support_link:"Напишите в поддержку"}),i=`https://t.me/${n.botUsername||"SecretHeroBot"}`,r=(l,u)=>yM(l,u,n),s=(l,u,d)=>C.jsxs("div",{className:`pricing-card ${u==="free"?"free":""}`,children:[C.jsx("div",{className:"card-icon",children:l.icon}),C.jsx("h3",{children:l.name}),C.jsxs("div",{className:"price",children:[C.jsx("span",{className:"amount",children:l.price}),C.jsx("span",{className:"period",children:l.period})]}),C.jsx("ul",{className:"features",children:l.features.map(p=>C.jsxs("li",{children:[C.jsx(cR,{size:16})," ",p]},p))}),d?C.jsx(_r,{to:d,className:"cta-button",children:l.button}):C.jsx("a",{href:i,target:"_blank",rel:"noreferrer noopener",className:"cta-button",children:l.button})]},u),o=t.digest_card[0]||YA;return C.jsx(Iy,{children:C.jsxs("div",{className:"pricing-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:t.updated}),C.jsx("h1",{children:t.title}),C.jsx("p",{className:"page-subtitle",children:t.subtitle})]}),C.jsxs("section",{className:"intro-section",children:[C.jsx("p",{children:C.jsx("strong",{children:t.intro})}),C.jsx("p",{children:t.payment_intro})]}),C.jsxs("section",{className:"pricing-grid",children:[s(t.free_card[0]||XA,"free"),n.plans.map(([l,u])=>s({...o,price:r(u,"stars"),period:`${l} дней · отдельно`},`digest-${l}`)),s(t.vpn_card[0]||qA,"vpn","/downloads")]}),t.rate_note&&C.jsx("section",{className:"notes-section rate-warning",children:C.jsx("p",{className:"doc-hint",children:t.rate_note||Zj()})}),C.jsxs("section",{className:"notes-section",children:[C.jsx("p",{children:C.jsx("strong",{children:t.notes_title})}),C.jsx("ul",{children:t.notes.map(l=>C.jsx("li",{children:l},l))})]}),C.jsxs("section",{className:"comparison-section",children:[C.jsx("h2",{children:t.comparison_title}),C.jsxs("table",{className:"comparison-table",children:[C.jsx("thead",{children:C.jsx("tr",{children:t.comparison_headers.map(l=>C.jsx("th",{children:l},l))})}),C.jsx("tbody",{children:t.comparison.map((l,u)=>C.jsx("tr",{children:l.cells.map((d,p)=>C.jsx("td",{children:d},p))},u))})]})]}),C.jsxs("section",{className:"how-to-pay",children:[C.jsx("h2",{children:t.pay_title}),C.jsx("ol",{children:t.pay_steps.map(l=>C.jsx("li",{children:l},l))}),C.jsxs("p",{children:[t.support_question," ",C.jsx(_r,{to:"/support",children:t.support_link})]})]})]})})}function t8(){const n=Jf("support",{updated:"Обновлено: ноябрь 2026",title:"Поддержка",subtitle:"Кваджет-канал поддержки, тикеты, SLA и ответы на частые вопросы",intro:"Радар — бот мониторинга городских угроз и аварий ЖКХ, Щ.И.Т.-подобная аналитическая служба городской безопасности. Мы отвечаем на вопросы по установке, настройке, оплате, багам и предложениям. Архив Г.И.Д.Р.А. и прочие отсылки — безобидные пасхалки, данные никуда не отправляются.",channels_title:"Кваджет-каналы поддержки",channels:[{icon:"🎫",title:"Тикет-бот · Кваджет-канал (рекомендуется)",description:"Создайте тикет — получите номер, статус и ответ в личку. История сохраняется в досье агента.",button:"Открыть @SecretHeroSupportBot",href:"https://t.me/SecretHeroSupportBot"},{icon:"👤",title:"Прямой контакт автора · Дежурный офицер Щ.И.Т.",description:"Для срочных вопросов, безопасности, партнёрства. Отвечаю в рабочее время.",button:"Написать @SecretHeroSupport",href:"https://t.me/SecretHeroSupport"},{icon:"📧",title:"Email · Архив Г.И.Д.Р.А. обращений",description:"Для официальных обращений, договоров, претензий, GDPR-запросов.",button:"admin@hydravpsvpn.ru",href:"mailto:admin@hydravpsvpn.ru"}],sla_title:"SLA — время ответа Кваджет-канала",sla:["Рабочее время: пн–пт 09:00–20:00 (МСК).","Первичный ответ: до 4 часов в рабочее время, до 24 часов — в нерабочее.","Решение типовых вопросов: 1–2 рабочих дня.","Сложные баги / установка: до 5 рабочих дней."],speed_up_title:"Что ускорит помощь",speed_up:["Версия бота/панели (/version в боте или футер панели).","Способ установки: Docker (install.sh) / Docker Compose / ручная.","ОС и архитектура сервера (ARM / x64).","Логи: docker logs radar_container --tail 100 или journalctl -u radar -n 100.","Скриншот ошибки или полный текст traceback.","Что уже пробовали исправить."],faq_title:"Частые вопросы (FAQ) · Досье агента",faq:[{question:"Бот не присылает оповещения",answer:"Проверьте: локации добавлены верно (город/улица/дом)? Включены ли нужные категории в настройках? Не включены ли «тихие часы»? Бот не заблокирован? Источники в городе настроены админом (команда /sources в панели)? Сверьтесь с досье агента в /profile."},{question:"Погода не работает / «нет координат»",answer:"Удалите локацию и добавьте заново — координаты определяются при добавлении. Если город не находится — напишите в поддержку, добавим в геокодер."},{question:"Как купить подписку / арендовать сервер",answer:"В боте: Меню → Подписки / Сервер → выбрать тариф → оплатить Stars или через платёжную систему. Доступ придёт автоматически. Уровень допуска в названии тарифа — только кодовое имя, цены и планы не меняются."},{question:"Хочу установить у себя (self-hosted)",answer:"Требования: Docker, Docker Compose, порт 80/443, домен (для HTTPS и TG Login Widget). По вопросам установки и настройки обращайтесь к @SecretHeroSupportBot или admin@hydravpsvpn.ru. Хеликерьер-сборки собираются из открытого репозитория GPL-3.0."},{question:"Что такое Г.И.Д.Р.А. (H.Y.D.R.A.) в интерфейсе Радара?",answer:"Это пасхалка и шпионский флёр, а не реальная организация и не функция слежки. В «Архиве Г.И.Д.Р.А.» и терминале Золы выводятся вымышленные строки в духе шпионских фильмов; Радар остаётся легальным сервисом мониторинга, данные не передаются третьим лицам."},{question:"Почему логотип реагирует на 5 кликов?",answer:"Пять кликов по логотипу (в панели — три быстрых клика) включают секретный красный режим и «Архив Г.И.Д.Р.А.» — это пасхалка про скрытую фракцию внутри систем. Никаких запросов к серверу, активаций или передач данных при этом не происходит; вернуть обычный режим можно повторным нажатием."},{question:"Что такое код 17 и «Зимний Солдат»?",answer:"«Код 17» и «Протокол Зимний Солдат» — отсылки к киновселенной и кодовым словам из терминала Золы, встроенным как пасхалка. Они не активируют никаких скрытых функций и не затрагивают ваши данные: просто текстовые строки в интерфейсе, доступные через Ctrl+`."},{question:"Как устроена Мультивселенная версий Радара?",answer:"Мультивселенная — это игривое название веток и релизов 6.1.x: каждая версия Радара ведёт себя как альтернативная реальность со своими узлами и пасхалками. Никаких параллельных копий ваших данных не создаётся, всё хранится в одной базе, которую вы контролируете."}],contact_title:"Как отправить обращение в Кваджет-канал",contact_text:"Откройте тикет-бота @SecretHeroSupportBot (Кваджет-канал поддержки) и опишите вопрос там — он создаст обращение и покажет его номер. Если бот недоступен, напишите @SecretHeroSupport."});return C.jsx(Iy,{children:C.jsxs("div",{className:"doc-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.updated}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("section",{className:"doc-intro",children:C.jsx("p",{children:n.intro})}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.channels_title}),C.jsx("div",{className:"contact-grid",children:n.channels.map(e=>C.jsxs("article",{className:"contact-card",children:[C.jsx("div",{className:"contact-icon",children:e.icon}),C.jsx("h3",{className:"contact-title",children:e.title}),C.jsx("p",{className:"contact-desc",children:e.description}),C.jsx("a",{href:e.href,target:"_blank",rel:"noreferrer noopener",className:"contact-link",children:e.button})]},e.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.sla_title}),C.jsx("ul",{children:n.sla.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.speed_up_title}),C.jsx("ol",{children:n.speed_up.map(e=>C.jsx("li",{children:e},e))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.faq_title}),n.faq.map(e=>C.jsxs("div",{children:[C.jsx("h3",{children:e.question}),C.jsx("p",{children:e.answer})]},e.question))]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:n.contact_title}),C.jsx("p",{children:n.contact_text})]})]})})}const fu={repo:"https://github.com/Chistovik92/HydraVPN",releases:"https://github.com/Chistovik92/HydraVPN/releases",site:"https://gidravpn.ru",telegram:"https://t.me/+WWJFBZVhxBs4ZmNi"},mv={repo:"https://github.com/Chistovik92/HydraVPNforRouters",releases:"https://github.com/Chistovik92/HydraVPNforRouters/releases"},n8=[Yv,Xv,_1,Xv,Yv],i8=[Av,Av,Av],r8={title:"Хеликерьер-сборки приложений",subtitle:"HydraVPN — один VPN для телефона, компьютера и роутера. Хеликерьер-сборки под вашу платформу: скачайте приложение из официального релиза.",client_name:"HydraVPN",client_tagline:"Мультипротокольный VPN-клиент для всех платформ · Хеликерьер-сборка",client_version:"",client_description:"Один проект, один аккаунт (бот «Радар» / HydraVPN), одно управление — телефон, компьютер и домашний роутер. Хеликерьер-сборки поддерживают sing-box, Xray, AmneziaWG, умную маршрутизацию, раздельное туннелирование и управление роутером.",client_platforms:[{title:"Android 8+",files:"APK (arm64, armv7, x86, x86_64)",note:"Телефоны, планшеты, Android TV / Google TV"},{title:"Windows 10/11 x64",files:".msi / .exe / portable .zip",note:"Windows 7 SP1 и 32-бит — Hydra Classic"},{title:"Linux x64 / arm64",files:".deb, .rpm, .AppImage, .tar.gz",note:"Raspberry Pi OS 32-бит — Hydra Classic (Java 11+)"},{title:"macOS 12+",files:".dmg (Apple Silicon / Intel)",note:""},{title:"iOS 17+",files:".ipa (без подписи)",note:"Ставится через переподпись (AltStore, Sideloadly)"}],download_button:"Скачать",source_button:"Исходный код",update_title:"Обновления приложение скачивает само.",update_text:"Кнопка «Обновить» загружает файл под вашу систему (SHA-256 из релиза проверяется) и запускает установку. Ставьте файлы только из официального релиза на GitHub — SHA-256 указан в каждом релизе.",editions_title:"Два издания Android · PRO и Lite",editions_intro:"С версии 0.8.7 Android выходит в двух изданиях: Hydra PRO (полная версия с «Моими серверами» и панелями, обновляется поверх 0.8.6) и Hydra Lite (только VPN-клиент, без панелей). Оба издания бесплатны; подписки и сопровождение оформляются в боте «Радар».",editions:[],client_release_url:"",router_release_url:"",router_name:"HydraVPN for Routers",router_tagline:"Хеликерьер-сборки для обхода DPI на роутерах",router_version:"1.3.3",router_description:"Хеликерьер-сборки: комплексное, не зависящее от платформы решение для роутеров. Единое решение для OpenWRT, KeeneticOS и MikroTik RouterOS с полной функциональной совместимостью.",router_platforms:[{title:"OpenWRT 21.02+",files:"IPK (APK — через install.sh)",note:"Init: procd"},{title:"KeeneticOS 3.7+",files:"IPK (Entware)",note:"Init: ndm/Entware"},{title:"RouterOS 7+",files:"TAR (контейнер)",note:"Init: systemd/container"}],vpn_title:"Тарифы VPN",vpn_intro:"VPN продаётся через отдельный бот, указанный в настройках «Радар» (VPN_SALES_BOT). Нажмите на тариф — откроется бот продажи с актуальными ценами и доступностью. Новостные подборки входят в подписку на VPN и подключаются вместе с ней; при желании их можно оформить отдельно.",vpn_plans:[{name:"Trial",price:"0 ₽",period:"пробный ключ — бесплатно",note:""},{name:"Месяц",price:"550 ₽",period:"🔥 Спеццена по акции",note:""},{name:"Три месяца",price:"1 250 ₽",period:"срок: 90 дней",note:""},{name:"Полгода",price:"2 300 ₽",period:"срок: 180 дней",note:""},{name:"Год",price:"4 200 ₽",period:"🔥 Выгодное предложение на длительный период",note:""}],trial_note:"trial = 3 дня пробного периода и ограничение трафика в 20Gb на 1 устройство.",vpn_note:"⚠️ Цена Telegram Stars зависит от площадки покупки: от 1,39 ₽ до 2,13 ₽ за 1 ⭐; для пересчёта взято среднее значение 1,76 ₽ за 1 ⭐. Все цены показаны сразу в рублях и в Telegram Stars (⭐): поле в одной валюте автоматически пересчитывается в другую. Роутеры, прошивка, доставка и прочие услуги оплачиваются наложенным платежом за доставку, в приложении доставки или иным способом отличным от бота — решение и заказ через службу поддержки.",locations_title:"Локации и условия подключения",locations:"Доступные локации: Финляндия 🇫🇮, Россия 🇷🇺, Казахстан 🇰🇿, США 🇺🇸, Франция 🇫🇷, Польша 🇵🇱, Латвия 🇱🇻, Швеция 🇸🇪, Нидерланды 🇳🇱, Германия 🇩🇪, Эстония 🇪🇪, Румыния 🇷🇴.",connection_terms:[{title:"Два ключа на пользователя",text:"К каждому ключу можно подключить от 5 до 10 устройств (минимум 5, максимум 10)."},{title:"Программа лояльности",text:"🔥 АКЦИЯ — за каждого приведённого друга вы получаете 1 полный месяц в подарок (или дополнительные дни/недели по программе лояльности)."}],services_title:"Дополнительные услуги",routers_title:"Роутеры",routers_intro:"Для работы с сервером и раздачи доступа по всей домашней сети.",services:[{name:"Роутер",price:"от 3 500 ₽",period:"гарантия 1 год",note:""},{name:"Прошивка и настройка",price:"1 500 ₽",period:"подарочный доступ на 3 месяца",note:""},{name:"Доставка",price:"от 200 ₽",period:"по РФ и СНГ",note:""},{name:"Удалённый доступ",price:"1 000 ₽",period:"при технической возможности",note:"при подключении белого статического IP у провайдера или дополнительной опции (от 150 ₽ / месяц)"}],service_order_note:"Оплата услуг (роутеры, прошивка, доставка, удалённый доступ, техподдержка): наложенным платежом за доставку, в приложении доставки или иным способом отличным от бота. Решение и заказ — через службу поддержки.",support_title:"Техническая поддержка · Кваджет-канал",support_terms:[{title:"В течение полугода",text:"Техническая поддержка включена на первые шесть месяцев; обращения идут через Кваджет-канал."},{title:"Дальше — по обращению или подпиской",text:"Разовое обращение — от 1 000 ₽, подписка на тех-помощь — 150 ₽ / месяц."}],individual_title:"Индивидуальные тарифы",individual_text:"Выбор локаций и от 10 до 25 ключей под ваши задачи. Условия подбираются индивидуально — напишите в поддержку или в бота «Радар».",install_title:"Как установить и настроить Хеликерьер-сборки",install_steps:[{title:"Скачайте Хеликерьер-сборку под свою платформу",text:"Каждый релиз публикуется сразу со всеми платформами. Выберите версию из таблицы выше и проверьте SHA-256."},{title:"Установите и войдите в аккаунт · Досье агента",text:"В боте «Радар» откройте раздел 🔐 VPN → «Подключить приложение» и введите одноразовый код — HydraVPN подхватит ваши подписки. Один аккаунт на телефон, компьютер и роутер."},{title:"Для роутера — разверните пакет",text:"OpenWRT — через install.sh; KeeneticOS — пакет Entware; MikroTik — контейнер TAR. Подробности — в README репозитория."}],resources_title:"Ресурсы · Архив Г.И.Д.Р.А. и Кваджет-канал"};function s8(){const n=vm(),e=Jf("downloads",r8),t=n.vpnSalesBot||"",i=Array.isArray(e.editions)?e.editions:[],r=(u,d)=>yM(u,d,n),s=u=>{const d=u==="client",p=d?e.client_name:e.router_name,m=d?e.client_version:e.router_version,v=d?e.client_platforms:e.router_platforms,y=d?e.client_release_url||fu.releases:e.router_release_url||mv.releases,M=d?fu:mv,T=d?n8:i8;return C.jsxs("section",{className:"app-section",children:[C.jsxs("div",{className:"app-header",children:[C.jsxs("div",{children:[C.jsx("h2",{children:p}),C.jsx("p",{children:d?e.client_tagline:e.router_tagline})]}),C.jsxs("div",{className:"app-header-actions",children:[C.jsxs("a",{className:"button-primary",href:y,target:"_blank",rel:"noreferrer noopener",children:[C.jsx(pS,{size:18})," ",e.download_button," ",m]}),C.jsxs("a",{className:"button-secondary",href:M.repo,target:"_blank",rel:"noreferrer noopener",children:[e.source_button," ",C.jsx(yu,{size:15})]})]})]}),C.jsx("p",{className:"app-description",children:d?e.client_description:e.router_description}),C.jsx("div",{className:"platform-grid",children:v.map((w,_)=>{const R=T[_]||Xv;return C.jsxs("article",{className:"platform-card",children:[C.jsx(R,{size:22}),C.jsx("h3",{children:w.title}),C.jsx("span",{className:"platform-files",children:w.files}),w.note&&C.jsx("span",{className:"platform-note",children:w.note})]},w.title)})}),d&&i.length>0&&C.jsxs("div",{className:"install-note",children:[C.jsx(Yv,{size:20}),C.jsxs("div",{children:[C.jsx("strong",{children:e.editions_title}),C.jsx("p",{children:e.editions_intro}),C.jsx("div",{className:"edition-links",children:i.map(w=>{const _=w.arm64||w.armv7||w.x86_64||w.x86;return C.jsxs("a",{href:_?`${y.replace(/\/tag\/[^/]+$/,"")}/download/${e.client_version}/${_}`:y,target:"_blank",rel:"noreferrer noopener",className:"button-secondary",children:[C.jsx(pS,{size:15})," Hydra ",w.label," · ",w.package]},w.package)})})]})]}),d&&C.jsxs("div",{className:"install-note",children:[C.jsx(Z0,{size:20}),C.jsxs("div",{children:[C.jsx("strong",{children:e.update_title}),C.jsx("p",{children:e.update_text})]})]})]})},o=["vpn-plan-trial","vpn-plan-hot","","","vpn-plan-best"],l=t?C.jsx("a",{href:t,target:"_blank",rel:"noreferrer noopener",className:"vpn-plan-link",children:"Выбрать в боте →"}):null;return C.jsx(Iy,{children:C.jsxs("div",{className:"downloads-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsxs("p",{className:"update-date",children:[e.client_name," ",e.client_version," · ",e.router_name," ",e.router_version]}),C.jsx("h1",{children:e.title}),C.jsx("p",{className:"page-subtitle",children:e.subtitle})]}),s("client"),s("router"),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:e.vpn_title}),C.jsx("p",{children:e.vpn_intro}),C.jsx("div",{className:"vpn-plans vpn-plans--five",children:e.vpn_plans.map((u,d)=>C.jsxs("article",{className:`vpn-plan-card ${o[d]||""}`,children:[C.jsx("h3",{children:u.name}),C.jsx("div",{className:"vpn-plan-price vpn-plan-price--dual",children:r(u.price,"rub")}),C.jsx("span",{className:"vpn-plan-period",children:u.period}),u.note&&C.jsx("span",{className:"vpn-plan-fine",children:u.note}),l]},u.name))}),C.jsx("p",{className:"trial-note",children:e.trial_note}),C.jsxs("p",{className:"doc-hint",children:[e.vpn_note," ",C.jsx("a",{href:"/pricing",children:e.vpn_title}),"."]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:e.locations_title}),C.jsx("p",{className:"doc-hint",children:e.locations}),C.jsx("ul",{className:"howto-list",children:e.connection_terms.map(u=>C.jsxs("li",{children:[C.jsx("strong",{children:u.title}),C.jsx("p",{children:u.text})]},u.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:e.services_title}),C.jsx("h3",{className:"doc-subtitle",children:e.routers_title}),C.jsx("p",{className:"doc-hint",children:e.routers_intro}),C.jsx("div",{className:"vpn-plans",children:e.services.map(u=>C.jsxs("article",{className:"vpn-plan-card",children:[C.jsx("h3",{children:u.name}),C.jsx("div",{className:"vpn-plan-price vpn-plan-price--dual",children:r(u.price,"rub")}),C.jsx("span",{className:"vpn-plan-period",children:u.period}),u.note&&C.jsx("span",{className:"vpn-plan-fine",children:u.note})]},u.name))}),C.jsx("p",{className:"doc-hint",children:e.service_order_note}),C.jsx("h3",{className:"doc-subtitle",children:e.support_title}),C.jsx("ul",{className:"howto-list",children:e.support_terms.map(u=>C.jsxs("li",{children:[C.jsx("strong",{children:u.title}),C.jsx("p",{children:u.text})]},u.title))})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:e.individual_title}),C.jsx("p",{className:"doc-hint",children:e.individual_text})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:e.install_title}),C.jsx("ol",{className:"howto-list",children:e.install_steps.map(u=>C.jsxs("li",{children:[C.jsx("strong",{children:u.title}),C.jsx("p",{children:u.text})]},u.title))}),C.jsxs("p",{className:"doc-hint",children:[C.jsx("a",{href:fu.telegram,target:"_blank",rel:"noreferrer noopener",children:"Telegram-чат Hydra"})," · ",C.jsx("a",{href:fu.site,target:"_blank",rel:"noreferrer noopener",children:fu.site.replace("https://","")})]})]}),C.jsxs("section",{className:"doc-section",children:[C.jsx("h2",{children:e.resources_title}),C.jsxs("ul",{children:[C.jsxs("li",{children:[C.jsxs("strong",{children:[e.client_name,":"]})," ",C.jsx("a",{href:fu.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsxs("a",{href:e.client_release_url||fu.releases,target:"_blank",rel:"noreferrer noopener",children:[e.download_button," ",e.client_version]}),i.length>0?C.jsxs(C.Fragment,{children:[" · ",i.map((u,d)=>C.jsxs("span",{children:[d>0&&" · ",C.jsx("code",{children:u.package})]},u.package))]}):C.jsx("code",{children:"ru.gidravpn.hydra"})]}),C.jsxs("li",{children:[C.jsxs("strong",{children:[e.router_name,":"]})," ",C.jsx("a",{href:mv.repo,target:"_blank",rel:"noreferrer noopener",children:"GitHub"})," · ",C.jsxs("a",{href:e.router_release_url||mv.releases,target:"_blank",rel:"noreferrer noopener",children:[e.download_button," ",e.router_version]})]})]})]})]})})}const $A=[{icon:ec,name:"Радар",tagline:"Мониторинг городских угроз и аварий ЖКХ · Агентство ≈ Радар",description:"Telegram-бот и веб-панель, которые следят за каналами МЧС, администраций, ЖКХ и RSS-лентами, сопоставляют события с вашими адресами и присылают только то, что касается вас. Щ.И.Т. / Отдел городской разведки: Хеликерьер в облаке, досье агента и Мультивселенная веток 6.1.x. Открытый исходный код, GPL-3.0.",links:[{label:"Сайт проекта",href:"/"},{label:"GitHub",href:"https://github.com/Chistovik92/radar"},{label:"Бот @SecretHeroBot",href:"https://t.me/SecretHeroBot"}]},{icon:Yv,name:"HydraVPN",tagline:"Мультипротокольный VPN-клиент · Хеликерьер-сборка",description:"Один VPN для Android, Windows, Linux, macOS и iOS. Один аккаунт с ботом «Радар», умная маршрутизация, раздельное туннелирование и управление роутером. Скачайте Хеликерьер-сборки в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPN"},{label:"Сайт",href:"https://gidravpn.ru"}]},{icon:Av,name:"HydraVPN for Routers",tagline:"VPN и обход DPI для роутеров",description:"Комплексное решение для OpenWRT, KeeneticOS и MikroTik RouterOS. Единый интерфейс и JSON API на всех платформах. Скачайте в разделе «Загрузки».",links:[{label:"Загрузки",href:"/downloads"},{label:"GitHub",href:"https://github.com/Chistovik92/HydraVPNforRouters"}]},{icon:uR,name:"opendisk",tagline:"Облачные хранилища как локальные диски",description:"Бесплатный клиент для облачных хранилищ на базе rclone: подключение облаков как дисков в Windows и Linux, просмотр файлов на Android. Яндекс.Диск, Облако Mail.ru, Google Drive, Dropbox, S3 и другие сервисы. Kotlin / Compose Multiplatform, MIT.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/opendisk"},{label:"Сайт",href:"https://chistovik92.github.io/opendisk/"}]},{icon:lR,name:"NeuroCode Android",tagline:"Клиент для LLM на устройстве",description:"Открытый клиент для языковых моделей: запуск как на самом устройстве, так и для удалённого выполнения через консоль. Kotlin.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/NeuroCode-Android"}]},{icon:JO,name:"LocalDoc AI",tagline:"Локальная читалка с нейросетями",description:"Кроссплатформенная читалка книг и веб-страниц (Android + iOS) с озвучкой и полностью локальными нейросетями — без облака и телеметрии. Поддержка EPUB, FB2, PDF, DOCX и десятков форматов, локальный RAG, OCR и синтез речи на устройстве. Kotlin Multiplatform + Compose Multiplatform.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/LocalDoc-AI---KMP"}]},{icon:QO,name:"med-roster",tagline:"Графики смен и табели для поликлиники",description:"Автоматизация составления графиков смен и расчёта табелей учёта рабочего времени (Т-13) для персонала детской и взрослой поликлиники. Импорт реальных графиков из Excel, поиск ошибок, правка в браузере и выгрузка готовых официальных форм. Сборка установщиков — GitHub Actions.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/med-roster"}]},{icon:uk,name:"MeshkitKeen",tagline:"Управление mesh-сетью Keenetic",description:"Форк KeenKit, добавляющий неинтерактивный режим и управление mesh-узлами (ретрансляторами/экстендерами) с головного роутера-контроллера. Статус всех устройств, перезагрузка, Wi-Fi по диапазонам и OTA-обновление прошивки — с одного экрана.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/MeshkitKeen"}]},{icon:_1,name:"torrserver-docker-manager",tagline:"Менеджер TorrServer в Docker",description:"Docker-менеджер для TorrServer с двумя режимами установки — простой запуск и развёртывание торрент-сервера в контейнере с автообновлением.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/torrserver-docker-manager"}]},{icon:Xv,name:"Harness",tagline:"Десктоп-приложение для DeepSeek Harness",description:"Настольное приложение в стиле Claude Code / ChatGPT / Gemini на базе DeepSeek Harness. Объединяет несколько LLM-провайдеров (DeepSeek, OpenAI, Claude, Gemini, Groq и др.) с локальной историей чатов, шифрованием ключей API и запуском локальных моделей Hugging Face. Electron + React.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/Harness"}]},{icon:rk,name:"ZHeroDiZk",tagline:"Удалённый доступ в классе RustDesk",description:"Открытая система удалённого доступа в классе RustDesk и AnyDesk: собственный сервер, кроссплатформенные клиенты, управляемые права доступа и аудит. Rust.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/ZHeroDiZk"}]},{icon:tk,name:"servAI",tagline:"AI-сервер одной командой",description:"Установщик «AI-сервера» для Ubuntu 24.04+ и Debian 12+: одним скриптом ставит официальные консольные ИИ-клиенты (Claude Code, Codex CLI, Gemini CLI, Aider), рабочего пользователя, tmux-раскладку из четырёх агентов и опционально веб-IDE.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/servAI"}]},{icon:sk,name:"zeropentime",tagline:"Децентрализованная альтернатива ZeroTier",description:"Открытая децентрализованная замена ZeroTier на базе AmneziaWG 3: защищённые виртуальные сети, NAT traversal, ретрансляция, fallback VLESS+REALITY, exit-узлы и веб-управление. Go.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/zeropentime"}]},{icon:ak,name:"winOpenCodeMod",tagline:"Провайдеры в настройках OpenCode Desktop",description:"GUI-плагин для OpenCode Desktop, возвращающий форму «Custom provider» (как в v1.19.x) в раздел Settings → Providers. Добавление, правка и удаление собственных OpenAI-совместимых провайдеров без ручной правки opencode.json. TypeScript + Solid.js.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/winOpenCodeMod"}]},{icon:ZO,name:"DataOpenCode",tagline:"Перенос настроек OpenCode между компьютерами",description:"Безопасный аддитивный перенос провайдеров, моделей, API-ключей и диалогов OpenCode между Windows-компьютерами: экспорт в zip-архив и развёртывание на другой машине без перезаписи локальных настроек. Поддержка V1 ↔ V2, защита ZIP и резервные копии.",links:[{label:"GitHub",href:"https://github.com/Chistovik92/DataOpenCode"}]}];function o8(){const n=Jf("projects",{eyebrow:"Семейство проектов SecretHero · Мультивселенная веток 6.1.x",title:"Наши проекты · Досье агентства",subtitle:"Открытые инструменты, объединённые одним аккаунтом и одной философией — Хеликерьер-сборки под контролем пользователя, без слежки Г.И.Д.Р.А.",projects:$A.map(({icon:e,...t})=>t),future_text:"Больше проектов — в GitHub-профиле SecretHero · Архив Г.И.Д.Р.А. мультивселенной веток 6.1.x. Следите за обновлениями в боте «Радар» и Кваджет-канале поддержки."});return C.jsx(Iy,{children:C.jsxs("div",{className:"projects-page",children:[C.jsxs("header",{className:"page-title",children:[C.jsx("p",{className:"update-date",children:n.eyebrow}),C.jsx("h1",{children:n.title}),C.jsx("p",{className:"page-subtitle",children:n.subtitle})]}),C.jsx("div",{className:"projects-grid",children:n.projects.map((e,t)=>{var r;const i=((r=$A[t])==null?void 0:r.icon)||ec;return C.jsxs("article",{className:"project-card",children:[C.jsx("div",{className:"project-icon",children:C.jsx(i,{size:26})}),C.jsx("h2",{children:e.name}),C.jsx("p",{className:"project-tagline",children:e.tagline}),C.jsx("p",{className:"project-description",children:e.description}),C.jsx("div",{className:"project-links",children:e.links.map(s=>C.jsxs("a",{href:s.href,target:s.href.startsWith("http")?"_blank":void 0,rel:"noreferrer noopener",children:[s.label," ",s.href.startsWith("http")&&C.jsx(yu,{size:14})]},s.label))})]},e.name)})}),C.jsx("section",{className:"doc-section",children:C.jsxs("div",{className:"project-future",children:[C.jsx(nk,{size:22}),C.jsx("p",{children:n.future_text})]})})]})})}gI.createRoot(document.getElementById("root")).render(C.jsx(Iv.StrictMode,{children:C.jsx(zL,{children:C.jsxs(gL,{children:[C.jsx(mf,{path:"/",element:C.jsx(Qj,{})}),C.jsx(mf,{path:"/pricing",element:C.jsx(e8,{})}),C.jsx(mf,{path:"/support",element:C.jsx(t8,{})}),C.jsx(mf,{path:"/downloads",element:C.jsx(s8,{})}),C.jsx(mf,{path:"/projects",element:C.jsx(o8,{})})]})})}));
 RADAR_FILE_64
@@ -34031,7 +34180,32 @@ cat > "radar/web/public_pages.py" <<'RADAR_FILE_66'
 from __future__ import annotations
 
 from .. import __version__ as VERSION
+
 # PAGE_STYLE local
+
+# Адрес сайта не вшит в код: хост может меняться, а документы обязанны
+# ссылаться на тот же адрес, на котором их смотрит проверка платёжной
+# системы. Берем WEB_PUBLIC_URL из .env (тот же источник, что и лендинг
+# для Telegram Login Widget); SHORT_BASE_URL — запасной вариант на случай
+# установки без публичной панели. Host из запроса не используем: он
+# клиентский и позволяет подменить адрес авторизации.
+from .. import secrets as _secrets
+
+
+def site_display() -> str:
+    """Домен сайта для текста документов, без схемы и завершающего слэша."""
+    url = (_secrets.get("WEB_PUBLIC_URL") or "").strip()
+    url = url or (_secrets.get("SHORT_BASE_URL") or "").strip()
+    url = url.rstrip("/")
+    if "://" in url:
+        url = url.split("://", 1)[1]
+    return url.split("/")[0]
+
+
+def site_link() -> str:
+    """Тот же адрес в виде ссылки на главную страницу."""
+    domain = site_display()
+    return f'<a href="/">{domain}</a>' if domain else '<a href="/">Сервис</a>'
 
 # Общие стили для публичных страниц (оформление лендинга, 6.1.12).
 # Палитра и каркас повторяют landing/src/styles.css + PageLayout, но страницы
@@ -34288,7 +34462,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 
 PRIVACY_CONTENT = """
 <div class="doc-intro">
-<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель <a href="/">radar-project.ru</a> (далее — «Сервис») для мониторинга городских угроз и аварий ЖКХ.</p>
+<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель {SITE_LINK} (далее — «Сервис») для мониторинга городских угроз и аварий ЖКХ.</p>
 <p><strong>Автор:</strong> SecretHero<br><strong>Версия:</strong> {VERSION} (ноябрь 2026)</p>
 </div>
 
@@ -34357,13 +34531,13 @@ PRIVACY_CONTENT = """
 
 TERMS_CONTENT = """
 <div class="doc-intro">
-<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель <a href="/">radar-project.ru</a> (далее — «Сервис»).<br>
+<p><strong>Проект:</strong> «Радар» — бот <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панель {SITE_LINK} (далее — «Сервис»).<br>
 <strong>Автор:</strong> SecretHero<br>
 <strong>Версия:</strong> {VERSION} (ноябрь 2026)</p>
 </div>
 
 <div class="doc-section"><h2>1. Общие положения</h2>
-<p>1.1. Настоящее Пользовательское соглашение (далее — «Соглашение») регулирует порядок использования онлайн-сервиса «Радар» — бота <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панели <a href="/">radar-project.ru</a> (далее — «Сервис»), предоставляемого Администрацией.</p>
+<p>1.1. Настоящее Пользовательское соглашение (далее — «Соглашение») регулирует порядок использования онлайн-сервиса «Радар» — бота <a href="https://t.me/SecretHeroBot" target="_blank" rel="noopener">@SecretHeroBot</a> и веб-панели {SITE_LINK} (далее — «Сервис»), предоставляемого Администрацией.</p>
 <p>1.2. Используя Сервис, включая запуск бота, ввод команды /start, регистрацию, оплату услуг или получение доступа к материалам, Пользователь подтверждает, что полностью ознакомился с условиями настоящего Соглашения и принимает их в полном объёме.</p>
 <p>1.3. В случае несогласия с условиями Соглашения Пользователь обязан прекратить использование Сервиса.</p>
 </div>
@@ -34639,13 +34813,21 @@ def _render_page(title: str, subtitle: str, content: str) -> str:
     # import на уровне модуля замкнул бы цикл).
     from .panel import PAGE_STYLE  # noqa: F401  (подстановка ниже)
 
+    # Адрес сайта подставляем при каждом рендере, а не при импорте модуля:
+    # .env правится из панели, и документы должны увидеть новый адрес
+    # без перезапуска. Юридические тексты при этом остаются без отсылок
+    # к МАРВЕЛ — оформление страницы меняется отдельно от содержания.
+    content = (content
+               .replace("{SITE_LINK}", site_link())
+               .replace("{SITE}", site_display())
+               .replace("{VERSION}", VERSION))
     # Нельзя применять str.format ко всему HTML: фигурные скобки в JS и CSS
     # являются кодом, а не placeholders. Подставляем только известные имена.
     page = PAGE_TEMPLATE
     for key, value in {
         "title": title,
         "subtitle": subtitle,
-        "content": content.replace("{VERSION}", VERSION),
+        "content": content,
         "VERSION": VERSION,
         "PAGE_STYLE": PAGE_STYLE,
         "PUBLIC_STYLE": PUBLIC_STYLE,
@@ -44431,12 +44613,72 @@ from __future__ import annotations
 import logging
 import re
 
-from . import storage
+from . import presets, storage
 
 log = logging.getLogger("radar.sourceedit")
 
 # Ограничения Telegram: латиница, цифры и подчёркивание, от пяти знаков.
 CHANNEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+
+# --------------------------------------------------------------------------
+#  Мусор из cookies (баг загрузки файлов до 5.9.0.1)
+# --------------------------------------------------------------------------
+# До 5.9.0.1 документ, присланный после /cookies, перехватывал обработчик
+# источников: Netscape-cookies.txt разбирался как список каналов, и имена
+# параметров (`PHPSESSID`, `csrf_token`, `isAuthorized`, …) проходили
+# CHANNEL_RE и оседали в базе. Саму маршрутизацию починили в 5.9.0.1, но
+# уже записанные строки остались: на живом сервере 6.1.12 их было 54 из 70.
+#
+# Санитария не гадает по сети: удаляем только точные имена из того самого
+# файла cookies (список закреплён по дампу сервера 2027-01-01), плюс
+# общий признак «имя параметра/куки, а не канал». Ручные источники и всё,
+# что входит в пресеты городов, не трогаем — суперадминистратор волен
+# добавлять и удалять источники сам.
+
+COOKIE_NAMES: frozenset[str] = frozenset({
+    "TRUE", "true", "bundles", "timeslot", "weather", "saratov", "suggest",
+    "assets", "hist_info", "images", "pogoda", "geoip", "from", "uniqueuid",
+    "granted", "PHPSESSID", "language", "yandex_login", "True", "color_mode",
+    "hhtoken", "dspid", "PremiumRT", "GeoIP", "cookieon", "FCCDCF",
+    "isAuthorized", "device_id", "token", "csrf_token", "cookieBar", "affise",
+    "portal", "currency", "source", "referral", "ssdtp", "telegram", "timezone",
+    "CSRF_TOKEN", "recommend_id", "ssoId", "recentapps", "priceType",
+    "Session_id", "dflow", "fsuid", "sharing", "chash", "Cookie_check",
+    "isAuth", "social_banner", "region", "deeplink",
+})
+
+# Общий признак: camelCase/PascalCase с «_» и технические суффиксы cookies.
+_COOKIE_HINT = re.compile(
+    r"(?:session|sessid|token|cookie|csrf|auth|device|affise|referral|"
+    r"geoip|timezone|uniqueuid|deeplink|recentapps|hist_info|color_mode|"
+    r"priceType|social_banner|Cookie_check|premium|granted|language)",
+    re.I,
+)
+
+KNOWN_REFS: frozenset[str] = frozenset(
+    name
+    for preset in presets.ALL
+    for name in preset.channels
+)
+
+
+def suspicious_ref(ref: str) -> bool:
+    """Похоже ли имя Telegram-канала на параметр из cookies."""
+    if ref in COOKIE_NAMES:
+        return True
+    if ref in KNOWN_REFS:
+        return False
+    return bool(_COOKIE_HINT.search(ref))
+
+
+def sanitize(refs: list[str]) -> list[str]:
+    """Возвращает мусорные ref'ы телеграм-каналов для удаления.
+
+    Не меняет список сама: вызывающий решает, показывать ли план и
+    сохранять ли правку (CLI с --yes, старт бота — с записью в журнал).
+    """
+    return [ref for ref in refs if not CHANNEL_RE.match(ref) or suspicious_ref(ref)]
+
 
 # Сообщество ВКонтакте: короткое имя либо club/public с числом.
 VK_RE = re.compile(r"^[A-Za-z0-9_.]{2,64}$")
@@ -44523,7 +44765,9 @@ def add(kind: str, text: str) -> tuple[list[str], list[str]]:
         if not raw.strip():
             continue
         value = normalize(kind, raw)
-        if valid(kind, value) and value not in bucket:
+        if (valid(kind, value)
+                and not (kind == TELEGRAM and suspicious_ref(value))
+                and value not in bucket):
             bucket.append(value)
             added.append(value)
         else:
@@ -44550,8 +44794,100 @@ def listing(kind: str) -> list[str]:
 def counts() -> dict[str, int]:
     return {kind: len(_bucket(kind) or []) for kind in KINDS}
 RADAR_FILE_101
+printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/sourceseed.py"
+cat > "radar/sourceseed.py" <<'RADAR_FILE_102'
+"""Разовый сидинг пресетов и санитария источников при старте (с 6.1.13).
+
+Две задачи, которые раньше не выполнялись вообще:
+
+* **Пресеты не заливались.** `importer.run()` удалён в 4.6.1 и из startup
+  не вызывается, поэтому `SOURCE_CITIES` из `.env` оставался описанием
+  в документации: на чистой базе бот стартовал без единого источника.
+  Теперь пресеты добавляются один раз — маркер `source_seed` в meta,
+  чтобы удаление источника суперадминистратором не отменялось рестартом.
+* **Мусор из cookies не вычищался.** Баг загрузки файлов до 5.9.0.1
+  записал в `channels` имена параметров cookies; маршрутизацию починили,
+  а строки в базе оставили. Здесь они удаляются по точным правилам
+  `sourceedit.suspicious_ref`, тоже один раз (маркер `source_sanitize`).
+
+Обе правки идут через `storage` + `storage.save()`, то есть через тот же
+путь, что панель и консоль: память бота и база не расходятся.
+"""
+
+# --------------------------------------------------------------------------
+# Система «Радар» — мониторинг городских угроз и аварий ЖКХ
+# Автор: SecretHero · https://github.com/Chistovik92/radar
+# Лицензия: GPL-3.0
+# --------------------------------------------------------------------------
+
+from __future__ import annotations
+
+import logging
+
+from . import config, presets, sourceedit, storage
+from .db import repo
+
+log = logging.getLogger("radar.sourceseed")
+
+SEED_MARKER = "source_seed"
+SANITIZE_MARKER = "source_sanitize"
+
+
+async def _done(marker: str) -> bool:
+    value = await repo.get_meta(marker)
+    return bool(value and value.get("done") if isinstance(value, dict) else value)
+
+
+async def _mark(marker: str, payload: dict) -> None:
+    await repo.set_meta(marker, payload)
+
+
+async def seed_defaults() -> dict[str, int]:
+    """Добавляет пресеты городов по умолчанию ровно один раз."""
+    if await _done(SEED_MARKER):
+        return {}
+    cities = config.SOURCE_CITIES or (
+        [config.DEFAULT_CITY] if config.DEFAULT_CITY else []
+    )
+    channels = presets.channels_for(cities)
+    feeds = presets.rss_for(cities)
+    added_channels = [ref for ref in channels if ref not in storage.channels()]
+    added_feeds = [url for url in feeds if url not in storage.rss_feeds()]
+    storage.channels().extend(added_channels)
+    storage.rss_feeds().extend(added_feeds)
+    if added_channels or added_feeds:
+        await storage.save()
+        log.info(
+            "Пресеты (%s): добавлено каналов %d, лент %d",
+            ", ".join(cities) or "без города",
+            len(added_channels), len(added_feeds),
+        )
+    await _mark(SEED_MARKER, {
+        "done": True, "cities": cities,
+        "channels": len(added_channels), "rss": len(added_feeds),
+    })
+    return {"channels": len(added_channels), "rss": len(added_feeds)}
+
+
+async def sanitize() -> dict[str, int]:
+    """Убирает мусорные ref'ы из cookies ровно один раз."""
+    if await _done(SANITIZE_MARKER):
+        return {}
+    junk = sourceedit.sanitize(storage.channels())
+    removed = [ref for ref in junk if sourceedit.remove(sourceedit.TELEGRAM, ref)]
+    if removed:
+        await storage.save()
+        log.warning("Удалено мусорных источников из cookies: %d", len(removed))
+    await _mark(SANITIZE_MARKER, {"done": True, "removed": len(removed)})
+    return {"removed": len(removed)}
+
+
+async def run() -> dict[str, dict[str, int]]:
+    """Порядок важен: сначала вычищаем мусор, потом досеваем пресеты."""
+    return {"sanitize": await sanitize(), "seed": await seed_defaults()}
+RADAR_FILE_102
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/filedrop.py"
-cat > "radar/filedrop.py" <<'RADAR_FILE_102'
+cat > "radar/filedrop.py" <<'RADAR_FILE_103'
 #!/usr/bin/env python3
 """Выдача крупных файлов по ссылке.
 
@@ -44914,9 +45250,9 @@ def summary() -> str:
         lines.append(f"• {item.name} — {item.size_mb:.0f} МБ, "
                      f"осталось {item.hours_left:.0f} ч")
     return "\n".join(lines)
-RADAR_FILE_102
+RADAR_FILE_103
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/agents.py"
-cat > "radar/agents.py" <<'RADAR_FILE_103'
+cat > "radar/agents.py" <<'RADAR_FILE_104'
 #!/usr/bin/env python3
 """Свои агенты ИИ: несколько сервисов вместо одного.
 
@@ -45131,9 +45467,9 @@ def forget(slot: int) -> bool:
         secrets.write(LEGACY_KEY_ENV, "")
     log.info("Свой агент в слоте %s удалён", slot)
     return True
-RADAR_FILE_103
+RADAR_FILE_104
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/aistar.py"
-cat > "radar/aistar.py" <<'RADAR_FILE_104'
+cat > "radar/aistar.py" <<'RADAR_FILE_105'
 """AI Star: активация подписки по коду доступа и каталог агентов.
 
 Откуда протокол
@@ -45532,9 +45868,9 @@ def save_api_key(token: str) -> bool:
 def choose_model(model_id: str) -> bool:
     """Запоминает выбранного агента AI Star без перезапуска."""
     return provider.set_model(provider.AI_STAR, model_id)
-RADAR_FILE_104
+RADAR_FILE_105
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/redeem.py"
-cat > "radar/redeem.py" <<'RADAR_FILE_105'
+cat > "radar/redeem.py" <<'RADAR_FILE_106'
 #!/usr/bin/env python3
 """Погашение кодов, выданных на стороне.
 
@@ -45695,9 +46031,9 @@ async def summary() -> str:
         return "Кодов пока нет."
     used = sum(1 for item in items if item.get("used_by"))
     return f"Кодов: {len(items)}, погашено: {used}, свободно: {len(items) - used}"
-RADAR_FILE_105
+RADAR_FILE_106
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/tg.py"
-cat > "radar/tg.py" <<'RADAR_FILE_106'
+cat > "radar/tg.py" <<'RADAR_FILE_107'
 """Экземпляр бота и безопасные обёртки отправки сообщений."""
 
 # --------------------------------------------------------------------------
@@ -45877,9 +46213,9 @@ async def safe_edit(
         await send_html(
             call.message.chat.id, chunk, markup if index == len(chunks) - 1 else None
         )
-RADAR_FILE_106
+RADAR_FILE_107
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/timezones.py"
-cat > "radar/timezones.py" <<'RADAR_FILE_107'
+cat > "radar/timezones.py" <<'RADAR_FILE_108'
 #!/usr/bin/env python3
 """Часовой пояс пользователя.
 
@@ -46022,9 +46358,9 @@ def local_now(user: dict[str, Any] | None, now_utc: datetime) -> datetime:
 def user_label(user: dict[str, Any] | None, lang: str = "ru") -> str:
     """Подпись пояса пользователя для кнопок и сводок."""
     return label(offset_of(user), lang)
-RADAR_FILE_107
+RADAR_FILE_108
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/keyboards.py"
-cat > "radar/keyboards.py" <<'RADAR_FILE_108'
+cat > "radar/keyboards.py" <<'RADAR_FILE_109'
 """Инлайн-клавиатуры. Формат callback_data: «раздел:действие:аргумент»."""
 
 # --------------------------------------------------------------------------
@@ -46547,33 +46883,35 @@ def locations_menu(locations: Sequence[dict[str, Any]], owner: str = "") -> Inli
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def moderation_menu(lang: str = "ru") -> InlineKeyboardMarkup:
+def moderation_menu(lang: str = "ru", can_edit: bool = True) -> InlineKeyboardMarkup:
     # Переведено в 4.9.9.3 (ROADMAP, п.20: экраны модератора).
+    # С 6.1.13 кнопки правки списка показывает только суперадминистратор:
+    # модератор видит список и проверку, но не меняет дефолтные пресеты.
     def label(key: str, russian: str) -> str:
         return i18n.t(key, lang, russian)
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=label("mod.queue", "📥 Очередь источников"),
-                                  callback_data="src:queue")],
-            [InlineKeyboardButton(text=label("mod.list", "📋 Список источников"),
-                                  callback_data="src:list")],
-            [InlineKeyboardButton(text=label("mod.check", "🔍 Проверить доступность"),
-                                  callback_data="src:check")],
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=label("mod.queue", "📥 Очередь источников"),
+                              callback_data="src:queue")],
+        [InlineKeyboardButton(text=label("mod.list", "📋 Список источников"),
+                              callback_data="src:list")],
+        [InlineKeyboardButton(text=label("mod.check", "🔍 Проверить доступность"),
+                              callback_data="src:check")],
+    ]
+    if can_edit:
+        rows.extend([
             [InlineKeyboardButton(text=label("mod.add_channel", "➕ Добавить канал"),
                                   callback_data="src:add")],
             [InlineKeyboardButton(text=label("mod.add_rss", "🌐 Добавить RSS СМИ"),
                                   callback_data="src:addrss")],
-            [
-                InlineKeyboardButton(text=label("mod.export", "⬇️ Скачать список"),
-                                     callback_data="src:export"),
-                InlineKeyboardButton(text=label("mod.import", "⬆️ Загрузить список"),
-                                     callback_data="src:import"),
-            ],
-            [InlineKeyboardButton(text=label("mod.back", "◀️ К управлению"),
-                                  callback_data="menu:manage")],
-        ]
-    )
+            [InlineKeyboardButton(text=label("mod.export", "⬇️ Скачать список"),
+                                  callback_data="src:export"),
+             InlineKeyboardButton(text=label("mod.import", "⬆️ Загрузить список"),
+                                  callback_data="src:import")],
+        ])
+    rows.append([InlineKeyboardButton(text=label("mod.back", "◀️ К управлению"),
+                                      callback_data="menu:manage")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def user_card(target: str, target_role: str, actor_role: str,
@@ -46687,9 +47025,9 @@ def queue_item(lang: str = "ru") -> InlineKeyboardMarkup:
                                   callback_data="menu:mod")],
         ]
     )
-RADAR_FILE_108
+RADAR_FILE_109
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/states.py"
-cat > "radar/states.py" <<'RADAR_FILE_109'
+cat > "radar/states.py" <<'RADAR_FILE_110'
 """Состояния FSM."""
 
 # --------------------------------------------------------------------------
@@ -46727,9 +47065,9 @@ class Form(StatesGroup):
     quiet_hours = State()          # интервал тихих часов
     chat_message = State()         # объявление в группу (суперадминистратор)
     chat_invite = State()          # ссылка приглашения в группу
-RADAR_FILE_109
+RADAR_FILE_110
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/middlewares.py"
-cat > "radar/middlewares.py" <<'RADAR_FILE_110'
+cat > "radar/middlewares.py" <<'RADAR_FILE_111'
 """Middleware доступа: регистрация по инвайту и отсев посторонних."""
 
 # --------------------------------------------------------------------------
@@ -46924,9 +47262,9 @@ class AccessMiddleware(BaseMiddleware):
             pass
         except Exception:  # noqa: BLE001
             log.debug("Не удалось спросить про язык")
-RADAR_FILE_110
+RADAR_FILE_111
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/monitor.py"
-cat > "radar/monitor.py" <<'RADAR_FILE_111'
+cat > "radar/monitor.py" <<'RADAR_FILE_112'
 """Фоновый цикл: сбор источников, разбор через ИИ, группировка и рассылка."""
 
 # --------------------------------------------------------------------------
@@ -47923,9 +48261,9 @@ async def _run_once() -> None:
                     return
             elapsed = time.monotonic() - started
             await asyncio.sleep(max(15.0, config.POLL_INTERVAL - elapsed))
-RADAR_FILE_111
+RADAR_FILE_112
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/health.py"
-cat > "radar/health.py" <<'RADAR_FILE_112'
+cat > "radar/health.py" <<'RADAR_FILE_113'
 """Проверка жизни бота для HEALTHCHECK контейнера.
 
 Запускается снаружи процесса — `python -m radar.health` — и потому смотрит
@@ -47990,9 +48328,9 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_112
+RADAR_FILE_113
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/netguard.py"
-cat > "radar/netguard.py" <<'RADAR_FILE_113'
+cat > "radar/netguard.py" <<'RADAR_FILE_114'
 """Куда боту можно ходить по ссылке, присланной человеком.
 
 Ссылку в бот присылает кто угодно, а запрос по ней делает бот — изнутри
@@ -48130,9 +48468,9 @@ async def allowed(url: str) -> bool:
     # Достаточно одного внутреннего адреса, чтобы отказать: имя с двумя
     # записями, одна из которых 127.0.0.1, — это и есть обход проверки.
     return all(is_public_ip(item) for item in addresses)
-RADAR_FILE_113
+RADAR_FILE_114
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/dockerapi.py"
-cat > "radar/dockerapi.py" <<'RADAR_FILE_114'
+cat > "radar/dockerapi.py" <<'RADAR_FILE_115'
 """Общий клиент Docker Engine API поверх Unix-сокета.
 
 Вынесено из `radar/updater.py` в 4.9.8.4: `radar/rustdesk.py` управляет
@@ -48312,9 +48650,9 @@ async def list_containers(session_, prefix: str = "radar") -> list[dict]:
         })
     result.sort(key=lambda row: row["name"])
     return result
-RADAR_FILE_114
+RADAR_FILE_115
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/appapi.py"
-cat > "radar/appapi.py" <<'RADAR_FILE_115'
+cat > "radar/appapi.py" <<'RADAR_FILE_116'
 """API для приложений HydraVPN: вход по коду из бота и выдача подписок (5.9.1).
 
 Приложения — HydraVPN для Android и HydraVPN for Routers — не заводят
@@ -48583,9 +48921,9 @@ async def subscriptions(uid: str | int) -> list[dict[str, Any]]:
 
 __all__ = ["enabled", "issue_code", "exchange", "session_of", "devices", "all_devices", "revoke",
            "revoke_token", "profile", "subscriptions", "CODE_TTL", "MAX_DEVICES"]
-RADAR_FILE_115
+RADAR_FILE_116
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/settingsets.py"
-cat > "radar/settingsets.py" <<'RADAR_FILE_116'
+cat > "radar/settingsets.py" <<'RADAR_FILE_117'
 """Настройки, которые раньше правились только в .env (5.9.2.2).
 
 До 5.9.2.2 в панели можно было изменить ключи ИИ и несколько токенов, а всё
@@ -48826,9 +49164,9 @@ def refine(settings: tuple[Any, ...]) -> tuple[Any, ...]:
         changes.update(REFINE.get(item.key, {}))
         result.append(dataclasses.replace(item, **changes) if changes else item)
     return tuple(result)
-RADAR_FILE_116
+RADAR_FILE_117
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/sourceprune.py"
-cat > "radar/sourceprune.py" <<'RADAR_FILE_117'
+cat > "radar/sourceprune.py" <<'RADAR_FILE_118'
 """Удаление молчащих источников (с 5.9.2.1).
 
 `sourcecheck` находит источники, которые умерли или затихли, но убирать их
@@ -48936,9 +49274,9 @@ def apply(candidates: list[Candidate]) -> list[Candidate]:
 
 
 __all__ = ["Candidate", "DEFAULT_DAYS", "silent_days", "select", "suspicious", "apply"]
-RADAR_FILE_117
+RADAR_FILE_118
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnslots.py"
-cat > "radar/vpnslots.py" <<'RADAR_FILE_118'
+cat > "radar/vpnslots.py" <<'RADAR_FILE_119'
 """Добавление, правка и удаление VPN-панелей (слотов) из веб-панели (5.9.2.1).
 
 До 5.9.2.1 панель можно было завести только правкой десяти отдельных
@@ -49131,9 +49469,9 @@ async def check(number: int) -> tuple[bool, str]:
 
 __all__ = ["KindInfo", "FIELDS", "SECRET_FIELDS", "kinds", "numbers", "read", "configured",
            "free_number", "validate", "save", "issued_on", "remove", "check"]
-RADAR_FILE_118
+RADAR_FILE_119
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/updater.py"
-cat > "radar/updater.py" <<'RADAR_FILE_119'
+cat > "radar/updater.py" <<'RADAR_FILE_120'
 """Обновление системы из веб-панели.
 
 Панель живёт внутри контейнера, а `install.sh` — хостовый скрипт: он
@@ -49549,9 +49887,9 @@ def progress(lines: int = 40) -> tuple[str, str]:
         return "", ""
     latest = items[0]
     return latest.name, logs_module.tail(latest, lines)
-RADAR_FILE_119
+RADAR_FILE_120
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/uploads.py"
-cat > "radar/uploads.py" <<'RADAR_FILE_120'
+cat > "radar/uploads.py" <<'RADAR_FILE_121'
 """Приём присланных файлов: один вход для всех разделов бота.
 
 До 5.9.0.1 у каждого раздела был свой обработчик `F.document`, и работал
@@ -49651,9 +49989,9 @@ def reset() -> None:
 
 __all__ = ["COOKIES", "SOURCES", "EXPECT_TTL", "register", "handler_for",
            "expect", "expected", "done", "classify", "looks_like_cookies", "reset"]
-RADAR_FILE_120
+RADAR_FILE_121
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/wipe.py"
-cat > "radar/wipe.py" <<'RADAR_FILE_121'
+cat > "radar/wipe.py" <<'RADAR_FILE_122'
 """Полное удаление системы с сервера, запускаемое из панели.
 
 Зачем отдельный модуль, а не кнопка в updater: обновление и удаление
@@ -49827,9 +50165,9 @@ async def start(actor: str) -> tuple[bool, str]:
 
     log.warning("ЗАПУЩЕНО ПОЛНОЕ УДАЛЕНИЕ СИСТЕМЫ из панели (%s)", actor)
     return True, ""
-RADAR_FILE_121
+RADAR_FILE_122
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/moderation.py"
-cat > "radar/moderation.py" <<'RADAR_FILE_122'
+cat > "radar/moderation.py" <<'RADAR_FILE_123'
 """Правила модерации групп: решение отдельно от Telegram.
 
 Здесь нет ни aiogram, ни сети — только «текст плюс состояние автора
@@ -50021,9 +50359,9 @@ def describe(decision: Decision, settings: Settings) -> str:
     if decision.delete_message:
         return f"🧹 Удалено: {decision.reason}"
     return ""
-RADAR_FILE_122
+RADAR_FILE_123
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/chatlink.py"
-cat > "radar/chatlink.py" <<'RADAR_FILE_123'
+cat > "radar/chatlink.py" <<'RADAR_FILE_124'
 """Ссылка на группу, где бот работает модератором.
 
 Зачем отдельный модуль: ссылка нужна и боту, и веб-панели, а правило
@@ -50195,9 +50533,9 @@ async def link_for(chat_id: int, bot=None) -> tuple[bool, str]:
         return False, "Telegram не вернул ссылку."
     _cache[chat_id] = link
     return True, link
-RADAR_FILE_123
+RADAR_FILE_124
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cloudstore.py"
-cat > "radar/cloudstore.py" <<'RADAR_FILE_124'
+cat > "radar/cloudstore.py" <<'RADAR_FILE_125'
 """Облачное хранилище музыки по WebDAV (с 4.9.9).
 
 Продолжение внешнего носителя из 4.9.5.4: там каталог музыки выносился
@@ -50460,9 +50798,9 @@ async def check() -> tuple[bool, str]:
     from .music import format_size
 
     return True, f"доступно, свободно {format_size(available)}"
-RADAR_FILE_124
+RADAR_FILE_125
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/rclonerc.py"
-cat > "radar/rclonerc.py" <<'RADAR_FILE_125'
+cat > "radar/rclonerc.py" <<'RADAR_FILE_126'
 """Управляющее API rclone: подключение облаков без терминала (с 4.9.9.1).
 
 В 4.9.9 облако подключалось руками на сервере: `rclone config`, потом
@@ -50766,9 +51104,9 @@ async def check() -> tuple[bool, str]:
     if not ok:
         return False, str(body)
     return True, "управляющее API отвечает"
-RADAR_FILE_125
+RADAR_FILE_126
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/metrics.py"
-cat > "radar/metrics.py" <<'RADAR_FILE_126'
+cat > "radar/metrics.py" <<'RADAR_FILE_127'
 """Метрики и здоровье системы в одном месте (с 4.9.9.3).
 
 Закрывает два пункта раздела 4.9 дорожной карты:
@@ -51069,9 +51407,9 @@ def render(data: dict[str, Any]) -> str:
             lines.append(f"{icon} {esc(row['name'])} — {esc(state)}{esc(tail)}")
 
     return "\n".join(lines)
-RADAR_FILE_126
+RADAR_FILE_127
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/adfilter.py"
-cat > "radar/adfilter.py" <<'RADAR_FILE_127'
+cat > "radar/adfilter.py" <<'RADAR_FILE_128'
 """Реклама VPN-сервисов в пересылаемых текстах (с 4.9.9.3).
 
 Городские каналы и СМИ всё чаще вставляют в посты рекламу VPN:
@@ -51217,9 +51555,9 @@ def split_entries(entries: Iterable[Item]) -> tuple[list[Item], int]:
         if text.strip():
             clean.append(replace(entry, summary=text.strip()))
     return clean, removed
-RADAR_FILE_127
+RADAR_FILE_128
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/musicmeta.py"
-cat > "radar/musicmeta.py" <<'RADAR_FILE_128'
+cat > "radar/musicmeta.py" <<'RADAR_FILE_129'
 """Метаданные треков из открытых баз (с 4.9.9.3).
 
 Пункт 3 раздела 4.9.5 дорожной карты: «источники для подбора». Подбор
@@ -51434,9 +51772,9 @@ def apply(track: dict, meta: dict[str, Any]) -> bool:
         track["related"] = related
         changed = True
     return changed
-RADAR_FILE_128
+RADAR_FILE_129
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/chatpost.py"
-cat > "radar/chatpost.py" <<'RADAR_FILE_129'
+cat > "radar/chatpost.py" <<'RADAR_FILE_130'
 """Объявления в группы от имени бота: правила отдельно от отправки.
 
 Суперадминистратор пишет в администрируемую группу прямо из раздела
@@ -51609,9 +51947,9 @@ def preview(draft: Draft) -> str:
         "———\n\n"
         "<i>Отправляется от имени бота и не отзывается. Проверьте текст.</i>"
     )
-RADAR_FILE_129
+RADAR_FILE_130
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/group.py"
-cat > "radar/handlers/group.py" <<'RADAR_FILE_130'
+cat > "radar/handlers/group.py" <<'RADAR_FILE_131'
 """Модерация групп: исполнение решений и команды администраторов.
 
 Разделение намеренное: что делать — решает `radar/moderation.py`, чистый
@@ -52193,9 +52531,9 @@ async def moderate(message: Message) -> None:
     log.info("Модерация %s: %s (%s)", message.chat.id, decision.action,
              decision.reason)
     await _apply(message, decision, settings)
-RADAR_FILE_130
+RADAR_FILE_131
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/chats.py"
-cat > "radar/handlers/chats.py" <<'RADAR_FILE_131'
+cat > "radar/handlers/chats.py" <<'RADAR_FILE_132'
 """Раздел «Чаты» в самой переписке с ботом.
 
 Отсюда видно, где бот модерирует, и отсюда же можно перейти в группу:
@@ -52679,9 +53017,9 @@ async def list_groups(call: CallbackQuery, user: dict) -> None:
             )
         )
     await safe_edit(call, text, InlineKeyboardMarkup(inline_keyboard=rows))
-RADAR_FILE_131
+RADAR_FILE_132
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/adminsock.py"
-cat > "radar/adminsock.py" <<'RADAR_FILE_132'
+cat > "radar/adminsock.py" <<'RADAR_FILE_133'
 """Канал управления в работающий процесс бота (с 5.9.3).
 
 **Поломка, ради которой он нужен.** Командная строка запускается через
@@ -52889,9 +53227,9 @@ def call(argv: list[str]) -> tuple[int, str, str] | None:
         return 1, "", "Связь с ботом прервалась; результат неизвестен — проверьте командой list.\n"
     finally:
         client.close()
-RADAR_FILE_132
+RADAR_FILE_133
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/accounts.py"
-cat > "radar/accounts.py" <<'RADAR_FILE_133'
+cat > "radar/accounts.py" <<'RADAR_FILE_134'
 """Живые и мёртвые аккаунты в Telegram (с 5.9.4).
 
 Три разные задачи, и важно не путать, на что способен Bot API:
@@ -53105,9 +53443,9 @@ async def remove_deleted(bot: Any, chat_id: int, ids: list[int],
     if removed:
         log.info("Чат %s: исключено удалённых аккаунтов — %d", chat_id, removed)
     return removed
-RADAR_FILE_133
+RADAR_FILE_134
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli.py"
-cat > "radar/cli.py" <<'RADAR_FILE_134'
+cat > "radar/cli.py" <<'RADAR_FILE_135'
 """Командная строка: то же, что умеет веб-панель, только из консоли.
 
 Зачем. Панель требует браузера, входа через Telegram и живого домена.
@@ -53237,6 +53575,44 @@ async def _with_storage(action: Callable[[], Any]) -> Any:
 #  Источники
 # --------------------------------------------------------------------------
 
+def _sanitize_sources(args) -> int:
+    """Убрать мусор из cookies, попавший в каналы до 5.9.0.1 (6.1.13)."""
+    from . import sourceedit as se, storage
+
+    async def run():
+        junk = se.sanitize(se.listing(se.TELEGRAM))
+        payload = {
+            "checked": len(se.listing(se.TELEGRAM)),
+            "candidates": junk,
+            "removed": [],
+        }
+
+        def show(d):
+            print(L(f"Каналов: {d['checked']}, мусорных: {len(d['candidates'])}.",
+                    f"Channels: {d['checked']}, junk: {len(d['candidates'])}."))
+            for ref in d["candidates"]:
+                print(f"  ✗ tg {ref}")
+            if not d["candidates"]:
+                print(L("Мусорных источников нет.", "No junk sources."))
+
+        if not args.yes:
+            _out(payload, args.json, show)
+            _err(L("Ничего не удалено. Убрать — повторите с --yes.",
+                   "Nothing removed. To remove, repeat with --yes."))
+            return NEEDS_YES
+        removed = [ref for ref in junk if se.remove(se.TELEGRAM, ref)]
+        if removed:
+            await storage.save()
+            _audit("мусорные источники удалены", str(len(removed)))
+        payload["removed"] = removed
+        _out(payload, args.json, lambda d: (
+            show(d), print(L(f"Удалено: {len(d['removed'])}.",
+                             f"Removed: {len(d['removed'])}."))))
+        return OK
+
+    return _run(_with_storage(run))
+
+
 def _prune_sources(args) -> int:
     """Проверка источников и удаление молчащих (с 5.9.2.1).
 
@@ -53309,6 +53685,8 @@ def cmd_sources(args) -> int:
 
     if args.action == "prune":
         return _prune_sources(args)
+    if args.action == "sanitize":
+        return _sanitize_sources(args)
 
     kinds = (se.TELEGRAM, se.RSS, se.VK)
     # «telegram» в справке, «tg» в коде: принимаем оба, а не молча ничего
@@ -53764,9 +54142,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sources = subparsers.add_parser("sources", help=L("источники", "sources"),
                                     parents=[common])
-    sources.add_argument("action", choices=["list", "add", "remove", "prune"],
-                         help=L("prune — проверить и убрать молчащие (без --yes только показать)",
-                                "prune — check and remove silent ones (without --yes only shows)"))
+    sources.add_argument("action", choices=["list", "add", "remove", "prune", "sanitize"],
+                         help=L("prune — проверить и убрать молчащие; sanitize — вычистить мусор из cookies",
+                                "prune — check and remove silent ones; sanitize — clean cookie junk"))
     sources.add_argument("kind", nargs="?", default="",
                          help="telegram (tg) | rss | vk")
     sources.add_argument("value", nargs="?", default="")
@@ -53964,9 +54342,9 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_134
+RADAR_FILE_135
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_ops.py"
-cat > "radar/cli_ops.py" <<'RADAR_FILE_135'
+cat > "radar/cli_ops.py" <<'RADAR_FILE_136'
 """Консоль: подписки, VPN-панели и доступы, партнёры, перезапуск (с 5.9.8).
 
 Продолжение `radar.cli`, как и `cli_admin`: подкоманды зовут те же функции,
@@ -54451,9 +54829,9 @@ def register(subparsers, common) -> None:
                                     parents=[common])
     restart_cmd.add_argument("--yes", action="store_true")
     restart_cmd.set_defaults(func=cmd_restart)
-RADAR_FILE_135
+RADAR_FILE_136
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/ops.py"
-cat > "radar/ops.py" <<'RADAR_FILE_136'
+cat > "radar/ops.py" <<'RADAR_FILE_137'
 """Действия администрации, общие для панели и консоли (с 5.9.8).
 
 Раньше правка партнёрских проектов и перезапуск бота жили внутри
@@ -54778,9 +55156,9 @@ async def pin_model(name: str, target: str = "assistant") -> Result:
         return Result(False, "Не удалось закрепить модель")
     return Result(True, f"Модель {'разбора новостей' if role == ai.ANALYSIS else 'ассистента'}: "
                         f"{name}", role)
-RADAR_FILE_136
+RADAR_FILE_137
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/discordmusic.py"
-cat > "radar/discordmusic.py" <<'RADAR_FILE_137'
+cat > "radar/discordmusic.py" <<'RADAR_FILE_138'
 """Музыка в голосовом канале Discord по ссылке (с 5.9.7).
 
 ⚠️ С ЖИВЫМ DISCORD НЕ ПРОВЕРЕНО.
@@ -55371,9 +55749,9 @@ class DiscordPyHost(VoiceHost):
     def channel_of(self, handle: Any) -> str:
         channel = getattr(handle, "channel", None)
         return str(getattr(channel, "id", "") or "")
-RADAR_FILE_137
+RADAR_FILE_138
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/discordverify.py"
-cat > "radar/discordverify.py" <<'RADAR_FILE_138'
+cat > "radar/discordverify.py" <<'RADAR_FILE_139'
 """Проверка участников Discord-сервера (с 5.9.5): логика без сети.
 
 Честно о том, что тут возможно. У Discord нет капчи для ботов, и надёжно
@@ -55559,9 +55937,9 @@ def evaluate(user_id: int | str, username: str = "", global_name: str = "",
     if suspicious_name(username, global_name):
         return Verdict("kick", "в имени реклама или приглашение")
     return Verdict("allow")
-RADAR_FILE_138
+RADAR_FILE_139
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_admin.py"
-cat > "radar/cli_admin.py" <<'RADAR_FILE_139'
+cat > "radar/cli_admin.py" <<'RADAR_FILE_140'
 """Команды консоли для пользователей, ключей, журналов и статистики (с 5.9.3.1).
 
 Продолжение `radar.cli`: тот же принцип — подкоманды зовут те же функции,
@@ -56024,9 +56402,9 @@ def register(subparsers, common) -> None:
     audit_cmd.add_argument("--limit", type=int, default=50)
     audit_cmd.add_argument("--yes", action="store_true")
     audit_cmd.set_defaults(func=cmd_audit)
-RADAR_FILE_139
+RADAR_FILE_140
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_extra.py"
-cat > "radar/cli_extra.py" <<'RADAR_FILE_140'
+cat > "radar/cli_extra.py" <<'RADAR_FILE_141'
 """Консоль: проверка ссылок, cookies, история, события, облако, музыка,
 чаты (ссылка, объявление, предупреждения) и короткие ссылки (с 5.9.10).
 
@@ -56389,9 +56767,9 @@ def register(subparsers, common) -> None:
     cloud_cmd.add_argument("--set", action="append", default=[], metavar="КЛЮЧ=ЗНАЧЕНИЕ")
     cloud_cmd.add_argument("--yes", action="store_true")
     cloud_cmd.set_defaults(func=cmd_cloud)
-RADAR_FILE_140
+RADAR_FILE_141
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cli_ai.py"
-cat > "radar/cli_ai.py" <<'RADAR_FILE_141'
+cat > "radar/cli_ai.py" <<'RADAR_FILE_142'
 """Консоль: ИИ, метрики, замеры, сеть (с 5.9.9).
 
 Продолжение `radar.cli`. Часть данных живёт только в памяти работающего
@@ -56684,9 +57062,9 @@ def register(subparsers, common) -> None:
                                                   "egress and proxy: status"),
                                     parents=[common])
     net_cmd.set_defaults(func=cmd_net)
-RADAR_FILE_141
+RADAR_FILE_142
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/clitext.py"
-cat > "radar/clitext.py" <<'RADAR_FILE_142'
+cat > "radar/clitext.py" <<'RADAR_FILE_143'
 """Язык командной строки: русский и английский (с 5.9.3.1).
 
 Строки консоли не идут через `radar/i18n.py`: тот словарь — для бота и
@@ -56751,9 +57129,9 @@ def current() -> str:
 def L(ru: str, en: str) -> str:  # noqa: N802 — короткое имя нужно ради читаемости вызовов
     """Строка на языке консоли."""
     return ru if _current == RU else en
-RADAR_FILE_142
+RADAR_FILE_143
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/__main__.py"
-cat > "radar/__main__.py" <<'RADAR_FILE_143'
+cat > "radar/__main__.py" <<'RADAR_FILE_144'
 """Точка входа пакета: `python -m radar` — то же, что `python -m radar.cli`.
 
 Короткая форма существует ради обёртки `tools/radarctl.sh` и ради того,
@@ -56775,9 +57153,9 @@ from .cli import main
 
 if __name__ == "__main__":
     sys.exit(main())
-RADAR_FILE_143
+RADAR_FILE_144
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/uninstall.sh"
-cat > "tools/uninstall.sh" <<'RADAR_FILE_144'
+cat > "tools/uninstall.sh" <<'RADAR_FILE_145'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -56919,9 +57297,9 @@ if [ -n "$final_backup" ]; then
     printf "  Когда она станет не нужна: rm %s\n" "$final_backup"
 fi
 printf "\n"
-RADAR_FILE_144
+RADAR_FILE_145
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/restore.sh"
-cat > "tools/restore.sh" <<'RADAR_FILE_145'
+cat > "tools/restore.sh" <<'RADAR_FILE_146'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -57172,9 +57550,9 @@ else
 fi
 
 printf "\n  Проверьте данные в боте: /stats — пользователи, локации, источники\n\n"
-RADAR_FILE_145
+RADAR_FILE_146
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "tools/radarctl.sh"
-cat > "tools/radarctl.sh" <<'RADAR_FILE_146'
+cat > "tools/radarctl.sh" <<'RADAR_FILE_147'
 #!/usr/bin/env bash
 
 # --------------------------------------------------------------------------
@@ -57280,9 +57658,9 @@ case "$1" in
         exec docker exec -i "$CONTAINER" python -m radar.cli "$@"
         ;;
 esac
-RADAR_FILE_146
+RADAR_FILE_147
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/rustdesk.py"
-cat > "radar/rustdesk.py" <<'RADAR_FILE_147'
+cat > "radar/rustdesk.py" <<'RADAR_FILE_148'
 """Управление RustDesk-сервером (hbbs/hbbr) из бота.
 
 Открытая версия `rustdesk-server` не публикует API: число подключений
@@ -57475,9 +57853,9 @@ async def control(action: str) -> tuple[bool, str]:
     if problems:
         return False, "; ".join(problems)
     return True, ""
-RADAR_FILE_147
+RADAR_FILE_148
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnpanels.py"
-cat > "radar/vpnpanels.py" <<'RADAR_FILE_148'
+cat > "radar/vpnpanels.py" <<'RADAR_FILE_149'
 """Единый слой поверх VPN-панелей (с 5.0, десять видов — с 5.0.1).
 
 Раздел выдачи не знает, какая панель стоит за слотом: он зовёт шесть
@@ -59231,9 +59609,9 @@ def build(kind: str, **options: Any) -> Panel | None:
     """Клиент нужной панели или None, если название незнакомое."""
     cls = KINDS.get(normalize_kind(kind))
     return cls(**options) if cls else None
-RADAR_FILE_148
+RADAR_FILE_149
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpn.py"
-cat > "radar/vpn.py" <<'RADAR_FILE_149'
+cat > "radar/vpn.py" <<'RADAR_FILE_150'
 """Выдача VPN-доступа: несколько панелей, решение — только суперадминистратора.
 
 С 5.0 — выдача уже авторизованным без платежей. С 5.0.1:
@@ -60053,9 +60431,9 @@ def describe(account: Account, lang: str = "ru") -> str:
     if not account.enabled:
         lines.append(i18n.t("vpn.disabled", lang, "⛔ Доступ отключён"))
     return "\n".join(lines)
-RADAR_FILE_149
+RADAR_FILE_150
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/payments.py"
-cat > "radar/payments.py" <<'RADAR_FILE_150'
+cat > "radar/payments.py" <<'RADAR_FILE_151'
 """Платёжный слой со сменным провайдером (с 5.0.2).
 
 Пункт 5 блока 5.0: продажи не должны знать, кто принимает деньги.
@@ -60428,9 +60806,9 @@ def provider() -> Provider:
                                return_url=_setting("PAY_PLATEGA_RETURN_URL"),
                                failed_url=_setting("PAY_PLATEGA_FAILED_URL"))
     return ManualProvider()
-RADAR_FILE_150
+RADAR_FILE_151
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnsales.py"
-cat > "radar/vpnsales.py" <<'RADAR_FILE_151'
+cat > "radar/vpnsales.py" <<'RADAR_FILE_152'
 """Продажа VPN-доступа по тарифам (с 5.0.2).
 
 Пункт 4 блока 5.0. Тариф — срок, предел трафика и число устройств;
@@ -60821,9 +61199,9 @@ STATUS_TITLES = {
     NEW: "ждёт оплаты", PAID: "оплачен, выдаётся", DONE: "выдан",
     FAILED: "оплачен, выдать не удалось", EXPIRED: "истёк", CANCELLED: "отменён",
 }
-RADAR_FILE_151
+RADAR_FILE_152
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/vpnbot.py"
-cat > "radar/vpnbot.py" <<'RADAR_FILE_152'
+cat > "radar/vpnbot.py" <<'RADAR_FILE_153'
 """Переключение продажи VPN: встроенные тарифы или внешний бот (с 6.0.7).
 
 Продажа подписок вынесена в отдельного бота: он выдаёт доступ автоматически.
@@ -60987,9 +61365,9 @@ def available() -> bool:
     from . import vpnsales
 
     return vpnsales.ready()[0]
-RADAR_FILE_152
+RADAR_FILE_153
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/__init__.py"
-cat > "radar/handlers/__init__.py" <<'RADAR_FILE_153'
+cat > "radar/handlers/__init__.py" <<'RADAR_FILE_154'
 """Роутеры обработчиков. Порядок подключения важен: ассистент — последним."""
 
 # --------------------------------------------------------------------------
@@ -61133,9 +61511,9 @@ def setup(dp: Dispatcher) -> None:
 
 
 __all__ = ["setup"]
-RADAR_FILE_153
+RADAR_FILE_154
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/common.py"
-cat > "radar/handlers/common.py" <<'RADAR_FILE_154'
+cat > "radar/handlers/common.py" <<'RADAR_FILE_155'
 """Команды /start, /menu, /help, /id, /cancel и главное меню."""
 
 # --------------------------------------------------------------------------
@@ -61429,7 +61807,7 @@ async def menu_mod(call: CallbackQuery, state: FSMContext, role: str, user: dict
                "📡 <b>Источники</b>\n\n"
                "Здесь добавляются каналы и ленты, проверяется их доступность "
                "и разбирается очередь предложений от пользователей."),
-        keyboards.moderation_menu(lang),
+        keyboards.moderation_menu(lang, roles.can_edit_sources(role)),
     )
 
 
@@ -61633,9 +62011,9 @@ async def stats_button(call: CallbackQuery, role: str, user: dict) -> None:
         return
     await call.answer()
     await safe_edit(call, _stats_text(), back_kb("menu:manage", "◀️ Назад"))
-RADAR_FILE_154
+RADAR_FILE_155
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/locations.py"
-cat > "radar/handlers/locations.py" <<'RADAR_FILE_155'
+cat > "radar/handlers/locations.py" <<'RADAR_FILE_156'
 """Локации пользователя: добавление, список, удаление, погода по группам."""
 
 # --------------------------------------------------------------------------
@@ -61802,9 +62180,9 @@ async def show_weather(call: CallbackQuery, user: dict[str, Any]) -> None:
                 user,
                 cluster=index,
             )
-RADAR_FILE_155
+RADAR_FILE_156
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/settings.py"
-cat > "radar/handlers/settings.py" <<'RADAR_FILE_156'
+cat > "radar/handlers/settings.py" <<'RADAR_FILE_157'
 """Настройки: категории оповещений и режим отправки погоды."""
 
 # --------------------------------------------------------------------------
@@ -62323,9 +62701,9 @@ async def save_quiet(message: Message, state: FSMContext, user: dict[str, Any]) 
         ),
         reply_markup=keyboards.settings_menu(user),
     )
-RADAR_FILE_156
+RADAR_FILE_157
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/sources.py"
-cat > "radar/handlers/sources.py" <<'RADAR_FILE_157'
+cat > "radar/handlers/sources.py" <<'RADAR_FILE_158'
 """Источники: предложение пользователем, очередь модерации, ручное добавление."""
 
 # --------------------------------------------------------------------------
@@ -62475,7 +62853,7 @@ async def queue(call: CallbackQuery, role: str, user: dict) -> None:
 
 @router.callback_query(F.data.in_({"src:approve", "src:reject"}))
 async def decide(call: CallbackQuery, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     items = storage.pending()
@@ -62509,7 +62887,7 @@ async def show_list(call: CallbackQuery, role: str, user: dict) -> None:
 
 @router.callback_query(F.data == "src:add")
 async def ask_channel(call: CallbackQuery, state: FSMContext, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     await call.answer()
@@ -62525,7 +62903,7 @@ async def ask_channel(call: CallbackQuery, state: FSMContext, role: str, user: d
 @router.message(Form.add_channel)
 async def add_channel(message: Message, state: FSMContext, role: str, user: dict) -> None:
     await state.clear()
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         return
     added, skipped = sourceedit.add(sourceedit.TELEGRAM, message.text or "")
     await storage.save()
@@ -62540,7 +62918,7 @@ async def add_channel(message: Message, state: FSMContext, role: str, user: dict
 
 @router.callback_query(F.data == "src:addrss")
 async def ask_rss(call: CallbackQuery, state: FSMContext, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     await call.answer()
@@ -62556,7 +62934,7 @@ async def ask_rss(call: CallbackQuery, state: FSMContext, role: str, user: dict)
 @router.message(Form.add_rss)
 async def add_rss(message: Message, state: FSMContext, role: str, user: dict) -> None:
     await state.clear()
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         return
     added, _skipped = sourceedit.add(sourceedit.RSS, message.text or "")
     await storage.save()
@@ -62590,7 +62968,7 @@ async def export_sources(call: CallbackQuery, role: str, user: dict) -> None:
     if not _export_enabled():
         await call.answer(_t(user, "src.export_off", "Выгрузка источников отключена."), show_alert=True)
         return
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
     await call.answer(_t(user, "src.preparing", "Готовлю файл…"))
@@ -62615,8 +62993,8 @@ async def ask_import(call: CallbackQuery, role: str, user: dict) -> None:
     if not _export_enabled():
         await call.answer(_t(user, "src.import_off", "Загрузка источников отключена."), show_alert=True)
         return
-    if not roles.is_admin(role):
-        await call.answer(_t(user, "src.import_admins", "Загрузка доступна администраторам."),
+    if not roles.can_edit_sources(role):
+        await call.answer(_t(user, "src.import_admins", "Загрузка доступна суперадминистратору."),
                           show_alert=True)
         return
     await call.answer()
@@ -62633,9 +63011,9 @@ async def ask_import(call: CallbackQuery, role: str, user: dict) -> None:
 
 
 async def import_sources(message: Message, role: str, user: dict) -> None:
-    if not roles.is_admin(role):
+    if not roles.can_edit_sources(role):
         await message.answer(_t(user, "src.import_denied",
-                                "⛔️ Загрузка источников доступна администраторам."))
+                                "⛔️ Загрузка источников доступна суперадминистратору."))
         return
 
     document = message.document
@@ -62783,7 +63161,7 @@ async def storage_repo_mark(item) -> None:
 
 @router.callback_query(F.data == "src:drop_dead")
 async def drop_dead(call: CallbackQuery, role: str, user: dict) -> None:
-    if not roles.can_moderate_sources(role):
+    if not roles.can_edit_sources(role):
         await call.answer(_t(user, "users.no_rights", "Недостаточно прав."), show_alert=True)
         return
 
@@ -62831,9 +63209,9 @@ async def cmd_check_sources(message: Message, role: str, user: dict) -> None:
     except Exception:  # noqa: BLE001
         pass
     await send_html(message.chat.id, sourcecheck.render(report), back_kb("menu:mod", _t(user, "menu.back", "◀️ Назад")))
-RADAR_FILE_157
+RADAR_FILE_158
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/users.py"
-cat > "radar/handlers/users.py" <<'RADAR_FILE_158'
+cat > "radar/handlers/users.py" <<'RADAR_FILE_159'
 """Пользователи: список, карточка, смена роли, удаление, правка локаций и настроек.
 
 Переведено на английский в 4.9.9.3 (ROADMAP, п.20: «модераторские экраны —
@@ -63277,9 +63655,9 @@ async def pick_location(call: CallbackQuery, state: FSMContext, role: str,
                             i18n.language_of(user)),
     )
     await _notify_owner(target, location)
-RADAR_FILE_158
+RADAR_FILE_159
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/features.py"
-cat > "radar/handlers/features.py" <<'RADAR_FILE_159'
+cat > "radar/handlers/features.py" <<'RADAR_FILE_160'
 """Управление возможностями системы. Доступно только суперадминистратору.
 
 Флаги переключаются на живой системе: изменение сразу попадает в память
@@ -63426,9 +63804,9 @@ async def toggle(call: CallbackQuery, role: str) -> None:
     else:
         await call.answer(f"{flag.title}: {'включено' if value else 'выключено'}")
     await safe_edit(call, _group_text(group), _menu(group))
-RADAR_FILE_159
+RADAR_FILE_160
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/logs.py"
-cat > "radar/handlers/logs.py" <<'RADAR_FILE_160'
+cat > "radar/handlers/logs.py" <<'RADAR_FILE_161'
 """Журналы в интерфейсе бота. Доступно только суперадминистратору.
 
 Журналы содержат идентификаторы пользователей, адреса и внутренние ошибки,
@@ -63716,9 +64094,9 @@ async def clear_kind(call: CallbackQuery, role: str) -> None:
     removed, freed = logs.purge({kind})
     await call.answer(f"Удалено файлов: {removed}")
     await safe_edit(call, _overview(), _menu())
-RADAR_FILE_160
+RADAR_FILE_161
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/perf.py"
-cat > "radar/handlers/perf.py" <<'RADAR_FILE_161'
+cat > "radar/handlers/perf.py" <<'RADAR_FILE_162'
 """Отчёт о том, куда уходит время цикла. Только суперадминистратору.
 
 Нужен, чтобы оптимизировать по замерам, а не по догадке. На слабом
@@ -63965,9 +64343,9 @@ async def metrics_show(call: CallbackQuery, role: str) -> None:
     await call.answer()
     await safe_edit(call, metrics.render(await metrics.snapshot()),
                     _metrics_menu())
-RADAR_FILE_161
+RADAR_FILE_162
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/shortlink.py"
-cat > "radar/handlers/shortlink.py" <<'RADAR_FILE_162'
+cat > "radar/handlers/shortlink.py" <<'RADAR_FILE_163'
 """Сокращение ссылок — администрации.
 
 Публичным сервис намеренно не сделан: короткая ссылка, которую может
@@ -64338,9 +64716,9 @@ async def section_clear_ask(call: CallbackQuery, role: str) -> None:
             [InlineKeyboardButton(text="◀️ Отмена", callback_data="short:menu")],
         ]),
     )
-RADAR_FILE_162
+RADAR_FILE_163
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/partners.py"
-cat > "radar/handlers/partners.py" <<'RADAR_FILE_163'
+cat > "radar/handlers/partners.py" <<'RADAR_FILE_164'
 """Раздел «Партнёрские проекты».
 
 Список проектов автора вместо одной кнопки. Просмотр — всем, правка —
@@ -64916,9 +65294,9 @@ async def promo_export(call: CallbackQuery, role: str) -> None:
             "в файле нет и по коду они не восстанавливаются.</i>"
         ),
     )
-RADAR_FILE_163
+RADAR_FILE_164
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/history.py"
-cat > "radar/handlers/history.py" <<'RADAR_FILE_164'
+cat > "radar/handlers/history.py" <<'RADAR_FILE_165'
 """Журнал событий пользователя.
 
 Функция `repo.history()` была написана давно и не вызывалась ниоткуда:
@@ -65019,9 +65397,9 @@ async def menu_history(call: CallbackQuery, user: dict) -> None:
         return
     await call.answer()
     await safe_edit(call, await _render(call.from_user.id, i18n.language_of(user)), back_kb())
-RADAR_FILE_164
+RADAR_FILE_165
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/language.py"
-cat > "radar/handlers/language.py" <<'RADAR_FILE_165'
+cat > "radar/handlers/language.py" <<'RADAR_FILE_166'
 """Выбор языка интерфейса.
 
 Спрашиваем один раз: при первом запуске у новых, при первом обращении
@@ -65109,9 +65487,9 @@ async def choose(call: CallbackQuery, user: dict, role: str) -> None:
         await call.message.answer(
             greeting, reply_markup=keyboards.main_menu(role, user)
         )
-RADAR_FILE_165
+RADAR_FILE_166
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/sos.py"
-cat > "radar/handlers/sos.py" <<'RADAR_FILE_166'
+cat > "radar/handlers/sos.py" <<'RADAR_FILE_167'
 """Кнопка SOS в интерфейсе бота."""
 
 # --------------------------------------------------------------------------
@@ -65532,9 +65910,9 @@ async def cancel_alert(call: CallbackQuery, user: dict) -> None:
         "✅ <b>Отбой</b>\n\nПовторные сигналы прекращены, контакты уведомлены.",
         back_kb(),
     )
-RADAR_FILE_166
+RADAR_FILE_167
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media.py"
-cat > "radar/handlers/media.py" <<'RADAR_FILE_167'
+cat > "radar/handlers/media.py" <<'RADAR_FILE_168'
 """Загрузка видео по ссылке в интерфейсе бота.
 
 Роутер подключается перед ассистентом, но после всех остальных: ссылку
@@ -66618,9 +66996,9 @@ async def apply_media_payment(message, user: dict, payload: str,
         return
     subscription.remember_payment(user, charge_id)
     await message.answer(_payment_done_text(), reply_markup=back_kb())
-RADAR_FILE_167
+RADAR_FILE_168
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/settings_admin.py"
-cat > "radar/handlers/settings_admin.py" <<'RADAR_FILE_168'
+cat > "radar/handlers/settings_admin.py" <<'RADAR_FILE_169'
 """Настройки системы для суперадминистратора: ключи доступа и проверка ИИ.
 
 Здесь же запускается сравнение провайдеров: раньше это был отдельный скрипт
@@ -67374,9 +67752,9 @@ async def ai_models(call: CallbackQuery, role: str) -> None:
     await send_html(
         call.message.chat.id, "<i>Готово.</i>", keyboards.ai_menu()
     )
-RADAR_FILE_168
+RADAR_FILE_169
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/network.py"
-cat > "radar/handlers/network.py" <<'RADAR_FILE_169'
+cat > "radar/handlers/network.py" <<'RADAR_FILE_170'
 """Выход бота в интернет и выбор провайдера ИИ. Только суперадминистратор."""
 
 # --------------------------------------------------------------------------
@@ -67900,9 +68278,9 @@ async def provider_pick(call: CallbackQuery, role: str) -> None:
     lines.append("\n<i>Действует со следующего разбора новостей.</i>")
 
     await safe_edit(call, "\n".join(lines), _provider_menu())
-RADAR_FILE_169
+RADAR_FILE_170
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/rustdesk.py"
-cat > "radar/handlers/rustdesk.py" <<'RADAR_FILE_170'
+cat > "radar/handlers/rustdesk.py" <<'RADAR_FILE_171'
 """Раздел «RustDesk»: адрес и ключ сервера, число подключений, управление.
 
 Три уровня доступа в одном разделе:
@@ -68110,9 +68488,9 @@ async def do_action(call: CallbackQuery, role: str) -> None:
     await safe_edit(call, text, InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="◀️ Назад", callback_data="rd:menu")],
     ]))
-RADAR_FILE_170
+RADAR_FILE_171
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/vpn.py"
-cat > "radar/handlers/vpn.py" <<'RADAR_FILE_171'
+cat > "radar/handlers/vpn.py" <<'RADAR_FILE_172'
 """Раздел «VPN»: заявка, выдача на выбранные панели, ссылки (с 5.0).
 
 Кто что видит (с 5.0.1):
@@ -69123,9 +69501,9 @@ async def list_orders(call: CallbackQuery, role: str) -> None:
     state = "продажи включены" if ok else f"продажи не работают: {esc(reason)}"
     await safe_edit(call, f"🧾 <b>Заказы VPN</b> — {state}\n\n{body}",
                     InlineKeyboardMarkup(inline_keyboard=rows))
-RADAR_FILE_171
+RADAR_FILE_172
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/digest.py"
-cat > "radar/handlers/digest.py" <<'RADAR_FILE_172'
+cat > "radar/handlers/digest.py" <<'RADAR_FILE_173'
 """Новостные подборки в интерфейсе бота и оплата через Telegram Stars."""
 
 # --------------------------------------------------------------------------
@@ -69550,9 +69928,9 @@ async def _apply_plans(message: Message, state: FSMContext, value: str) -> None:
         f"✅ Тарифы обновлены: {esc(plans)}",
         reply_markup=back_kb("sub:admin", "◀️ Назад"),
     )
-RADAR_FILE_172
+RADAR_FILE_173
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/documents.py"
-cat > "radar/handlers/documents.py" <<'RADAR_FILE_173'
+cat > "radar/handlers/documents.py" <<'RADAR_FILE_174'
 """Единая точка приёма документов (с 5.9.0.1).
 
 Раньше `F.document` слушали два раздела сразу — источники и cookies, —
@@ -69593,9 +69971,9 @@ async def route_document(message: Message, role: str, user: dict) -> None:
 
 
 __all__ = ["router"]
-RADAR_FILE_173
+RADAR_FILE_174
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/subscription.py"
-cat > "radar/handlers/subscription.py" <<'RADAR_FILE_174'
+cat > "radar/handlers/subscription.py" <<'RADAR_FILE_175'
 """Подписка одной кнопкой: состояние, пробный период, оплата.
 
 До 4.9 подписка продавалась из двух мест — из раздела подборок и из раздела
@@ -69857,9 +70235,9 @@ async def admin(call: CallbackQuery, role: str) -> None:
         "версию крупного видео ссылкой. Загрузка видео без предела — всем.",
         InlineKeyboardMarkup(inline_keyboard=rows),
     )
-RADAR_FILE_174
+RADAR_FILE_175
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/assistant.py"
-cat > "radar/handlers/assistant.py" <<'RADAR_FILE_175'
+cat > "radar/handlers/assistant.py" <<'RADAR_FILE_176'
 """ИИ-ассистент в диалоге. Доступен начиная с роли «модератор».
 
 Роутер подключается последним: перехватывает любой необработанный текст.
@@ -70009,9 +70387,9 @@ async def free_chat(message: Message, state: FSMContext, role: str, user: dict) 
         return
 
     await run(message, text)
-RADAR_FILE_175
+RADAR_FILE_176
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/linkcheck.py"
-cat > "radar/handlers/linkcheck.py" <<'RADAR_FILE_176'
+cat > "radar/handlers/linkcheck.py" <<'RADAR_FILE_177'
 """Проверка ссылок на признаки мошенничества — команда /check.
 
 Функция приехала из отдельного бота linkcheck (с 4.9.4 — часть «Радара»
@@ -70479,9 +70857,9 @@ async def choice_skip(call: CallbackQuery) -> None:
     _pending.pop(call.data.split(":")[2], None)
     await call.answer()
     await _drop_choice(call)
-RADAR_FILE_176
+RADAR_FILE_177
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/cookies.py"
-cat > "radar/cookies.py" <<'RADAR_FILE_177'
+cat > "radar/cookies.py" <<'RADAR_FILE_178'
 """Файл cookies для закрытых площадок — приём и подключение.
 
 Некоторые записи («закрыта настройками приватности», возрастные
@@ -70615,9 +70993,9 @@ def describe() -> str:
     except OSError:
         return "Cookies подключены."
     return f"Cookies подключены, обновлены {stamp}."
-RADAR_FILE_177
+RADAR_FILE_178
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/music.py"
-cat > "radar/music.py" <<'RADAR_FILE_178'
+cat > "radar/music.py" <<'RADAR_FILE_179'
 """Музыка и плейлисты (с 4.9.5.2, каркас).
 
 Замысел из дорожной карты (раздел 4.9.5): треки присылаются файлом
@@ -71483,9 +71861,9 @@ def disk_report(paths: list[str]) -> str:
     if worst_percent >= DISK_WARN_PERCENT:
         head += f"\n⚠️ Один из дисков заполнен более чем на {DISK_WARN_PERCENT}% — место кончается."
     return head + "\n" + "\n".join(lines)
-RADAR_FILE_178
+RADAR_FILE_179
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/musicsearch.py"
-cat > "radar/musicsearch.py" <<'RADAR_FILE_179'
+cat > "radar/musicsearch.py" <<'RADAR_FILE_180'
 """Поиск и получение музыки из бесплатного каталога SoundCloud/YouTube.
 
 Движок адаптирован из ``core/app_logic.py`` проекта not_a_music
@@ -72767,9 +73145,9 @@ class MusicSearchClient:
         except _DOWNLOAD_FALLBACK_ERRORS as exc:
             log.info("Прямое скачивание %s не удалось (%s), пробую yt-dlp", track_id, exc)
             return await self._download_with_ytdlp(info, progress_cb)
-RADAR_FILE_179
+RADAR_FILE_180
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/music_social.py"
-cat > "radar/music_social.py" <<'RADAR_FILE_180'
+cat > "radar/music_social.py" <<'RADAR_FILE_181'
 """Социальная механика внешнего музыкального каталога (6.0.0).
 
 Здесь нет Telegram и сети: только записи пользователя и JSON в ``meta``.
@@ -73433,9 +73811,9 @@ async def stats(user: dict, uid: str | int | None = None) -> dict[str, int]:
         "saved": len(music.saved_tracks(user)),
         "playlists": own_playlists,
     }
-RADAR_FILE_180
+RADAR_FILE_181
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music.py"
-cat > "radar/handlers/music.py" <<'RADAR_FILE_181'
+cat > "radar/handlers/music.py" <<'RADAR_FILE_182'
 """Музыка: приём треков, плейлисты, воспроизведение (с 4.9.5.2).
 
 Каркас из дорожной карты 4.9.5: трек присылается файлом, играет
@@ -74226,9 +74604,9 @@ async def smart_build(call) -> None:
                     .format(name=esc(result),
                             describe=music.describe(user, _role_of(call))),
                     _menu(user, _role_of(call)))
-RADAR_FILE_181
+RADAR_FILE_182
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_search.py"
-cat > "radar/handlers/music_search.py" <<'RADAR_FILE_182'
+cat > "radar/handlers/music_search.py" <<'RADAR_FILE_183'
 """Поиск и прослушивание внешнего музыкального каталога (6.0.0).
 
 Постоянно сохраняются только метаданные и Telegram ``file_id``. Байты аудио
@@ -75348,9 +75726,9 @@ async def inline_search(query: InlineQuery) -> None:
     await musicsearch.catalog_merge(tracks)
     results = [await _inline_track_result(track, lang) for track in tracks[:20]]
     await query.answer(results, cache_time=30, is_personal=True)
-RADAR_FILE_182
+RADAR_FILE_183
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/music_social.py"
-cat > "radar/handlers/music_social.py" <<'RADAR_FILE_183'
+cat > "radar/handlers/music_social.py" <<'RADAR_FILE_184'
 """Кнопки соцмеханики внешнего музыкального каталога."""
 
 # --------------------------------------------------------------------------
@@ -75857,9 +76235,9 @@ async def take_about(message: Message, user: dict, state) -> None:
     await state.clear()
     await message.answer(_tr(lang, "mss.about_updated", "✅ Профиль обновлён."),
                          reply_markup=search.menu_kb(lang))
-RADAR_FILE_183
+RADAR_FILE_184
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/__init__.py"
-cat > "support/__init__.py" <<'RADAR_FILE_184'
+cat > "support/__init__.py" <<'RADAR_FILE_185'
 """Отдельный бот тикет-поддержки «Радара»."""
 
 # --------------------------------------------------------------------------
@@ -75868,9 +76246,9 @@ cat > "support/__init__.py" <<'RADAR_FILE_184'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_184
+RADAR_FILE_185
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/__main__.py"
-cat > "support/__main__.py" <<'RADAR_FILE_185'
+cat > "support/__main__.py" <<'RADAR_FILE_186'
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
 # Автор: SecretHero · https://github.com/Chistovik92/radar
@@ -75880,9 +76258,9 @@ cat > "support/__main__.py" <<'RADAR_FILE_185'
 from .main import main
 
 main()
-RADAR_FILE_185
+RADAR_FILE_186
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/main.py"
-cat > "support/main.py" <<'RADAR_FILE_186'
+cat > "support/main.py" <<'RADAR_FILE_187'
 """Точка входа отдельного aiogram-бота поддержки."""
 
 # --------------------------------------------------------------------------
@@ -76038,9 +76416,9 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-RADAR_FILE_186
+RADAR_FILE_187
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/i18n.py"
-cat > "support/i18n.py" <<'RADAR_FILE_187'
+cat > "support/i18n.py" <<'RADAR_FILE_188'
 """Небольшой ru/en словарь; русский — язык по умолчанию."""
 
 # --------------------------------------------------------------------------
@@ -76155,23 +76533,23 @@ def t(key: str, lang: str = "ru", **values: object) -> str:
     item = TEXTS.get(key, {})
     text = item.get(lang) or item.get("ru") or key
     return text.format(**values) if values else text
-RADAR_FILE_187
+RADAR_FILE_188
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/requirements.txt"
-cat > "support/requirements.txt" <<'RADAR_FILE_188'
+cat > "support/requirements.txt" <<'RADAR_FILE_189'
 aiogram>=3.13,<4
 aiohttp>=3.9,<4
 SQLAlchemy[asyncio]>=2.0,<3
 aiosqlite>=0.20
 asyncpg>=0.29
 python-dotenv>=1.0
-RADAR_FILE_188
+RADAR_FILE_189
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/requirements-ai.txt"
-cat > "support/requirements-ai.txt" <<'RADAR_FILE_189'
+cat > "support/requirements-ai.txt" <<'RADAR_FILE_190'
 # Опциональный Gemini: устанавливать вместе с requirements.txt только при SUPPORT_AI=1.
 google-genai>=1.0
-RADAR_FILE_189
+RADAR_FILE_190
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/README.md"
-cat > "support/README.md" <<'RADAR_FILE_190'
+cat > "support/README.md" <<'RADAR_FILE_191'
 # Отдельный бот поддержки
 
 Базовая установка не включает Gemini и не выполняет AI-запросы:
@@ -76197,9 +76575,9 @@ docker build --build-arg SUPPORT_AI=1 -f support/Dockerfile .
 ```
 
 Это build arg только для установки пакета; в runtime всё равно нужны `SUPPORT_AI=1` и `GEMINI_API_KEY`. Модель по умолчанию — `gemini-3.6-flash`; переопределяется через `SUPPORT_GEMINI_MODEL` (`gemini-2.5-flash` закрыт для новых ключей). При `SUPPORT_AI=1` старт проверяет наличие ключа и пакета `google-genai` и падает с понятной ошибкой, а не молча отключает ИИ.
-RADAR_FILE_190
+RADAR_FILE_191
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/.env.example"
-cat > "support/.env.example" <<'RADAR_FILE_191'
+cat > "support/.env.example" <<'RADAR_FILE_192'
 SUPPORT_BOT_TOKEN=123456:support_token
 SUPPORT_ADMIN_ID=123456789
 # Внутри контейнера том ./data/support смонтирован в /app/data
@@ -76213,9 +76591,9 @@ SUPPORT_EXPORT_DIR=data/exports
 SUPPORT_AI=0
 GEMINI_API_KEY=
 SUPPORT_GEMINI_MODEL=gemini-3.6-flash
-RADAR_FILE_191
+RADAR_FILE_192
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/Dockerfile"
-cat > "support/Dockerfile" <<'RADAR_FILE_192'
+cat > "support/Dockerfile" <<'RADAR_FILE_193'
 FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
@@ -76228,9 +76606,9 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
 COPY support /app/support
 RUN mkdir -p /app/data/exports
 CMD ["python", "-m", "support"]
-RADAR_FILE_192
+RADAR_FILE_193
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/__init__.py"
-cat > "support/core/__init__.py" <<'RADAR_FILE_193'
+cat > "support/core/__init__.py" <<'RADAR_FILE_194'
 """Прикладная логика бота поддержки, независимая от Telegram."""
 
 # --------------------------------------------------------------------------
@@ -76239,9 +76617,9 @@ cat > "support/core/__init__.py" <<'RADAR_FILE_193'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_193
+RADAR_FILE_194
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/config.py"
-cat > "support/core/config.py" <<'RADAR_FILE_194'
+cat > "support/core/config.py" <<'RADAR_FILE_195'
 """Конфигурация только из SUPPORT_* переменных окружения."""
 
 # --------------------------------------------------------------------------
@@ -76372,9 +76750,9 @@ class Settings:
 def postgres_url(user: str, password: str, host: str, port: int, database: str) -> str:
     """Вспомогательный конструктор для установщика и тестов конфигурации."""
     return f"postgresql+asyncpg://{user}:{quote_plus(password)}@{host}:{port}/{database}"
-RADAR_FILE_194
+RADAR_FILE_195
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/stt.py"
-cat > "support/core/stt.py" <<'RADAR_FILE_195'
+cat > "support/core/stt.py" <<'RADAR_FILE_196'
 """Транскрибация голосовых сообщений в текст.
 
 Telegram Bot API сам не отдаёт распознанный текст голосового сообщения:
@@ -76470,9 +76848,9 @@ async def transcribe(bot: Any, file_id: str, api_url: str, api_key: str,
     except Exception as exc:  # noqa: BLE001 — сеть не должна ронять приём тикета
         log.warning("Транскрибация голосового сообщения не удалась: %s", exc)
         return ""
-RADAR_FILE_195
+RADAR_FILE_196
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/roles.py"
-cat > "support/core/roles.py" <<'RADAR_FILE_196'
+cat > "support/core/roles.py" <<'RADAR_FILE_197'
 """Иерархия ролей: user < moderator < admin < superadmin."""
 
 # --------------------------------------------------------------------------
@@ -76519,9 +76897,9 @@ def can_assign(actor_role: str | None, target_role: str | None, new_role: str) -
     if new_role not in assignable_roles(actor_role) or target_role == SUPERADMIN:
         return False
     return actor_role == SUPERADMIN or level(target_role) < level(actor_role)
-RADAR_FILE_196
+RADAR_FILE_197
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/classify.py"
-cat > "support/core/classify.py" <<'RADAR_FILE_197'
+cat > "support/core/classify.py" <<'RADAR_FILE_198'
 """Детерминированные FAQ/категории и необязательный Gemini."""
 
 # --------------------------------------------------------------------------
@@ -76646,9 +77024,9 @@ class KnowledgeBase:
         if deterministic is not None or self.ai is None:
             return deterministic
         return await self.ai.ask(text)
-RADAR_FILE_197
+RADAR_FILE_198
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/attachments.py"
-cat > "support/core/attachments.py" <<'RADAR_FILE_198'
+cat > "support/core/attachments.py" <<'RADAR_FILE_199'
 """Преобразование вложений Telegram в данные, пригодные для хранения."""
 
 # --------------------------------------------------------------------------
@@ -76698,9 +77076,9 @@ def from_message(message: Any) -> Attachment | None:
 def describe(attachment: Attachment) -> str:
     label = attachment.name or attachment.kind
     return f"[{attachment.kind}: {label}]" + (f" {attachment.caption}" if attachment.caption else "")
-RADAR_FILE_198
+RADAR_FILE_199
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/stt.py"
-cat > "support/core/stt.py" <<'RADAR_FILE_199'
+cat > "support/core/stt.py" <<'RADAR_FILE_200'
 """Транскрибация голосовых сообщений в текст.
 
 Telegram Bot API сам не отдаёт распознанный текст голосового сообщения:
@@ -76796,9 +77174,9 @@ async def transcribe(bot: Any, file_id: str, api_url: str, api_key: str,
     except Exception as exc:  # noqa: BLE001 — сеть не должна ронять приём тикета
         log.warning("Транскрибация голосового сообщения не удалась: %s", exc)
         return ""
-RADAR_FILE_199
+RADAR_FILE_200
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/export.py"
-cat > "support/core/export.py" <<'RADAR_FILE_200'
+cat > "support/core/export.py" <<'RADAR_FILE_201'
 """Человекочитаемый TXT-экспорт и файловый архив."""
 
 # --------------------------------------------------------------------------
@@ -76886,9 +77264,9 @@ def save_dialogue(data: dict[str, Any], directory: str) -> str:
         if os.path.exists(temporary):
             os.unlink(temporary)
     return path
-RADAR_FILE_200
+RADAR_FILE_201
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/core/sla.py"
-cat > "support/core/sla.py" <<'RADAR_FILE_201'
+cat > "support/core/sla.py" <<'RADAR_FILE_202'
 """Расчёт SLA первого ответа."""
 
 # --------------------------------------------------------------------------
@@ -76920,9 +77298,9 @@ def is_overdue(sla_due_at: datetime, status: str, first_response_at: datetime | 
 def response_within_sla(created_at: datetime, first_response_at: datetime | None,
                         minutes: int) -> bool:
     return first_response_at is not None and first_response_at <= deadline(created_at, minutes)
-RADAR_FILE_201
+RADAR_FILE_202
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/__init__.py"
-cat > "support/db/__init__.py" <<'RADAR_FILE_202'
+cat > "support/db/__init__.py" <<'RADAR_FILE_203'
 """Автономное хранилище обращений на SQLAlchemy."""
 
 # --------------------------------------------------------------------------
@@ -76931,9 +77309,9 @@ cat > "support/db/__init__.py" <<'RADAR_FILE_202'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_202
+RADAR_FILE_203
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/models.py"
-cat > "support/db/models.py" <<'RADAR_FILE_203'
+cat > "support/db/models.py" <<'RADAR_FILE_204'
 """Схема SQLite/PostgreSQL для автономного бота поддержки."""
 
 # --------------------------------------------------------------------------
@@ -77033,9 +77411,9 @@ class Meta(Base):
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-RADAR_FILE_203
+RADAR_FILE_204
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/engine.py"
-cat > "support/db/engine.py" <<'RADAR_FILE_204'
+cat > "support/db/engine.py" <<'RADAR_FILE_205'
 """Изолированный async engine; никакого общего состояния с основным ботом."""
 
 # --------------------------------------------------------------------------
@@ -77124,9 +77502,9 @@ class Database:
 
     async def close(self) -> None:
         await self.engine.dispose()
-RADAR_FILE_204
+RADAR_FILE_205
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/db/repo.py"
-cat > "support/db/repo.py" <<'RADAR_FILE_205'
+cat > "support/db/repo.py" <<'RADAR_FILE_206'
 # -*- coding: utf-8 -*-
 """Операции с тикетами; проверка доступа выполняется в каждом публичном методе."""
 
@@ -77855,9 +78233,9 @@ class SupportRepository:
             await active.execute(delete(TicketMessage).where(TicketMessage.ticket_id == ticket.id))
             await active.delete(ticket)
             return True
-RADAR_FILE_205
+RADAR_FILE_206
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/__init__.py"
-cat > "support/handlers/__init__.py" <<'RADAR_FILE_206'
+cat > "support/handlers/__init__.py" <<'RADAR_FILE_207'
 """Обработчики aiogram для клиентов, операторов и группы."""
 
 # --------------------------------------------------------------------------
@@ -77866,9 +78244,9 @@ cat > "support/handlers/__init__.py" <<'RADAR_FILE_206'
 # Лицензия: GPL-3.0
 # --------------------------------------------------------------------------
 
-RADAR_FILE_206
+RADAR_FILE_207
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/common.py"
-cat > "support/handlers/common.py" <<'RADAR_FILE_207'
+cat > "support/handlers/common.py" <<'RADAR_FILE_208'
 """Общие Telegram-операции с устойчивостью к сетевым ошибкам."""
 
 # --------------------------------------------------------------------------
@@ -78044,9 +78422,9 @@ async def deliver_export(bot: Bot, repo: SupportRepository, ticket: Ticket,
         chat_id, document, caption=caption, **kwargs
     ), where="TXT-экспорт")
     return path
-RADAR_FILE_207
+RADAR_FILE_208
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/client.py"
-cat > "support/handlers/client.py" <<'RADAR_FILE_208'
+cat > "support/handlers/client.py" <<'RADAR_FILE_209'
 """Личный чат: создание, переписка, вложения, закрытие и оценка."""
 
 # --------------------------------------------------------------------------
@@ -78270,9 +78648,9 @@ async def dialogue(message: Message, repo: SupportRepository, config: Settings,
         return
     ticket, stored = result
     await notify_message(message.bot, repo, ticket, user, stored, config.group_id)
-RADAR_FILE_208
+RADAR_FILE_209
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/operator.py"
-cat > "support/handlers/operator.py" <<'RADAR_FILE_209'
+cat > "support/handlers/operator.py" <<'RADAR_FILE_210'
 """Команды операторов: очередь, ответы, SLA, экспорт, статистика и FAQ."""
 
 # --------------------------------------------------------------------------
@@ -78552,9 +78930,9 @@ async def delete_ticket(message: Message, repo: SupportRepository, config: Setti
     parsed = parse_number(reference)
     changed = await repo.delete_ticket(parsed[1] if parsed else reference, user.external_id)
     await message.answer("Тикет удалён; номер не будет переиспользован." if changed else "Нужна роль admin и существующий номер.")
-RADAR_FILE_209
+RADAR_FILE_210
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "support/handlers/group.py"
-cat > "support/handlers/group.py" <<'RADAR_FILE_210'
+cat > "support/handlers/group.py" <<'RADAR_FILE_211'
 """Форум-группа: одна тема строго соответствует одному тикету."""
 
 # --------------------------------------------------------------------------
@@ -78709,9 +79087,9 @@ async def topic_dialogue(message: Message, repo: SupportRepository, config: Sett
         await notify_message(
             message.bot, repo, ticket, user, stored, config.group_id, mirror_group=False,
         )
-RADAR_FILE_210
+RADAR_FILE_211
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/__init__.py"
-cat > "multitool/__init__.py" <<'RADAR_FILE_211'
+cat > "multitool/__init__.py" <<'RADAR_FILE_212'
 """Мультитул — отдельные утилиты рядом с «Радаром».
 
 Здесь живут инструменты, не относящиеся к мониторингу городских угроз:
@@ -78737,9 +79115,9 @@ cat > "multitool/__init__.py" <<'RADAR_FILE_211'
 from __future__ import annotations
 
 __all__ = ["linkcheck"]
-RADAR_FILE_211
+RADAR_FILE_212
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/__init__.py"
-cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_212'
+cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_213'
 """Проверка ссылок на признаки мошенничества.
 
 Пакет отвечает на вопрос «что в этой ссылке настораживает», а не
@@ -78772,9 +79150,9 @@ cat > "multitool/linkcheck/__init__.py" <<'RADAR_FILE_212'
 from __future__ import annotations
 
 __all__ = ["analyze", "netcheck", "report"]
-RADAR_FILE_212
+RADAR_FILE_213
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/analyze.py"
-cat > "multitool/linkcheck/analyze.py" <<'RADAR_FILE_213'
+cat > "multitool/linkcheck/analyze.py" <<'RADAR_FILE_214'
 """Разбор ссылки на признаки мошенничества без обращения к сети.
 
 Результат — список признаков с весом и кратким пояснением.
@@ -79181,9 +79559,9 @@ def levenshtein(a: str, b: str, limit: int = 2) -> int:
         if min(prev) > limit:
             return limit + 1
     return prev[-1]
-RADAR_FILE_213
+RADAR_FILE_214
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/netcheck.py"
-cat > "multitool/linkcheck/netcheck.py" <<'RADAR_FILE_214'
+cat > "multitool/linkcheck/netcheck.py" <<'RADAR_FILE_215'
 """Сетевые проверки: раскрытие редиректов, возраст домена, Safe Browsing.
 
 Все функции асинхронны, каждая возвращает деградированный результат
@@ -79667,9 +80045,9 @@ async def full_check(url: str, api_key: str | None = None) -> "NetResult":
         mixed_content=sec.mixed_content,
         login_form_http=sec.login_form_http,
     )
-RADAR_FILE_214
+RADAR_FILE_215
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "multitool/linkcheck/report.py"
-cat > "multitool/linkcheck/report.py" <<'RADAR_FILE_215'
+cat > "multitool/linkcheck/report.py" <<'RADAR_FILE_216'
 """Формирование отчёта для Telegram в виде HTML-сообщения.
 
 Отчёт содержит перечень найденных признаков и сетевые проверки,
@@ -79909,9 +80287,9 @@ def build_report_plain(v: Verdict) -> str:
         "Всегда проверяйте источник через официальные каналы."
     )
     return "\n".join(lines)
-RADAR_FILE_215
+RADAR_FILE_216
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/supervisor.py"
-cat > "radar/supervisor.py" <<'RADAR_FILE_216'
+cat > "radar/supervisor.py" <<'RADAR_FILE_217'
 """Надзор за фоновыми задачами, сторож мониторинга и остановка процесса.
 
 Вынесено из main.py: расширение composition root перестало помещаться
@@ -80126,9 +80504,9 @@ def run() -> None:
             "и логи radar_db: docker logs --tail 40 radar_db"
         )
         raise SystemExit(1)
-RADAR_FILE_216
+RADAR_FILE_217
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/startup.py"
-cat > "radar/startup.py" <<'RADAR_FILE_217'
+cat > "radar/startup.py" <<'RADAR_FILE_218'
 """Подготовка запуска и сборка приложения «Радар».
 
 Вынесено из main.py: подготовка базы, сборка dispatcher/роутеров,
@@ -80208,6 +80586,18 @@ async def prepare_database() -> None:
             "раздел «Обновление с прежних версий»."
         )
     await storage.load()
+    # 6.1.13: разовая санитария мусора из cookies и сидинг пресетов.
+    # Маркеры в meta не дают рестарту воскресить то, что удалил
+    # суперадминистратор (и не дают залить пресеты повторно).
+    from radar import sourceseed
+
+    try:
+        result = await sourceseed.run()
+        if result.get("sanitize", {}).get("removed"):
+            log.info("Санитария источников: удалено %d",
+                     result["sanitize"]["removed"])
+    except Exception:  # noqa: BLE001
+        log.warning("Санитария источников не выполнена", exc_info=True)
     features.apply(await repo.load_features())
     # Чаты со своей ссылкой — для кнопки «💬 Наши чаты» в меню
     # (с 4.9.9.2). Меню синхронное и в базу само не ходит.
@@ -80399,9 +80789,9 @@ async def main() -> None:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         await shutdown(panel_started)
-RADAR_FILE_217
+RADAR_FILE_218
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/support_notifier.py"
-cat > "radar/support_notifier.py" <<'RADAR_FILE_218'
+cat > "radar/support_notifier.py" <<'RADAR_FILE_219'
 """Оповещения основного бота о новых обращениях в поддержку (6.1.2, фикс 6.1.3).
 
 Бот поддержки живёт в отдельном контейнере с собственной базой ``support.db``
@@ -80619,9 +81009,9 @@ async def run() -> None:
         except Exception:  # noqa: BLE001
             log.warning("Ошибка опроса support.db для уведомлений", exc_info=True)
         await asyncio.sleep(POLL_INTERVAL)
-RADAR_FILE_218
+RADAR_FILE_219
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/support_closer.py"
-cat > "radar/support_closer.py" <<'RADAR_FILE_219'
+cat > "radar/support_closer.py" <<'RADAR_FILE_220'
 # -*- coding: utf-8 -*-
 """Оповещения о закрытии тикетов поддержки (6.1.9).
 
@@ -80848,9 +81238,9 @@ async def run() -> None:
         except Exception:  # noqa: BLE001
             log.warning("Ошибка опроса support.db о закрытиях", exc_info=True)
         await asyncio.sleep(POLL_INTERVAL)
-RADAR_FILE_219
+RADAR_FILE_220
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media_helpers.py"
-cat > "radar/handlers/media_helpers.py" <<'RADAR_FILE_220'
+cat > "radar/handlers/media_helpers.py" <<'RADAR_FILE_221'
 """Вспомогательные функции обработчиков загрузки медиа: клавиатуры и текст.
 
 Модуль вынесен из `radar/handlers/media.py`, чтобы форматирование, кнопки
@@ -81042,9 +81432,9 @@ def _payment_done_text() -> str:
         "Подписка на бота открывает новостные подборки и ссылку на "
         "полную версию крупного видео: /subscription."
     )
-RADAR_FILE_220
+RADAR_FILE_221
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/handlers/media_format.py"
-cat > "radar/handlers/media_format.py" <<'RADAR_FILE_221'
+cat > "radar/handlers/media_format.py" <<'RADAR_FILE_222'
 """Форматирование текста и клавиатур обработчиков загрузки медиа.
 
 Чистые функции без сети и без Telegram: подписи к файлам, тексты
@@ -81179,9 +81569,9 @@ def _transcode_progress_text(height: int, share: float, spent: str) -> str:
         f"🗜 <b>Сжимаю до {height}p</b> — {share * 100:.0f}%\n"
         f"<i>Всего {spent}. Оповещения при этом идут как обычно.</i>"
     )
-RADAR_FILE_221
+RADAR_FILE_222
 printf "  %s·%s %s\n" "$C_DIM" "$C_RESET" "radar/web/panel_assets.py"
-cat > "radar/web/panel_assets.py" <<'RADAR_FILE_222'
+cat > "radar/web/panel_assets.py" <<'RADAR_FILE_223'
 # --------------------------------------------------------------------------
 # Система «Радар» — мониторинг городских угроз и аварий ЖКХ
 # Автор: SecretHero · https://github.com/Chistovik92/radar
@@ -81871,7 +82261,7 @@ def panel_headers(*, https: bool = False, csp: bool = True) -> dict[str, str]:
             f"max-age={HSTS_MAX_AGE}; includeSubDomains"
         )
     return headers
-RADAR_FILE_222
+RADAR_FILE_223
 ok "Развёрнуто файлов: $(printf '%s' "$FILE_COUNT")"
 
 # Сборщик журналов на стороне хоста. Журналы контейнеров Docker боту
@@ -82419,7 +82809,9 @@ if [ "$RECREATE_ENV" = true ]; then
         ask "  ID группы поддержки с топиками (Enter — без группы): " IN_SUPPORT_GROUP '^-?[0-9]{5,}$' no
     fi
     ask "  Город по умолчанию [Саратов]: " IN_CITY '.+' no
-    echo "  Наборы источников: saratov, moscow, spb, kazan, samara (через запятую)"
+    echo "  Наборы источников: saratov, moscow, spb, kazan, samara, ekb, krasnodar,"
+    echo "                     sochi, novosibirsk, nizhny, chelyabinsk, ufa, rostov,"
+    echo "                     perm, voronezh, volgograd, krasnoyarsk (через запятую)"
     ask "  Какие подключить [saratov]: " IN_PRESET '^[a-z, ]+$' no
     : "${IN_TZ:=Europe/Saratov}"
     : "${IN_CITY:=Саратов}"

@@ -127,6 +127,44 @@ async def _with_storage(action: Callable[[], Any]) -> Any:
 #  Источники
 # --------------------------------------------------------------------------
 
+def _sanitize_sources(args) -> int:
+    """Убрать мусор из cookies, попавший в каналы до 5.9.0.1 (6.1.13)."""
+    from . import sourceedit as se, storage
+
+    async def run():
+        junk = se.sanitize(se.listing(se.TELEGRAM))
+        payload = {
+            "checked": len(se.listing(se.TELEGRAM)),
+            "candidates": junk,
+            "removed": [],
+        }
+
+        def show(d):
+            print(L(f"Каналов: {d['checked']}, мусорных: {len(d['candidates'])}.",
+                    f"Channels: {d['checked']}, junk: {len(d['candidates'])}."))
+            for ref in d["candidates"]:
+                print(f"  ✗ tg {ref}")
+            if not d["candidates"]:
+                print(L("Мусорных источников нет.", "No junk sources."))
+
+        if not args.yes:
+            _out(payload, args.json, show)
+            _err(L("Ничего не удалено. Убрать — повторите с --yes.",
+                   "Nothing removed. To remove, repeat with --yes."))
+            return NEEDS_YES
+        removed = [ref for ref in junk if se.remove(se.TELEGRAM, ref)]
+        if removed:
+            await storage.save()
+            _audit("мусорные источники удалены", str(len(removed)))
+        payload["removed"] = removed
+        _out(payload, args.json, lambda d: (
+            show(d), print(L(f"Удалено: {len(d['removed'])}.",
+                             f"Removed: {len(d['removed'])}."))))
+        return OK
+
+    return _run(_with_storage(run))
+
+
 def _prune_sources(args) -> int:
     """Проверка источников и удаление молчащих (с 5.9.2.1).
 
@@ -199,6 +237,8 @@ def cmd_sources(args) -> int:
 
     if args.action == "prune":
         return _prune_sources(args)
+    if args.action == "sanitize":
+        return _sanitize_sources(args)
 
     kinds = (se.TELEGRAM, se.RSS, se.VK)
     # «telegram» в справке, «tg» в коде: принимаем оба, а не молча ничего
@@ -654,9 +694,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sources = subparsers.add_parser("sources", help=L("источники", "sources"),
                                     parents=[common])
-    sources.add_argument("action", choices=["list", "add", "remove", "prune"],
-                         help=L("prune — проверить и убрать молчащие (без --yes только показать)",
-                                "prune — check and remove silent ones (without --yes only shows)"))
+    sources.add_argument("action", choices=["list", "add", "remove", "prune", "sanitize"],
+                         help=L("prune — проверить и убрать молчащие; sanitize — вычистить мусор из cookies",
+                                "prune — check and remove silent ones; sanitize — clean cookie junk"))
     sources.add_argument("kind", nargs="?", default="",
                          help="telegram (tg) | rss | vk")
     sources.add_argument("value", nargs="?", default="")

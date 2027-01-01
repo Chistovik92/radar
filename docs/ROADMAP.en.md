@@ -2267,25 +2267,21 @@ Versions run in ascending order — as does everything else in this document.
 | 4.4 | news digest subscription via Telegram Stars | ✅ |
 | 4.6.4 | the partner projects section | ✅ |
 | 4.7.0 | personal promo codes, conversion statistics | ✅ |
-| 4.7.3 | unlimited video download — 10 Stars a month | ✅ |
-| 4.9 | channel-effectiveness metrics | planned |
-| 4.9.5 | music storage capacity and similar-track suggestions | planned |
-| 4.9.9 | cloud music storage via rclone — what makes paid capacity possible | idea |
-| 5.0 | VPN access by plan: issued to our own users, sold to new ones | idea |
+| 4.7.3 | unlimited video download — 10 Stars a month | cancelled in 6.0.4 |
+| 4.9 | channel-effectiveness metrics | ✅ |
+| 4.9.5 | music storage capacity and similar-track suggestions | ✅ |
+| 4.9.9 | cloud music storage via rclone — what makes paid capacity possible | ✅ |
+| 5.0 | VPN access by plan: issued to our own users, sold to new ones | ✅ |
 | later | B2B export for management companies | idea |
 
-### Video download — monetization (since 4.7.3)
+### Video download — monetization (since 4.7.3, cancelled in 6.0.4)
 
-Downloads are open to every role. The limit moved from role-based to
-quota-based:
-
-* **20 clips a day for free**, the counter resets daily;
-* **10 Stars — a month with no daily cap.**
-
-Counting by pieces, not megabytes: "17 of 20 left" is clear to a person,
-while "380 MB left" requires guessing a clip's size in advance beforehand.
-What is expensive here is not traffic but the single-board computer's CPU
-time.
+Originally, downloads were limited by a daily quota (20 clips a day) and a
+minimum role, while 10 Stars removed the daily cap. In 6.0.4 both blocks
+were removed for regular users: access to downloads is now decided only by
+the `media_download` flag (on by default), and the subscription unlocks all
+digest topics and the full version of a large video by link. Old `media:`
+payments no longer add unlimited days and are processed idempotently.
 
 **The 50 MB size limit is not lifted by the subscription** — and the
 purchase description says so plainly. This is a limit of the Telegram Bot
